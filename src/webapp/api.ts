@@ -245,6 +245,9 @@ async function getState(session: Session): Promise<Response> {
     petFund: fund ? petFundJson(fund) : null,
     tideChart: angler ? tideChartJson(session, chartUntil, angler, card.sale, prices.chart) : null,
     sale: card.sale ? { discount: SALE_PERCENT } : null,
+    // When the next fishing day starts (sunrise where the chat fishes): a fresh cast, new prices, a new tide. castToday:
+    // this player has already used today's cast. null with fishing off.
+    day: angler ? { nextAt: angler.nextDayAt, castToday: angler.daysSinceLastCast === 0 } : null,
     museum: museum ? museumJson(session, museum, held, prices.junk) : null,
   });
 }

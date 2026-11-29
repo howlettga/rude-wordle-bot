@@ -581,6 +581,7 @@
       petFund: normalizePetFund(data.petFund),
       tideChart: normalizeTideChart(data.tideChart),
       museum: normalizeMuseum(data.museum),
+      day: data.day && typeof data.day.nextAt === "number" ? { nextAt: data.day.nextAt, castToday: data.day.castToday === true } : null,
     };
   }
 
@@ -712,6 +713,7 @@
 
   function renderStore() {
     renderStats();
+    renderDawn();
     $("store-off").hidden = state.fishing;
     $("store").hidden = !state.fishing;
     if (!state.fishing) {
@@ -752,6 +754,38 @@
     const up = perLb > yesterdayPerLb;
     note.classList.add(up ? "up" : "down");
     note.append(el("span", "arrow", up ? "▲" : "▼"), document.createTextNode(" from " + beansPerLb(yesterdayPerLb) + " yesterday"));
+  }
+
+  // "🌅 Sunrise 7:03 AM · new day in 3h 12m", or "· next cast in 3h 12m" once you've cast today. The day turns over at
+  // sunrise where the chat fishes, bringing a fresh cast, new prices, and a new tide. The time is in the viewer's own
+  // time zone.
+  function renderDawn() {
+    const day = state.day;
+    const line = $("dawn");
+    line.hidden = !(state.fishing && day);
+    if (line.hidden) return;
+    const left = day.nextAt - Math.floor(Date.now() / 1000);
+    const at = new Date(day.nextAt * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    line.textContent = "🌅 Sunrise " + at + " · " + (day.castToday ? "next cast " : "new day ") + countdown(left);
+  }
+
+  // "in 3h 12m", "in 12m", "any minute now".
+  function countdown(seconds) {
+    if (seconds < 60) return "any minute now";
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    return "in " + (hours > 0 ? hours + "h " : "") + (minutes % 60) + "m";
+  }
+
+  // Keeps the countdown current while the page is open, and once the new day has started, fetches the state again so
+  // the prices, the species of the day, and the cast line all turn over too.
+  function tickDawn() {
+    if (!state || !state.day || busy) return;
+    if (Date.now() / 1000 >= state.day.nextAt + 5) {
+      refresh();
+    } else if (place === "store") {
+      renderDawn();
+    }
   }
 
   function renderSale() {
@@ -1669,6 +1703,14 @@
     };
   }
 
+  // The next 7:03 AM in the viewer's own time, standing in for the chat's next sunrise.
+  function mockSunrise() {
+    const next = new Date();
+    next.setHours(7, 3, 0, 0);
+    if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+    return Math.floor(next.getTime() / 1000);
+  }
+
   function mockChartUntil() {
     return Math.floor(Date.now() / 1000) + mock.chartDaysLeft * 86400;
   }
@@ -1700,6 +1742,7 @@
         petFund: mockPetFund(),
         tideChart: mockTideChart(),
         museum: mockMuseum(),
+        day: mock.fishing ? { nextAt: mockSunrise(), castToday: true } : null,
       })
     );
   }
@@ -1941,6 +1984,7 @@
     $("notice").addEventListener("click", hideNotice);
     $("records-more").addEventListener("click", toggleRecords);
     $("trophies-more").addEventListener("click", toggleTrophies);
+    window.setInterval(tickDawn, 30_000);
     showBuild();
     place = initialPlace();
     $("bottle-text").addEventListener("input", onNoteInput);

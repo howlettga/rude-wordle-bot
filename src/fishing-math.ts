@@ -536,6 +536,28 @@ export function fishingDay(
   return { date: new Date(dayNumber * 86_400_000).toISOString().slice(0, 10), dayNumber };
 }
 
+// When the next fishing day starts, as epoch seconds after nowSec: the sunrise on today's Eastern date if it's still
+// ahead (before sunrise it's still yesterday's fishing day; see fishingDay), otherwise tomorrow's. Where the sun doesn't
+// rise that day, that day's DAY_STARTS_HOUR_ET, which dayStartFallback(year, month, day) turns into epoch seconds (this
+// module has no runtime imports, so the caller brings the Eastern-time conversion). For the store page's "new day at"
+// line, so players can see when their next cast, the new prices, and the new tide arrive.
+export function nextFishingDayStart(
+  eastern: { year: number; month: number; day: number },
+  nowSec: number,
+  location: GeoLocation,
+  dayStartFallback: (year: number, month: number, day: number) => number
+): number {
+  for (let offset = 0; offset <= 2; offset++) {
+    const date = new Date(Date.UTC(eastern.year, eastern.month - 1, eastern.day + offset));
+    const [year, month, day] = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
+    const start = sunriseUtc(year, month, day, location) ?? dayStartFallback(year, month, day);
+    if (start > nowSec) {
+      return start;
+    }
+  }
+  return nowSec + 86_400; // unreachable in practice: some day within the next two always starts later than now
+}
+
 // A uniform value in (0, 1) from a secret and a key, for yes/no rolls that must come out the same every time
 // they're computed (like whether today is a store sale day).
 export function seededUniform(key: string): number {

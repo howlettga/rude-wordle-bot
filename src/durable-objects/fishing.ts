@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../main.js";
-import { fishingDayNow } from "../fishing-day.js";
+import { fishingDayNow, nextFishingDayStartNow } from "../fishing-day.js";
 import { nowSec } from "../util.js";
 import {
   FISHING_CONFIG,
@@ -125,6 +125,7 @@ export interface AnglerStatus {
   daysSinceLastCast: number | null;
   castsToday: number;
   dayNumber: number; // today's fishing day at this chat's location, for the tide chart
+  nextDayAt: number; // when the next fishing day starts (the next sunrise there), epoch seconds
 }
 
 // The chat's location for its sunrise (see fishingDay), and whether it's the default rather than set by /setlocation.
@@ -771,6 +772,7 @@ export class Fishing extends DurableObject<Env> {
       daysSinceLastCast: angler ? Math.max(0, daysBetween(angler.last_cast_date, today)) : null,
       castsToday,
       dayNumber: this.today().dayNumber,
+      nextDayAt: nextFishingDayStartNow(storedOrDefaultLocation(this.storedLocation(), this.env)),
     };
   }
 

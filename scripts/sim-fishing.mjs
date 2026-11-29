@@ -1,7 +1,7 @@
 // Simulates /fish with the real math in src/fishing-math.ts (Node 24+ runs the .ts import directly), prints
 // the odds tables, and checks them against the tuning targets. Run after changing FISHING_CONFIG, the tide
 // multipliers, the pet's fish food, the store's prices, gear, or bottles: `npm run sim:fishing`. Exits non-zero if a target is missed.
-import { DEFAULT_LOCATION, FISHING_CONFIG, TIDE_CHART, speciesOfTheDay, seededUniform, fishingDay, sunriseUtc, bestCastDay, castFactors, junkChance, lakeTier, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, tideFor, tideForecast } from "../src/fishing-math.ts";
+import { DEFAULT_LOCATION, FISHING_CONFIG, TIDE_CHART, speciesOfTheDay, seededUniform, fishingDay, nextFishingDayStart, sunriseUtc, bestCastDay, castFactors, junkChance, lakeTier, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, tideFor, tideForecast } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, isSaleDay, salePrice } from "../src/store-math.ts";
 import { GEAR_LINES, castGear } from "../src/gear.ts";
 import { HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "../src/fishing-lines.ts";
@@ -310,6 +310,22 @@ check(
 check(Math.max(...sunriseErrors) <= 5, `RDU sunrise is within 5 minutes of published times (worst ${Math.max(...sunriseErrors)} min)`);
 check(dayAt(rduRise - 60) === dayAt(rduRise) - 1, `the fishing day turns over at sunrise, not before`);
 check(sunriseUtc(2026, 12, 21, { lat: 69.65, lon: 18.96 }) === null, `no sunrise in polar winter (falls back to DAY_STARTS_HOUR_ET)`);
+// The store page's "new day at" line (nextFishingDayStart): over a year of random moments at RDU, the next day start is
+// in the future, at most about a day away, and is exactly when fishingDay's day number goes up.
+{
+  const etFormat = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" });
+  const et = (sec) => Object.fromEntries(etFormat.formatToParts(new Date(sec * 1000)).filter((p) => p.type !== "literal").map((p) => [p.type, Number(p.value)]));
+  const day = (sec) => fishingDay(et(sec), sec, DEFAULT_LOCATION).dayNumber;
+  const fallback = (y, m, d) => Date.UTC(y, m - 1, d, FISHING_CONFIG.DAY_STARTS_HOUR_ET + 5) / 1000;
+  let bad = 0;
+  const start2026 = Date.UTC(2026, 0, 1) / 1000;
+  for (let i = 0; i < 3000; i++) {
+    const now = start2026 + Math.floor(Math.random() * 365 * 86_400);
+    const next = nextFishingDayStart(et(now), now, DEFAULT_LOCATION, fallback);
+    if (!(next > now && next - now <= 26 * 3600 && day(next - 1) === day(now) && day(next) === day(now) + 1)) bad++;
+  }
+  check(bad === 0, `the next fishing day starts exactly when the day turns over, always within a day (${bad} misses in 3,000)`);
+}
 check(Math.abs(saleRate - 1 / STORE_CONFIG.SALE_EVERY_DAYS) <= 0.01, `about 1 day in ${STORE_CONFIG.SALE_EVERY_DAYS} is a sale day (${(saleRate * 100).toFixed(1)}%)`);
 check(salePrice(40, true) === 30 && salePrice(2, true) === 1 && salePrice(1, true) === 1 && salePrice(40, false) === 40, `sale prices round down, never below 1, and only on sale days`);
 check(LITTER_LINES.length >= 4, `at least 4 littering quips (${LITTER_LINES.length})`);

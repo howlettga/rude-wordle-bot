@@ -719,6 +719,13 @@ body.mock {
   --mock-bar-height: 64px;
 }
 
+/* When the next fishing day starts, under the species of the day. */
+.dawn {
+  margin: 6px 2px 0;
+  font-size: 13px;
+  color: var(--hint);
+}
+
 /* The store's species of the day, under the header stats. */
 .demand {
   margin: 10px 2px 0;

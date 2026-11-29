@@ -7,7 +7,7 @@
     <title>The Lake</title>
     <!-- Telegram's Mini App script: sets window.Telegram.WebApp and the --tg-theme-* CSS variables. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="app.css?v=d5f8c2647e" />
+    <link rel="stylesheet" href="app.css?v=2b8a7f7bcd" />
   </head>
   <body>
     <main id="app" class="app">
@@ -41,6 +41,8 @@
             </div>
           </div>
           <p class="demand" id="demand" hidden></p>
+          <!-- When the next fishing day starts (sunrise where the chat fishes), in the viewer's own time, with a countdown. -->
+          <p class="dawn" id="dawn" hidden></p>
         </header>
         <p class="message place-message" id="store-off" hidden>Fishing is off in this chat, so there's nothing to sell or buy.</p>
 
@@ -215,6 +217,6 @@
       <button type="button" class="mock-main" id="mock-main"></button>
     </div>
 
-    <script src="app.js?v=ece1b9e27c"></script>
+    <script src="app.js?v=9f2fe1c5ad"></script>
   </body>
 </html>
