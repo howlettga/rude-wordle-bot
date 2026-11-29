@@ -12,6 +12,7 @@ import { BeanCounterComposer } from "./beans.js";
 import { FishingComposer } from "./fishing.js";
 import { PetComposer } from "./pet.js";
 import { StoreComposer, buildStoreLinks } from "./store.js";
+import { MuseumComposer } from "./museum.js";
 import { SpicyComposer, EasterEggComposer, RepliesComposer } from "./rude.js";
 
 export class RudeBot {
@@ -45,6 +46,7 @@ export class RudeBot {
     // token at the moment the card is posted or edited (see webapp/store-link.ts). Its banner needs this Worker's URL.
     const storeLinks = buildStoreLinks({ token, botUsername: botInfo.username, publicUrl });
     this.gate("store", new StoreComposer(this.storage, storeLinks), /^store:/);
+    this.gate("museum", new MuseumComposer(this.storage, storeLinks, (ctx) => this.features(ctx)));
 
     this.registerStart();
     this.registerMentionForwarding();

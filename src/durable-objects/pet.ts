@@ -17,6 +17,7 @@ import {
 } from "../pet-config.js";
 import { advanceMeters, petFate, type PetMeters } from "../pet-math.js";
 import { nowSec } from "../util.js";
+import type { StatRow } from "./museum.js";
 
 // "overfed" is no longer caused by anything (it was briefly a 3% overfeed death), but a past pet may have it.
 export type PetDeathCause = "starved" | "ran_away" | "put_down" | "overfed" | "car_crash";
@@ -92,7 +93,7 @@ export interface PetFundStatus {
 export interface PetFundUnlock {
   slot: number;
   goal: number;
-  topDonors: { firstName: string; amount: number }[];
+  topDonors: { userId: number; firstName: string; amount: number }[];
 }
 
 export type PetFundDonateResult =
@@ -637,8 +638,8 @@ export class Pet extends DurableObject<Env> {
   // gave first.
   private topDonors(slot: number): PetFundUnlock["topDonors"] {
     return this.ctx.storage.sql
-      .exec<{ first_name: string; total: number }>(
-        `SELECT
+      .exec<{ user_id: number; first_name: string; total: number }>(
+        `SELECT user_id,
            (SELECT first_name FROM fund_donations AS latest WHERE latest.user_id = d.user_id ORDER BY latest.id DESC LIMIT 1) AS first_name,
            SUM(amount) AS total
          FROM fund_donations AS d
@@ -650,7 +651,51 @@ export class Pet extends DurableObject<Env> {
         PET_FUND.TOP_DONORS
       )
       .toArray()
-      .map((row) => ({ firstName: row.first_name, amount: row.total }));
+      .map((row) => ({ userId: row.user_id, firstName: row.first_name, amount: row.total }));
+  }
+
+  // The museum's "pet:1" backfill (see BACKFILL_SETS in awards.ts). Keys and meanings must match what statUpdates does
+  // for live feeds, adoptions, crashes, and donations. A car crash happens during Play, so whoever was playing with the
+  // pet is the caretaker whose last play is the moment it died. Founding Donor: the top donor toward each slot that got
+  // unlocked (slots 2 up to the chat's current count).
+  async awardSummary(): Promise<StatRow[]> {
+    const sql = this.ctx.storage.sql;
+    const rows: StatRow[] = [];
+    for (const row of sql
+      .exec<{ user_id: number; first_name: string; feeds: number }>(
+        `SELECT user_id, MAX(first_name) AS first_name, SUM(feeds) AS feeds FROM caretakers GROUP BY user_id HAVING SUM(feeds) > 0`
+      )
+      .toArray()) {
+      rows.push({ userId: row.user_id, firstName: row.first_name, key: "feeds", value: row.feeds });
+    }
+    for (const row of sql
+      .exec<{ adopted_by_id: number; adopted_by_name: string }>(`SELECT DISTINCT adopted_by_id, adopted_by_name FROM pets`)
+      .toArray()) {
+      rows.push({ userId: row.adopted_by_id, firstName: row.adopted_by_name, key: "adopted", value: 1 });
+    }
+    for (const row of sql
+      .exec<{ user_id: number; first_name: string }>(
+        `SELECT DISTINCT c.user_id, c.first_name FROM pets p JOIN caretakers c ON c.pet_id = p.id
+         WHERE p.cause = 'car_crash' AND c.last_played_at = p.died_at`
+      )
+      .toArray()) {
+      rows.push({ userId: row.user_id, firstName: row.first_name, key: "crashed", value: 1 });
+    }
+    for (const row of sql
+      .exec<{ user_id: number; first_name: string; total: number }>(
+        `SELECT user_id, MAX(first_name) AS first_name, SUM(amount) AS total FROM fund_donations GROUP BY user_id`
+      )
+      .toArray()) {
+      rows.push({ userId: row.user_id, firstName: row.first_name, key: "fund_total", value: row.total });
+    }
+    const { slots } = this.fund();
+    for (let slot = 2; slot <= slots; slot++) {
+      const top = this.topDonors(slot)[0];
+      if (top) {
+        rows.push({ userId: top.userId, firstName: top.firstName, key: "fund_top", value: 1 });
+      }
+    }
+    return rows;
   }
 
   private fund(): { slots: number; raised: number } {

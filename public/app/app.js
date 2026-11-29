@@ -8,6 +8,15 @@
 //   POST /app/api/bottle { text, distance }  pay for a message in a bottle and throw it out to sea
 //   POST /app/api/fund { amount }  chip in to the pet fund (see docs/pet-fund-plan.md, package P)
 //   POST /app/api/chart            buy a 🗺️ tide chart, or add 7 days to one (see docs/tide-chart-plan.md, package P)
+//   POST /app/api/donate { fishId } or { junkId }  give it to the museum (see docs/museum-plan.md)
+//   POST /app/api/flair { awardId }  pin a trophy next to your name ({ awardId: null } unpins)
+//   POST /app/api/junk { junkId }  sell a piece of junk (once the museum's Junk Drawer is done)
+// The page is a set of places (see PLACES): the 🏪 General Store, the 🏛️ Museum, and later more (a garden, a back room).
+// The top bar (who you are) and a row of place pills are the same everywhere; each place has its own header and body
+// (your beans are in the store's). Only the places a chat has are shown, and with just one there are no pills. The Museum has
+// trophies (tap one to pin it), collections (tap a case to donate to it), the junk drawer, the leaderboard, the record
+// wall, and the field guide. A link can open on a place: /museum's start_param ends in "_m" plus the signature. Any
+// purchase or donation can come back with trophies, which the notice mentions.
 // Tapping a row selects it, and Telegram's bottom button (MainButton) does the action. Typing a bottle note (or picking
 // how far to throw it) makes the bottle the selection instead, and picking a pet fund amount makes that the selection.
 // After every sale or purchase the page re-fetches state, so it always shows what the server has.
@@ -21,7 +30,9 @@
 // starts with every slot unlocked, &fund=almost with 🫘10 left in the whole fund (so bigger amounts are refused), and
 // &fund=off hides it, as with the pet feature off. The tide chart starts active with 5 days left; &chart=off starts without
 // one, and buying (or extending) it works. &sale=1 makes it a sale day: 25% off everything you can buy (rods, boats,
-// worms, the tide chart, bottles), with the faked purchases charging the sale price.
+// worms, the tide chart, bottles), with the faked purchases charging the sale price. The museum starts with a few cases
+// filled and a few trophies earned; &museum=off hides it (the museum feature off), &place=museum opens on it, and
+// &junkperk=1 starts with the Junk Drawer done, so junk sells.
 //
 // On a sale day the state has sale: { discount } and every purchasable price is already today's price, with the normal
 // one alongside as fullPrice. The page only shows the markdown; the server charges it.
@@ -62,7 +73,9 @@
   let state = null; // the last GET /app/api/state response
   // { kind: "fish", id } | { kind: "gear", line } | { kind: "worms" } | { kind: "bottle" } | { kind: "fund", amount }
   // | { kind: "chart" }
+  // | { kind: "trophy", id } | { kind: "case", item } | { kind: "junk", id }
   let selected = null;
+  let place = "store"; // a PLACES id; start() sets it from the link
   let bottleDistance = null; // the picked distance id for the bottle note; kept while something else is selected
   let busy = false;
   let noticeTimer = 0;
@@ -79,6 +92,10 @@
 
   function pounds(weight) {
     return weight.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " lb";
+  }
+
+  function capitalize(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
   function plural(n, word) {
@@ -226,7 +243,9 @@
 
   // { label, active, path, body, clear, done(result) }, or null when nothing (valid) is selected.
   function currentAction() {
-    if (!state || !state.fishing || !selected) return null;
+    if (!state || !selected) return null;
+    if (selected.kind === "trophy" || selected.kind === "case" || selected.kind === "junk") return museumAction();
+    if (!state.fishing) return null;
     if (selected.kind === "fish") {
       const fish = state.bucket.find((f) => f.id === selected.id);
       if (!fish) return null;
@@ -359,7 +378,7 @@
     try {
       const result = await api("POST", action.path, action.body);
       haptic("success");
-      showNotice(action.done(result), false);
+      showNotice(action.done(result) + trophyNote(result), false);
       if (typeof result.balance === "number") state.balance = result.balance; // in case the re-fetch fails
       if (action.clear) selected = null;
       if (action.after) action.after();
@@ -380,6 +399,152 @@
       markSelection();
       updateBottom();
     }
+  }
+
+  // The museum's half of currentAction: pinning a trophy, or donating to a case, or donating or selling junk.
+  function museumAction() {
+    const museum = state.museum;
+    if (!museum) return null;
+    if (selected.kind === "trophy") {
+      const trophy = museum.trophies.find((t) => t.id === selected.id);
+      if (!trophy) return null;
+      if (!trophy.earned) {
+        // A title (👑 and friends) moves to whoever holds it now; a chat-first stays with whoever got there first.
+        if (trophy.title) return { label: trophy.takenBy ? trophy.takenBy + " holds it" : "Nobody holds it yet", active: false };
+        return { label: trophy.takenBy ? trophy.takenBy + " got there first" : "Not earned yet", active: false };
+      }
+      const pinned = museum.pinned === trophy.id;
+      return {
+        label: pinned ? "Unpin " + trophy.emoji + " from your name" : "Pin " + trophy.emoji + " next to your name",
+        active: true,
+        path: "/app/api/flair",
+        body: { awardId: pinned ? null : trophy.id },
+        clear: false,
+        done() {
+          return pinned ? "Unpinned." : "📌 " + trophy.emoji + " " + trophy.name + " is next to your name now.";
+        },
+      };
+    }
+    if (selected.kind === "case") {
+      const found = findCase(selected.item);
+      if (!found) return null;
+      const shown = found.shown;
+      if (!museum.canDonate) return { label: "Not taking donations", active: false };
+      if (shown.wanted === null) {
+        if (shown.kind === "junk") return { label: shown.filled ? "The museum has one" : "Reel one in to donate", active: false };
+        return { label: shown.filled ? "Bring a bigger one" : "Catch one to donate", active: false };
+      }
+      if (shown.kind === "fish") {
+        const fish = state.bucket.find((f) => f.id === shown.wanted);
+        const what = fish ? fish.emoji + " " + pounds(fish.weight) + " " + fish.species : shown.emoji + " " + shown.label;
+        return donateAction(what, { fishId: shown.wanted });
+      }
+      return donateAction(shown.emoji + " " + shown.label, { junkId: shown.wanted });
+    }
+    const junk = museum.junk.find((j) => j.id === selected.id);
+    if (!junk) return null;
+    const what = junk.emoji + " " + junk.label;
+    if (junk.wanted && museum.canDonate) return donateAction(what, { junkId: junk.id });
+    if (typeof junk.sellPrice === "number") {
+      return {
+        label: "Sell it for " + beans(junk.sellPrice),
+        active: true,
+        path: "/app/api/junk",
+        body: { junkId: junk.id },
+        clear: true,
+        done(result) {
+          return "Sold " + what + " for " + beans(result.amount) + ". You have " + beans(result.balance) + ".";
+        },
+      };
+    }
+    return { label: "The museum has one already", active: false };
+  }
+
+  function donateAction(what, body) {
+    return {
+      label: "Donate " + what,
+      active: true,
+      path: "/app/api/donate",
+      body,
+      clear: true,
+      done(result) {
+        const label = typeof result.label === "string" ? result.label : what;
+        let text = "🏛️ Donated " + label + (result.replaced ? ". It replaced a smaller one." : ".");
+        if (typeof result.completed === "string") text += " That finished " + result.completed + "!";
+        return text;
+      },
+    };
+  }
+
+  // " 🏅 Trophy: 🦴 Living Fossil" after a notice, when the response earned any.
+  function trophyNote(result) {
+    const trophies = Array.isArray(result.trophies) ? result.trophies.filter((t) => t && typeof t.name === "string") : [];
+    if (!trophies.length) return "";
+    return " 🏅 " + (trophies.length === 1 ? "Trophy: " : "Trophies: ") + trophies.map((t) => t.emoji + " " + t.name).join(", ");
+  }
+
+  // The case with this item id, and the collection it's in.
+  function findCase(item) {
+    if (!state || !state.museum) return null;
+    for (const collection of state.museum.collections) {
+      const shown = collection.cases.find((c) => c.item === item);
+      if (shown) return { collection, shown };
+    }
+    return null;
+  }
+
+  // ---- Places ----
+
+  // Every place the page can show, in pill order. code: the letter a link uses to open on it (see AppPlace in
+  // src/webapp/store-link.ts; the store is the default and has none). available: whether this chat has it, from the
+  // state. render: draws its body. A new place is an entry here, a <div class="place" id="place-<id>"> in index.html,
+  // and its block in the state.
+  const PLACES = [
+    { id: "store", emoji: "🏪", name: "Store", title: "General Store", code: null, available: () => true, render: () => renderStore() },
+    { id: "museum", emoji: "🏛️", name: "Museum", title: "Museum", code: "m", available: (s) => !!s.museum, render: () => renderMuseum() },
+  ];
+  const placeById = (id) => PLACES.find((p) => p.id === id);
+
+  // The place a link asks for (start_param ends "_" + its code + "_" + the 16-character signature), or &place=museum
+  // in mock mode. Anything else is the store.
+  function initialPlace() {
+    if (MOCK) return placeById(params.get("place")) ? params.get("place") : "store";
+    const param = tg && tg.initDataUnsafe && typeof tg.initDataUnsafe.start_param === "string" ? tg.initDataUnsafe.start_param : "";
+    const match = /_([a-z])_.{16}$/.exec(param);
+    const found = match && PLACES.find((p) => p.code === match[1]);
+    return found ? found.id : "store";
+  }
+
+  function goTo(id) {
+    if (busy || id === place) return;
+    place = id;
+    selected = null;
+    haptic("select");
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  // One pill per place this chat has; none at all when that's only the store.
+  function renderPlaces() {
+    const shown = PLACES.filter((p) => p.available(state));
+    const nav = $("places");
+    nav.hidden = shown.length < 2;
+    nav.replaceChildren(
+      ...shown.map((p) => {
+        const on = p.id === place;
+        const pill = el("button", "place-pill" + (on ? " active" : ""));
+        pill.type = "button";
+        pill.setAttribute("role", "tab");
+        pill.setAttribute("aria-selected", on ? "true" : "false");
+        pill.setAttribute("aria-controls", "place-" + p.id);
+        pill.append(el("span", "place-emoji", p.emoji), el("span", "place-name", p.name));
+        pill.addEventListener("click", () => goTo(p.id));
+        return pill;
+      })
+    );
+    // Once there are more places than fit across, the row scrolls sideways; keep the current one in view.
+    const active = nav.hidden ? null : nav.querySelector(".active");
+    if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   // ---- Loading state ----
@@ -415,6 +580,25 @@
       bottles: normalizeBottles(data.bottles),
       petFund: normalizePetFund(data.petFund),
       tideChart: normalizeTideChart(data.tideChart),
+      museum: normalizeMuseum(data.museum),
+    };
+  }
+
+  // null (no Museum place, so no pills) unless the state has a museum block; it's null with the museum feature off.
+  function normalizeMuseum(museum) {
+    if (!museum || typeof museum !== "object") return null;
+    const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
+    return {
+      canDonate: museum.canDonate === true,
+      trophies: list(museum.trophies).filter((t) => typeof t.id === "string" && typeof t.name === "string"),
+      pinned: typeof museum.pinned === "string" ? museum.pinned : null,
+      collections: list(museum.collections)
+        .filter((c) => typeof c.id === "string")
+        .map((c) => ({ ...c, cases: list(c.cases).filter((shown) => typeof shown.item === "string") })),
+      records: list(museum.records).filter((r) => typeof r.species === "string" && typeof r.weight === "number"),
+      guide: list(museum.guide),
+      leaderboard: museum.leaderboard && Array.isArray(museum.leaderboard.entries) ? museum.leaderboard : null,
+      junk: list(museum.junk).filter((j) => typeof j.id === "number"),
     };
   }
 
@@ -492,38 +676,48 @@
 
   // ---- Rendering ----
 
+  // Loading and session errors: the message alone, with no place showing.
   function showMessage(text, retry) {
     $("message-text").textContent = text;
     $("retry").hidden = !retry;
     $("message").hidden = false;
-    $("store").hidden = true;
+    for (const p of PLACES) $("place-" + p.id).hidden = true;
   }
 
   function showFatal(err) {
     state = null;
     selected = null;
-    $("stats").hidden = true;
-    $("who").hidden = true;
+    $("topbar").hidden = true;
+    $("places").hidden = true;
     bottom.hide();
     hideNotice();
     showMessage(fatalText(err), false);
   }
 
+  // The frame (top bar and pills), then the current place, falling back to the store if this chat doesn't have it.
   function render() {
     if (!state) return;
-    $("who").textContent = state.firstName ? "Shopping as " + state.firstName : "";
-    $("who").hidden = !state.firstName;
-    renderStats();
-    $("stats").hidden = false;
+    if (!placeById(place) || !placeById(place).available(state)) place = "store";
+    const current = placeById(place);
+    $("who").textContent = state.firstName;
+    $("topbar").hidden = false;
+    $("message").hidden = true;
+    renderPlaces();
+    for (const p of PLACES) $("place-" + p.id).hidden = p.id !== place;
+    document.title = current.title;
+    current.render();
+    markSelection();
+    updateBottom();
+  }
 
+  function renderStore() {
+    renderStats();
+    $("store-off").hidden = state.fishing;
+    $("store").hidden = !state.fishing;
     if (!state.fishing) {
       selected = null;
-      showMessage("Fishing is off in this chat, so there's nothing to sell or buy.", false);
-      updateBottom();
       return;
     }
-    $("message").hidden = true;
-    $("store").hidden = false;
     renderSale();
     renderChart();
     renderBucket();
@@ -531,8 +725,6 @@
     renderWorms();
     renderFund();
     renderBottle();
-    markSelection();
-    updateBottom();
   }
 
   function renderStats() {
@@ -541,7 +733,7 @@
     const demand = $("demand");
     demand.hidden = !(state.fishing && state.demand);
     demand.textContent = state.demand ? "📈 Buying " + state.demand.emoji + " " + state.demand.species + " today" : "";
-    const priceStat = $("price").parentElement;
+    const priceStat = $("price-stat");
     const note = $("price-change");
     note.textContent = "";
     note.className = "stat-note";
@@ -612,7 +804,8 @@
           key: "fish:" + fish.id,
           emoji: fish.emoji,
           title: fish.species,
-          sub: pounds(fish.weight),
+          // The museum would take it (see the Museum): it fills a case, or beats the fish on display.
+          sub: pounds(fish.weight) + (fish.wanted === true && state.museum ? " · 🏛️ Wanted" : ""),
           price: beans(fish.quote),
           label: "Sell " + pounds(fish.weight) + " " + fish.species + " for " + beans(fish.quote),
         });
@@ -851,12 +1044,15 @@
     if (selected.kind === "bottle") return "bottle";
     if (selected.kind === "fund") return "fund:" + selected.amount;
     if (selected.kind === "chart") return "chart";
+    if (selected.kind === "trophy") return "trophy:" + selected.id;
+    if (selected.kind === "case") return "case:" + selected.item;
+    if (selected.kind === "junk") return "junk:" + selected.id;
     return "worms";
   }
 
   function markSelection() {
     const key = selectionKey();
-    for (const node of document.querySelectorAll(".row[data-key]")) {
+    for (const node of document.querySelectorAll(".row[data-key], .tile[data-key]")) {
       const on = node.dataset.key === key;
       node.classList.toggle("selected", on);
       node.setAttribute("aria-pressed", on ? "true" : "false");
@@ -883,12 +1079,297 @@
       selected = { kind: "fund", amount: Number(key.slice(5)) };
     } else if (key === "chart") {
       selected = { kind: "chart" };
+    } else if (key.startsWith("trophy:")) {
+      selected = { kind: "trophy", id: key.slice(7) };
+    } else if (key.startsWith("case:")) {
+      selected = { kind: "case", item: key.slice(5) };
+    } else if (key.startsWith("junk:")) {
+      selected = { kind: "junk", id: Number(key.slice(5)) };
     } else {
       selected = { kind: "worms" };
     }
     haptic("select");
     markSelection();
+    if (place === "museum") renderDetails();
     updateBottom();
+  }
+
+  // ---- The Museum ----
+
+  const MEDAL_EMOJI = ["🥇", "🥈", "🥉"];
+  // The record wall shows the latest this many records, and the trophy case this many trophies (three rows of four),
+  // until each is expanded.
+  const RECORDS_SHOWN = 12;
+  const TROPHIES_SHOWN = 12;
+  let recordsExpanded = false;
+  let trophiesExpanded = false;
+
+  // A square tile: an emoji over a short label, and an optional note under it. A button when key is set (it selects like
+  // a row).
+  function tile({ key, emoji, label, note, className, aria }) {
+    const item = el("li");
+    const node = el(key ? "button" : "div", "tile" + (className ? " " + className : ""));
+    if (key) {
+      node.type = "button";
+      node.dataset.key = key;
+      node.setAttribute("aria-pressed", "false");
+      node.addEventListener("click", () => select(key));
+    }
+    if (aria) node.setAttribute("aria-label", aria);
+    node.append(el("span", "tile-emoji", emoji), el("span", "tile-label", label));
+    if (note) node.append(el("span", "tile-note", note));
+    item.append(node);
+    return item;
+  }
+
+  // The titles you hold right now (👑 Most Decorated and friends) get their own row; the server sends no others, so the
+  // rest stay a mystery. Hidden when you hold none. Tapping one pins it.
+  function renderTitles() {
+    const museum = state.museum;
+    const titles = museum.trophies.filter((t) => t.title && t.earned);
+    $("titles-section").hidden = titles.length === 0;
+    $("titles").replaceChildren(
+      ...titles.map((t) =>
+        tile({
+          key: "trophy:" + t.id,
+          emoji: t.emoji,
+          label: t.name,
+          className: museum.pinned === t.id ? "pinned" : "",
+          aria: t.name + (museum.pinned === t.id ? ", pinned" : ""),
+        })
+      )
+    );
+  }
+
+  // "Nov 12".
+  function monthDay(epochSec) {
+    return new Date(epochSec * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+
+  function shortDate(epochSec) {
+    return new Date(epochSec * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  }
+
+  function renderMuseum() {
+    renderTitles();
+    renderTrophies();
+    renderCollections();
+    renderJunk();
+    renderLeaderboard();
+    renderRecords();
+    renderGuide();
+    renderDetails();
+  }
+
+  // Earned first, in the server's order, then the ones still to earn: the first TROPHIES_SHOWN, then a button for the
+  // rest. The pinned one wears a pin.
+  function renderTrophies() {
+    const museum = state.museum;
+    const trophies = museum.trophies.filter((t) => !t.title);
+    const earned = trophies.filter((t) => t.earned);
+    const locked = trophies.filter((t) => !t.earned);
+    $("trophies-count").textContent = "· " + earned.length.toLocaleString("en-US") + " of " + trophies.length.toLocaleString("en-US");
+    const ordered = earned.concat(locked);
+    const extra = ordered.length - TROPHIES_SHOWN;
+    const shown = trophiesExpanded || extra <= 0 ? ordered : ordered.slice(0, TROPHIES_SHOWN);
+    const more = $("trophies-more");
+    more.hidden = extra <= 0;
+    more.textContent = trophiesExpanded ? "Show fewer" : "Show all " + ordered.length.toLocaleString("en-US");
+    more.setAttribute("aria-expanded", trophiesExpanded ? "true" : "false");
+    $("trophies").replaceChildren(
+      ...shown.map((t) =>
+        tile({
+          key: "trophy:" + t.id,
+          emoji: t.emoji,
+          label: t.name,
+          className: (t.earned ? "" : "locked") + (museum.pinned === t.id ? " pinned" : ""),
+          aria: t.name + (t.earned ? ", earned" : ", not earned yet") + (museum.pinned === t.id ? ", pinned" : ""),
+        })
+      )
+    );
+  }
+
+  // Undiscovered species (nobody in the chat has caught one) keep their name and emoji hidden in empty cases, the same
+  // as in the field guide, unless the player is holding one.
+  function discoveredSpecies() {
+    return new Set(state.museum.guide.filter((g) => g.discovered && typeof g.name === "string").map((g) => g.name));
+  }
+
+  function renderCollections() {
+    const museum = state.museum;
+    const discovered = discoveredSpecies();
+    const done = museum.collections.filter((c) => c.completed).length;
+    $("collections-count").textContent = "· " + done + " of " + museum.collections.length + " complete";
+    $("donate-off").hidden = museum.canDonate;
+    $("collections").replaceChildren(
+      ...museum.collections.map((collection) => {
+        const card = el("div", "collection" + (collection.completed ? " done" : ""));
+        const head = el("div", "collection-head");
+        head.append(
+          el("span", "collection-name", collection.emoji + " " + collection.name),
+          el("span", "collection-count", collection.filled + "/" + collection.total)
+        );
+        const bar = el("div", "bar");
+        bar.setAttribute("role", "progressbar");
+        bar.setAttribute("aria-label", collection.name + " progress");
+        bar.setAttribute("aria-valuemin", "0");
+        bar.setAttribute("aria-valuemax", String(collection.total));
+        bar.setAttribute("aria-valuenow", String(collection.filled));
+        const fill = el("div", "bar-fill");
+        fill.style.width = (collection.total ? (collection.filled / collection.total) * 100 : 0).toFixed(1) + "%";
+        bar.append(fill);
+        const reward = el("p", "collection-reward", (collection.completed ? "✓ " : "Reward: ") + collection.reward);
+        const cases = el("ul", "tiles cases");
+        cases.replaceChildren(
+          ...collection.cases.map((shown) => {
+            const known = shown.filled || shown.kind === "junk" || discovered.has(shown.item) || shown.wanted !== null;
+            const wanted = shown.wanted !== null && museum.canDonate;
+            return tile({
+              key: "case:" + shown.item,
+              emoji: known ? shown.emoji : "❔",
+              label: shown.filled && shown.kind === "fish" && typeof shown.weight === "number" ? pounds(shown.weight) : known ? shown.label : "???",
+              className: (shown.filled ? "" : "locked") + (wanted ? " wanted" : ""),
+              aria: (known ? shown.label : "Unknown species") + (shown.filled ? ", on display" : ", empty") + (wanted ? ", you can donate one" : ""),
+            });
+          })
+        );
+        const detail = el("p", "detail");
+        detail.dataset.collection = collection.id;
+        detail.hidden = true;
+        card.append(head, bar, reward, cases, detail);
+        return card;
+      })
+    );
+  }
+
+  function renderJunk() {
+    const junk = state.museum.junk;
+    $("junk-section").hidden = junk.length === 0;
+    $("junk-count").textContent = junk.length ? "· " + junk.length.toLocaleString("en-US") : "";
+    $("junk").replaceChildren(
+      ...junk.map((piece) =>
+        row({
+          key: "junk:" + piece.id,
+          emoji: piece.emoji,
+          title: piece.label,
+          sub: piece.wanted && state.museum.canDonate
+            ? "🏛️ Wanted by the museum"
+            : typeof piece.sellPrice === "number"
+              ? "The store buys junk now"
+              : "The museum has one already",
+          price: typeof piece.sellPrice === "number" ? beans(piece.sellPrice) : undefined,
+        })
+      )
+    );
+  }
+
+  function renderLeaderboard() {
+    const board = state.museum.leaderboard;
+    $("leaderboard-section").hidden = !board;
+    if (!board) return;
+    const days = typeof board.windowDays === "number" ? board.windowDays : null;
+    $("leaderboard-window").textContent = days ? "· last " + plural(days, "day") : "";
+    $("leaderboard-empty").hidden = board.entries.length > 0;
+    $("leaderboard").hidden = board.entries.length === 0;
+    $("leaderboard").replaceChildren(
+      ...board.entries.map((entry, i) =>
+        row({
+          emoji: MEDAL_EMOJI[i] || i + 1 + ".",
+          title: entry.name + (entry.flair ? " " + entry.flair : "") + (entry.me ? " (you)" : ""),
+          sub: pounds(entry.weight) + " " + entry.species + " " + entry.emoji,
+        })
+      )
+    );
+  }
+
+  // Newest record first (as the API sends them): the latest RECORDS_SHOWN, then a button for the rest.
+  function renderRecords() {
+    const records = state.museum.records;
+    $("records-section").hidden = records.length === 0;
+    $("records-count").textContent = records.length ? "· " + records.length.toLocaleString("en-US") : "";
+    const extra = records.length - RECORDS_SHOWN;
+    const shown = recordsExpanded || extra <= 0 ? records : records.slice(0, RECORDS_SHOWN);
+    $("records").replaceChildren(
+      ...shown.map((record) => {
+        const when = typeof record.at === "number" && record.at > 0 ? " · " + monthDay(record.at) : "";
+        return row({ emoji: record.emoji, title: record.species, sub: pounds(record.weight) + " · " + record.by + when });
+      })
+    );
+    const more = $("records-more");
+    more.hidden = extra <= 0;
+    more.textContent = recordsExpanded ? "Show fewer" : "Show all " + records.length.toLocaleString("en-US");
+    more.setAttribute("aria-expanded", recordsExpanded ? "true" : "false");
+  }
+
+  function toggleTrophies() {
+    trophiesExpanded = !trophiesExpanded;
+    haptic("select");
+    renderTrophies();
+    markSelection();
+    if (!trophiesExpanded) $("trophies-heading").scrollIntoView({ block: "start" });
+  }
+
+  function toggleRecords() {
+    recordsExpanded = !recordsExpanded;
+    haptic("select");
+    renderRecords();
+    // Collapsing from far down the page would leave you staring at the field guide; bring the wall back into view.
+    if (!recordsExpanded) $("records-section").scrollIntoView({ block: "start" });
+  }
+
+  function renderGuide() {
+    const guide = state.museum.guide;
+    $("guide-section").hidden = guide.length === 0;
+    const found = guide.filter((g) => g.discovered).length;
+    $("guide-count").textContent = "· " + found + " of " + guide.length + " discovered";
+    $("guide").replaceChildren(
+      ...guide.map((g) =>
+        g.discovered
+          ? tile({ emoji: g.emoji, label: g.name + " ×" + (g.caught || 0).toLocaleString("en-US"), aria: g.name + ", caught " + plural(g.caught || 0, "time") })
+          : tile({ emoji: "❔", label: g.range || "???", className: "locked", aria: "Undiscovered, " + (g.range || "") })
+      )
+    );
+  }
+
+  // "🦈 Megalodon Hunter: Catch a megalodon. Earned Nov 2, 2026." for the detail line.
+  function describeTrophy(trophy) {
+    let text = trophy.emoji + " " + trophy.name + ": " + trophy.blurb;
+    if (trophy.title) text += ". " + (trophy.earned ? "You hold it" : trophy.takenBy ? trophy.takenBy + " holds it now" : "Nobody holds it yet");
+    else if (trophy.earned) text += ". " + (trophy.detail ? capitalize(trophy.detail) + ", earned" : "Earned") + (trophy.earnedAt ? " " + shortDate(trophy.earnedAt) : "");
+    else if (trophy.takenBy) text += ". " + trophy.takenBy + " got there first";
+    return text + ".";
+  }
+
+  // The lines under the titles, the trophies, or a collection, for whatever's selected there.
+  function renderDetails() {
+    if (!state || !state.museum) return;
+    const picked = selected && selected.kind === "trophy" ? state.museum.trophies.find((t) => t.id === selected.id) : null;
+    // A picked title explains itself under Titles, a picked trophy under Your trophies; otherwise each shows its hint.
+    const titleLine = $("title-detail");
+    const trophyLine = $("trophy-detail");
+    const pickedTitle = picked && picked.title ? picked : null;
+    const pickedTrophy = picked && !picked.title ? picked : null;
+    titleLine.classList.toggle("active", !!pickedTitle);
+    trophyLine.classList.toggle("active", !!pickedTrophy);
+    titleLine.textContent = pickedTitle ? describeTrophy(pickedTitle) : "Yours only while you hold it. Tap one to pin it.";
+    trophyLine.textContent = pickedTrophy ? describeTrophy(pickedTrophy) : "Tap a trophy to see how it's earned.";
+    const found = selected && selected.kind === "case" ? findCase(selected.item) : null;
+    for (const detail of document.querySelectorAll(".detail[data-collection]")) {
+      const mine = !!found && found.collection.id === detail.dataset.collection;
+      detail.hidden = !mine;
+      if (!mine) continue;
+      const shown = found.shown;
+      const known = shown.filled || shown.kind === "junk" || discoveredSpecies().has(shown.item) || shown.wanted !== null;
+      const name = known ? shown.emoji + " " + shown.label : "❔ Undiscovered";
+      if (!shown.filled) {
+        detail.textContent = name + ": empty" + (shown.wanted !== null ? ". You have one." : ".");
+      } else if (shown.kind === "fish") {
+        const caught = shown.caughtBy && shown.caughtBy !== shown.donor ? ", caught by " + shown.caughtBy : "";
+        detail.textContent = name + ": " + pounds(shown.weight || 0) + caught + ", donated by " + shown.donor + (shown.wanted !== null ? ". Yours is bigger." : ".");
+      } else {
+        detail.textContent = name + ", donated by " + shown.donor + ".";
+      }
+    }
   }
 
   // ---- The notice (confirmations and errors) ----
@@ -991,6 +1472,112 @@
     return MOCK_SALE ? { price: mockPrice(full), fullPrice: full } : { price: full };
   }
 
+  // The museum's collections, as src/collections.ts builds them from the catalogue: [item, emoji, the field guide's range].
+  const MOCK_COLLECTIONS = [
+    {
+      id: "pond_life",
+      emoji: "🐟",
+      name: "Pond Life",
+      reward: "Worms cost 🫘2 less",
+      kind: "fish",
+      items: [["minnow", "🐟", "under 1 lb"], ["sunfish", "🐠", "under 1 lb"], ["perch", "🐟", "under 1 lb"], ["trout", "🐟", "1-5 lb"], ["bass", "🐟", "1-5 lb"], ["walleye", "🐟", "1-5 lb"]],
+    },
+    {
+      id: "mid_water",
+      emoji: "🎣",
+      name: "Mid-Water",
+      reward: "Tide charts 25% off",
+      kind: "fish",
+      items: [["salmon", "🐟", "5-15 lb"], ["catfish", "🐟", "5-15 lb"], ["carp", "🐟", "5-15 lb"], ["pike", "🐟", "15-40 lb"], ["striped bass", "🐟", "15-40 lb"], ["mahi-mahi", "🐠", "15-40 lb"]],
+    },
+    {
+      id: "big_game",
+      emoji: "🐋",
+      name: "Big Game",
+      reward: "Donors get a 🐋 badge to pin",
+      kind: "fish",
+      items: [
+        ["muskie", "🐟", "40-100 lb"], ["halibut", "🐟", "40-100 lb"], ["tarpon", "🐡", "40-100 lb"], ["tuna", "🐟", "100-300 lb"],
+        ["swordfish", "🗡️", "100-300 lb"], ["sturgeon", "🐟", "100-300 lb"], ["marlin", "🐟", "300+ lb"], ["great white shark", "🦈", "300+ lb"],
+      ],
+    },
+    {
+      id: "rare_finds",
+      emoji: "✨",
+      name: "Rare Finds",
+      reward: "Donors get a ✨ badge to pin",
+      kind: "fish",
+      items: [["goldfish", "🐠", "under 5 lb"], ["blobfish", "🫠", "1-5 lb"], ["koi", "🎏", "5-15 lb"], ["electric eel", "⚡", "15-40 lb"], ["alligator gar", "🐊", "40-100 lb"], ["coelacanth", "🦴", "100-300 lb"]],
+    },
+    { id: "legends", emoji: "🦈", name: "Hall of Legends", reward: "A 🦈 on the store card, for good", kind: "fish", items: [["megalodon", "🦈", "40+ lb"]] },
+    {
+      id: "junk_drawer",
+      emoji: "🗑️",
+      name: "Junk Drawer",
+      reward: "The store buys junk for 🫘1",
+      kind: "junk",
+      items: [
+        ["an old boot", "🥾"], ["a soggy sock", "🧦"], ["a bald tire", "🛞"], ["someone's dentures", "🦷"], ["a single AirPod", "🎧"],
+        ["a shopping cart", "🛒"], ["a Bluetooth speaker, still playing Nickelback", "🔊"], ["a parking ticket with your name on it", "🎫"], ["a Live Laugh Love sign", "🪧"],
+        ["a dead vape", "💨"], ["an unopened can of Natty Light", "🍺"], ["a Blockbuster membership card", "📼"], ["a rubber duck", "🦆"],
+        ["a clump of seaweed", "🌿"], ["a traffic cone", "🚧"],
+      ],
+    },
+  ];
+
+  // The record wall (every species anyone here has caught, which is also what the field guide has discovered), newest
+  // record first like the API. 15 of them, so the wall's Show all button has something to do.
+  const DAY = 86400;
+  const mockNow = Math.floor(Date.now() / 1000);
+  const MOCK_RECORDS = [
+    { species: "tuna", emoji: "🐟", weight: 141.6, by: "Sam", caught: 1, at: mockNow - 1 * DAY },
+    { species: "pike", emoji: "🐟", weight: 38.2, by: "Kyle", caught: 9, at: mockNow - 3 * DAY },
+    { species: "koi", emoji: "🎏", weight: 12.9, by: "Kyle", caught: 3, at: mockNow - 5 * DAY },
+    { species: "catfish", emoji: "🐟", weight: 11.0, by: "Galen", caught: 17, at: mockNow - 8 * DAY },
+    { species: "mahi-mahi", emoji: "🐠", weight: 27.3, by: "Sam", caught: 4, at: mockNow - 11 * DAY },
+    { species: "salmon", emoji: "🐟", weight: 14.1, by: "Sam", caught: 21, at: mockNow - 14 * DAY },
+    { species: "carp", emoji: "🐟", weight: 13.2, by: "Galen", caught: 10, at: mockNow - 18 * DAY },
+    { species: "muskie", emoji: "🐟", weight: 52.8, by: "Kyle", caught: 2, at: mockNow - 22 * DAY },
+    { species: "trout", emoji: "🐟", weight: 4.1, by: "Galen", caught: 12, at: mockNow - 25 * DAY },
+    { species: "bass", emoji: "🐟", weight: 3.9, by: "Sam", caught: 14, at: mockNow - 31 * DAY },
+    { species: "walleye", emoji: "🐟", weight: 4.6, by: "Kyle", caught: 7, at: mockNow - 36 * DAY },
+    { species: "perch", emoji: "🐟", weight: 0.9, by: "Galen", caught: 6, at: mockNow - 40 * DAY },
+    { species: "minnow", emoji: "🐟", weight: 0.8, by: "Kyle", caught: 8, at: mockNow - 47 * DAY },
+    { species: "goldfish", emoji: "🐠", weight: 0.7, by: "Kyle", caught: 1, at: mockNow - 55 * DAY },
+    { species: "sunfish", emoji: "🐠", weight: 0.6, by: "Sam", caught: 5, at: mockNow - 63 * DAY },
+  ];
+
+  // A cross-section of src/awards.ts: the one title Galen holds (the server only sends titles you hold), some trophies
+  // earned and some not, a chat-first someone else holds, and two secrets.
+  const MOCK_TROPHIES = [
+    { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", title: true, earned: true },
+    { id: "wet_line", emoji: "🎣", name: "Wet Line", blurb: "Catch your first fish", earned: true, earnedAt: 1757000000 },
+    { id: "bucket_list", emoji: "🪣", name: "Bucket List", blurb: "Catch 25 fish", earned: true, earnedAt: 1760000000 },
+    { id: "centurion", emoji: "💯", name: "Centurion", blurb: "Catch 100 fish" },
+    { id: "record_breaker", emoji: "🏆", name: "Record Breaker", blurb: "Set the chat record", earned: true, earnedAt: 1758000000 },
+    { id: "heavyweight", emoji: "🐋", name: "Heavyweight", blurb: "Land a fish of 100 lb or more" },
+    { id: "crumb", emoji: "🤏", name: "Is That a Crumb", blurb: "Catch a fish under half a pound", earned: true, earnedAt: 1759000000 },
+    { id: "early_bird", emoji: "🐓", name: "Early Bird", blurb: "Land the chat's first catch of the day 10 times", earned: true, earnedAt: 1762000000 },
+    { id: "flushed", emoji: "🐠", name: "Flushed", blurb: "Catch a goldfish", earned: true, earnedAt: 1761000000 },
+    { id: "megalodon_hunter", emoji: "🦈", name: "Megalodon Hunter", blurb: "Catch a megalodon" },
+    { id: "first_megalodon", emoji: "🥇", name: "First Megalodon", blurb: "Land the chat's first megalodon" },
+    { id: "first_two_hundred", emoji: "🥇", name: "First Two Hundred", blurb: "Land the chat's first 200 lb fish", takenBy: "Sam" },
+    { id: "open_for_business", emoji: "💵", name: "Open for Business", blurb: "Sell your first fish", earned: true, earnedAt: 1757100000 },
+    { id: "bean_counter", emoji: "🫘", name: "Bean Counter", blurb: "Earn 🫘1,000 selling fish", earned: true, earnedAt: 1763000000 },
+    { id: "cartographer", emoji: "🗺️", name: "Cartographer", blurb: "Buy a tide chart", earned: true, earnedAt: 1763500000 },
+    { id: "adopter", emoji: "🍼", name: "Adopter", blurb: "Adopt a pet", earned: true, earnedAt: 1756000000 },
+    { id: "designated_driver", emoji: "❔", name: "???", blurb: "A secret", secret: true },
+    { id: "self_incriminating", emoji: "❔", name: "???", blurb: "A secret", secret: true },
+    { id: "patron_of_the_arts", emoji: "🎟️", name: "Patron of the Arts", blurb: "Donate to the museum" },
+    { id: "curator", emoji: "🖼️", name: "Curator", blurb: "Fill or upgrade 10 museum cases" },
+  ];
+
+  const MOCK_LEADERBOARD = [
+    { name: "Kyle", flair: "🏆", species: "pike", emoji: "🐟", weight: 38.2 },
+    { name: "Sam", flair: null, species: "salmon", emoji: "🐟", weight: 14.1 },
+    { name: "Galen", flair: "🎣", species: "catfish", emoji: "🐟", weight: 11.0, me: true },
+  ];
+
   const mockBalance = Number(params.get("balance"));
   const mockFundStart = MOCK_FUND_START[params.get("fund")] || { slots: 1, raised: 40 };
 
@@ -1010,6 +1597,27 @@
     fundSlots: mockFundStart.slots,
     fundRaised: mockFundStart.raised, // toward the next goal
     chartDaysLeft: params.get("chart") === "off" ? 0 : 5, // 0 = no tide chart
+    museum: params.get("museum") !== "off",
+    junkPerk: params.get("junkperk") === "1",
+    pinned: "record_breaker",
+    trophies: MOCK_TROPHIES.map((t) => ({ earned: false, earnedAt: null, detail: null, secret: false, takenBy: null, title: false, ...t })),
+    // What's on display: item -> { weight (null for junk), caughtBy, donor }.
+    cases: {
+      minnow: { weight: 0.8, caughtBy: "Kyle", donor: "Kyle" },
+      sunfish: { weight: 0.6, caughtBy: "Sam", donor: "Sam" },
+      perch: { weight: 0.9, caughtBy: "Galen", donor: "Galen" },
+      trout: { weight: 4.1, caughtBy: "Galen", donor: "Galen" },
+      bass: { weight: 3.2, caughtBy: "Kyle", donor: "Kyle" },
+      salmon: { weight: 14.1, caughtBy: "Sam", donor: "Sam" },
+      pike: { weight: 31.0, caughtBy: "Sam", donor: "Sam" },
+      goldfish: { weight: 0.7, caughtBy: "Kyle", donor: "Kyle" },
+      "an old boot": { weight: null, caughtBy: "Sam", donor: "Sam" },
+      "a rubber duck": { weight: null, caughtBy: "Kyle", donor: "Kyle" },
+    },
+    junk: [
+      { id: 3, item: "a soggy sock", emoji: "🧦" },
+      { id: 5, item: "an old boot", emoji: "🥾" },
+    ],
     bucket:
       params.get("empty") === "1"
         ? []
@@ -1085,14 +1693,87 @@
         price: { perLb: mock.perLb, yesterdayPerLb: mock.yesterdayPerLb },
         demand: mock.demand,
         sale: MOCK_SALE,
-        bucket: mock.fishing ? mock.bucket : [],
+        bucket: mock.fishing ? mock.bucket.map((fish) => ({ ...fish, wanted: mock.museum && mockWantedFish(fish.species) === fish.id })) : [],
         worms: { count: mock.worms, max: 5, ...mockPriceFields(MOCK_WORM_PRICE) },
         gear,
         bottles: { ...mockPriceFields(MOCK_BOTTLE_PRICE), maxChars: 200, maxLines: 3, atLimit: mock.bottlesAtLimit, distances: MOCK_BOTTLE_DISTANCES },
         petFund: mockPetFund(),
         tideChart: mockTideChart(),
+        museum: mockMuseum(),
       })
     );
+  }
+
+  // The heaviest held fish of a species, if the museum would take it (an empty case, or a lighter one on display).
+  function mockWantedFish(species) {
+    let best = null;
+    for (const fish of mock.bucket) {
+      if (fish.species === species && (!best || fish.weight > best.weight)) best = fish;
+    }
+    if (!best) return null;
+    const shown = mock.cases[species];
+    return !shown || best.weight > shown.weight ? best.id : null;
+  }
+
+  function mockWantedJunk(item) {
+    if (mock.cases[item]) return null;
+    const piece = mock.junk.find((j) => j.item === item);
+    return piece ? piece.id : null;
+  }
+
+  // The state's museum block, worked out from the mock's cases, bucket, and junk, so donating changes it.
+  function mockMuseum() {
+    if (!mock.museum) return null;
+    const collections = MOCK_COLLECTIONS.map((collection) => {
+      const cases = collection.items.map(([item, emoji]) => {
+        const shown = mock.cases[item];
+        const fish = collection.kind === "fish";
+        return {
+          item,
+          kind: collection.kind,
+          emoji,
+          label: fish ? item : capitalize(item),
+          filled: !!shown,
+          weight: shown ? shown.weight : null,
+          caughtBy: shown ? shown.caughtBy : null,
+          donor: shown ? shown.donor : null,
+          wanted: fish ? mockWantedFish(item) : mockWantedJunk(item),
+        };
+      });
+      const filled = cases.filter((c) => c.filled).length;
+      return { id: collection.id, emoji: collection.emoji, name: collection.name, reward: collection.reward, completed: filled === cases.length, filled, total: cases.length, cases };
+    });
+    const records = new Map(MOCK_RECORDS.map((r) => [r.species, r]));
+    const guide = MOCK_COLLECTIONS.filter((c) => c.kind === "fish")
+      .flatMap((c) => c.items)
+      .map(([name, emoji, range]) =>
+        records.has(name) ? { discovered: true, name, emoji, caught: records.get(name).caught, range } : { discovered: false, name: null, emoji: null, caught: 0, range }
+      );
+    return {
+      canDonate: mock.fishing,
+      trophies: mock.trophies,
+      pinned: mock.pinned,
+      collections,
+      records: MOCK_RECORDS.map(({ species, emoji, weight, by, at }) => ({ species, emoji, weight, by, at })),
+      guide,
+      leaderboard: mock.fishing ? { windowDays: null, entries: MOCK_LEADERBOARD.map((e) => ({ me: false, ...e })) } : null,
+      junk: mock.junk.map((piece) => ({
+        id: piece.id,
+        emoji: piece.emoji,
+        label: capitalize(piece.item),
+        wanted: mockWantedJunk(piece.item) === piece.id,
+        sellPrice: mock.junkPerk ? 1 : null,
+      })),
+    };
+  }
+
+  // Earns a mock trophy, returning it for the response's trophies list (or nothing if it was already earned).
+  function mockEarn(id) {
+    const trophy = mock.trophies.find((t) => t.id === id);
+    if (!trophy || trophy.earned) return [];
+    trophy.earned = true;
+    trophy.earnedAt = Math.floor(Date.now() / 1000);
+    return [{ emoji: trophy.emoji, name: trophy.name }];
   }
 
   async function mockApi(method, path, body) {
@@ -1107,7 +1788,53 @@
       fail(status, forced, message);
     }
     if (method === "GET" && path === "/app/api/state") return mockState();
+    if (method === "POST" && path === "/app/api/flair") {
+      if (!mock.museum) fail(409, "MUSEUM_OFF", "The museum is closed in this chat.");
+      const id = body.awardId;
+      if (id !== null && !mock.trophies.some((t) => t.id === id && t.earned)) fail(409, "NOT_EARNED", "You haven't earned that one.");
+      mock.pinned = id;
+      return { pinned: id };
+    }
     if (!mock.fishing) fail(409, "FISHING_OFF", "Fishing is off in this chat.");
+
+    // The same steps as the real API: take it, offer it to the museum, and give it back if the museum says no.
+    if (method === "POST" && path === "/app/api/donate") {
+      if (!mock.museum) fail(409, "MUSEUM_OFF", "The museum is closed in this chat.");
+      let item;
+      let weight = null;
+      let label;
+      if (typeof body.fishId === "number") {
+        const fish = mock.bucket.find((f) => f.id === body.fishId);
+        if (!fish) fail(409, "GONE", "That fish is already gone.");
+        const shown = mock.cases[fish.species];
+        if (shown && fish.weight <= shown.weight) fail(409, "NOT_BIGGER", "The museum already has a bigger one (" + pounds(shown.weight) + ").");
+        mock.bucket.splice(mock.bucket.indexOf(fish), 1);
+        item = fish.species;
+        weight = fish.weight;
+        label = fish.emoji + " " + pounds(fish.weight) + " " + fish.species;
+      } else {
+        const piece = mock.junk.find((j) => j.id === body.junkId);
+        if (!piece) fail(409, "GONE", "That's already gone.");
+        if (mock.cases[piece.item]) fail(409, "HAVE_ONE", "The museum already has one of those.");
+        mock.junk.splice(mock.junk.indexOf(piece), 1);
+        item = piece.item;
+        label = piece.emoji + " " + piece.item;
+      }
+      const replaced = !!mock.cases[item];
+      mock.cases[item] = { weight, caughtBy: mock.firstName, donor: mock.firstName };
+      const collection = MOCK_COLLECTIONS.find((c) => c.items.some(([i]) => i === item));
+      const completed = collection && collection.items.every(([i]) => mock.cases[i]) ? collection.name : null;
+      return { label, replaced, completed, trophies: mockEarn("patron_of_the_arts") };
+    }
+
+    if (method === "POST" && path === "/app/api/junk") {
+      const piece = mock.junk.find((j) => j.id === body.junkId);
+      if (!piece) fail(409, "GONE", "That's already gone.");
+      if (!mock.junkPerk) fail(409, "NOT_BUYING", "The store doesn't buy junk. Yet.");
+      mock.junk.splice(mock.junk.indexOf(piece), 1);
+      mock.balance += 1;
+      return { amount: 1, balance: mock.balance, label: piece.emoji + " " + piece.item };
+    }
 
     if (method === "POST" && path === "/app/api/sell") {
       const index = mock.bucket.findIndex((fish) => fish.id === body.fishId);
@@ -1195,6 +1922,15 @@
     return fail(404, "NOT_FOUND", "Not found.");
   }
 
+  // The build stamp on this page's script link (app.js?v=…, see scripts/stamp-assets.mjs), shown small at the bottom so a
+  // stale cached page is easy to spot.
+  function showBuild() {
+    const script = document.querySelector('script[src^="app.js"]');
+    const match = script && /[?&]v=([0-9a-f]+)/.exec(script.getAttribute("src"));
+    $("build").textContent = MOCK ? "build mock" : "build " + (match ? match[1].slice(0, 7) : "dev");
+    $("build").hidden = false;
+  }
+
   // ---- Start ----
 
   function start() {
@@ -1203,6 +1939,10 @@
       refresh();
     });
     $("notice").addEventListener("click", hideNotice);
+    $("records-more").addEventListener("click", toggleRecords);
+    $("trophies-more").addEventListener("click", toggleTrophies);
+    showBuild();
+    place = initialPlace();
     $("bottle-text").addEventListener("input", onNoteInput);
     $("bottle-text").addEventListener("focus", onNoteFocus);
     if (MOCK) {

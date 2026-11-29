@@ -7,7 +7,12 @@ import { GEAR_LINES, WORMS, type AnglerGear } from "./gear.js";
 import { SALE_PERCENT, STORE_CONFIG, formatBeanPrice, formatBeans } from "./store-math.js";
 import type { LinkPreviewOptions } from "grammy/types";
 import { escapeHtml, nowSec, random, weightArticle } from "./util.js";
-import { signStoreLink, storeAppUrl } from "./webapp/store-link.js";
+import { signStoreLink, storeAppUrl, type AppPlace } from "./webapp/store-link.js";
+import type { MuseumEvent } from "./awards.js";
+import { postMuseumNews, recordMuseumEvent, withTrophyLines } from "./museum-events.js";
+
+// Omit over each member of a union, so an event without its "who" keeps its kind-specific fields.
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 // The "store" feature (see features.ts): a shared General Store card, built like the pet card, so the
 // chat only ever sees one message whose buttons update it in place. Anything personal comes back as a pop-up
@@ -51,7 +56,7 @@ export function fishingSellButton(catchId: number, quote: number): InlineKeyboar
 // bannerUrl is the card's banner image (see storeBannerUrl), or null for a plain text card.
 export interface StoreLinks {
   botUsername: string | undefined;
-  signLink: (chatId: number) => Promise<string>;
+  signLink: (chatId: number, place?: AppPlace) => Promise<string>;
   bannerUrl: string | null;
 }
 
@@ -71,19 +76,20 @@ export function storeBannerUrl(publicUrl: string | undefined): string | null {
 export function buildStoreLinks(input: { token: string; botUsername: string | undefined; publicUrl: string | undefined }): StoreLinks {
   return {
     botUsername: input.botUsername,
-    signLink: (chatId) => signStoreLink(chatId, nowSec(), input.token),
+    signLink: (chatId, place) => signStoreLink(chatId, nowSec(), input.token, place),
     bannerUrl: storeBannerUrl(input.publicUrl),
   };
 }
 
 // The Open store button's URL for this chat, or null (no button) if the bot has no username or signing fails, so
 // a broken link never stops the card itself from going out.
-export async function storeUrlFor(chatId: number, links: StoreLinks): Promise<string | null> {
+// place: which place the page opens on (the store unless it's another, like "museum").
+export async function storeUrlFor(chatId: number, links: StoreLinks, place?: AppPlace): Promise<string | null> {
   if (!links.botUsername) {
     return null;
   }
   try {
-    return storeAppUrl(links.botUsername, await links.signLink(chatId));
+    return storeAppUrl(links.botUsername, await links.signLink(chatId, place));
   } catch (err) {
     console.error("store link signing failed", chatId, err);
     return null;
@@ -166,13 +172,28 @@ export class StoreComposer extends Composer<MyContext> {
     }
 
     const sale = await this.sell(chatId, ctx.from, taken.fish);
+    const news = await this.museum(ctx, chatId, { kind: "sale", amount: sale.amount, random: false });
     const original = ctx.callbackQuery?.message?.text;
     const sold = `💰 Sold for ${formatBeans(sale.amount)}.`;
     // Edit first, then the pop-up, same order as the pet card (see PetComposer.handleButton).
     await (original !== undefined ? ctx.editMessageText(`${original}\n${sold}`) : ctx.editMessageReplyMarkup()).catch((err) =>
       console.error(err)
     );
-    await ctx.answerCallbackQuery({ text: withFreshness(`${sold} You have ${formatBeans(sale.balance)}.`), show_alert: true });
+    await ctx.answerCallbackQuery({
+      text: withTrophyLines(withFreshness(`${sold} You have ${formatBeans(sale.balance)}.`), news.lines),
+      show_alert: true,
+    });
+    await this.postNews(ctx, chatId, news.posts);
+  }
+
+  // Tells the museum (see museum-events.ts) about something done from a button, and returns its news: trophy lines go
+  // in the tapper's pop-up (see withTrophies), posts go to the chat after it (see postNews).
+  private async museum(ctx: MyContext, chatId: number, event: DistributiveOmit<MuseumEvent, "userId" | "firstName">) {
+    return recordMuseumEvent(this.storage, chatId, { ...event, userId: ctx.from!.id, firstName: ctx.from!.first_name } as MuseumEvent);
+  }
+
+  private async postNews(ctx: MyContext, chatId: number, posts: string[]) {
+    await postMuseumNews(ctx.api, chatId, ctx.callbackQuery?.message?.message_thread_id ?? null, posts);
   }
 
   private async sellFromCard(ctx: MyContext) {
@@ -193,15 +214,20 @@ export class StoreComposer extends Composer<MyContext> {
     // Taking the gamble on a random fish quietly pays RANDOM_SELL_BONUS extra. It's never mentioned: the pop-up just
     // shows the (higher) total.
     const sale = await this.sell(chatId, ctx.from, fish, STORE_CONFIG.RANDOM_SELL_BONUS);
+    const news = await this.museum(ctx, chatId, { kind: "sale", amount: sale.amount, random: true });
     await this.refreshCard(ctx, chatId);
     const weight = fish.weight.toFixed(1);
     await ctx.answerCallbackQuery({
-      text: withFreshness(
-        `${fish.emoji} The shopkeeper reached into your bucket and pulled out ${weightArticle(weight)} ${weight} lb ${fish.species}. ` +
-          `Sold for ${formatBeans(sale.amount)}. You have ${formatBeans(sale.balance)}.`
+      text: withTrophyLines(
+        withFreshness(
+          `${fish.emoji} The shopkeeper reached into your bucket and pulled out ${weightArticle(weight)} ${weight} lb ${fish.species}. ` +
+            `Sold for ${formatBeans(sale.amount)}. You have ${formatBeans(sale.balance)}.`
+        ),
+        news.lines
       ),
       show_alert: true,
     });
+    await this.postNews(ctx, chatId, news.posts);
   }
 
   // Pays for a fish already taken from the bucket, and puts the fish back if the payout fails, so a
@@ -232,10 +258,17 @@ export class StoreComposer extends Composer<MyContext> {
       firstName: ctx.from.first_name,
       item: match[1] as StoreItem,
     });
+    const news =
+      result.kind === "BOUGHT"
+        ? await this.museum(ctx, chatId, { kind: "buy", item: result.item, onSale: result.onSale, rod: result.gear.rod, boat: result.gear.boat })
+        : null;
     if (result.kind === "BOUGHT" && result.item !== "worms") {
       await this.refreshCard(ctx, chatId);
     }
-    await ctx.answerCallbackQuery({ text: gearPopup(result), show_alert: true });
+    await ctx.answerCallbackQuery({ text: withTrophyLines(gearPopup(result), news?.lines ?? []), show_alert: true });
+    if (news) {
+      await this.postNews(ctx, chatId, news.posts);
+    }
   }
 
   private async showWallet(ctx: MyContext) {
@@ -348,7 +381,8 @@ export function renderStoreCard(
 //
 //   💰 Galen sold an 8.1 lb koi for 🫘9.
 function formatCard(card: StoreCard, fishing: boolean): string {
-  const sections = [`🏪 <b>General Store</b>`];
+  // The museum's Hall of Legends, once complete, puts its 🦈 on the card for good (see collections.ts).
+  const sections = [`🏪 <b>General Store</b>${card.legend ? " 🦈" : ""}`];
   if (card.sale) {
     // The one public nudge on a sale day; the details (what costs what) are in the store page.
     sections.push(`🏷️ <b>Sale today: ${SALE_PERCENT}% off everything!</b>`);

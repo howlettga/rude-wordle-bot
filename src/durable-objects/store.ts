@@ -5,7 +5,9 @@ import { fishingDayNow } from "../fishing-day.js";
 import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
 import { GEAR_LINES, STARTER_GEAR, TIDE_CHART_ITEM, WORMS, type AnglerGear, type GearLine } from "../gear.js";
+import { MUSEUM_PERKS, type PerkKey } from "../collections.js";
 import type { HeldFish } from "./fishing.js";
+import type { StatRow } from "./museum.js";
 
 export interface StoreFishPrice {
   perLb: number;
@@ -25,7 +27,18 @@ export interface StoreCard {
   lastActivity: StoreActivity | null;
   sale: boolean; // today is a store sale day (see saleOn)
   demand: { species: string; emoji: string } | null; // today's species of the day (see demandOn), shown on the card
+  legend: boolean; // the museum's Hall of Legends is complete: a 🦈 in the card's title (see collections.ts)
 }
+
+// Today's prices for what the museum's perks change (before any sale): worms, the tide chart, and what the store pays
+// for junk (null until the Junk Drawer collection is done).
+export interface StorePerkPrices {
+  worm: number;
+  chart: number;
+  junk: number | null;
+}
+
+export type JunkSaleResult = { ok: true; amount: number; balance: number } | { ok: false; reason: "NOT_BUYING" };
 
 export type StoreItem = GearLine | "worms";
 
@@ -34,7 +47,7 @@ export type StoreItem = GearLine | "worms";
 // beans by accident and no confirmation message is ever posted. Worms are cheap: one tap buys one.
 export type StoreTapResult =
   | { kind: "CONFIRM"; item: StoreItem; name: string; price: number; balance: number }
-  | { kind: "BOUGHT"; item: StoreItem; name: string; price: number; balance: number; gear: AnglerGear }
+  | { kind: "BOUGHT"; item: StoreItem; name: string; price: number; balance: number; gear: AnglerGear; onSale: boolean }
   | { kind: "CANT_AFFORD"; item: StoreItem; name: string; price: number; balance: number }
   | { kind: "MAXED"; item: StoreItem; name: string } // already has the top tier, or a full worm can
   | { kind: "FULL"; item: "worms"; worms: number };
@@ -163,6 +176,136 @@ export class Store extends DurableObject<Env> {
       this.ctx.storage.sql.exec(`INSERT INTO store_settings (id) VALUES (1)`);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (5)`);
     }
+
+    if (version < 6) {
+      // Perks from the museum's finished collections (see collections.ts), written by setPerks when one completes.
+      this.ctx.storage.sql.exec(`CREATE TABLE store_perks (perk TEXT PRIMARY KEY, granted_at INTEGER NOT NULL)`);
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (6)`);
+    }
+  }
+
+  // Every perk the chat's museum has earned so far (the Museum DO is the source of truth; this is the store's copy).
+  async setPerks(perks: PerkKey[]): Promise<void> {
+    const now = nowSec();
+    for (const perk of perks) {
+      this.ctx.storage.sql.exec(`INSERT INTO store_perks (perk, granted_at) VALUES (?, ?) ON CONFLICT(perk) DO NOTHING`, perk, now);
+    }
+  }
+
+  private hasPerk(perk: PerkKey): boolean {
+    return this.ctx.storage.sql.exec(`SELECT 1 FROM store_perks WHERE perk = ?`, perk).toArray().length > 0;
+  }
+
+  async perkPrices(): Promise<StorePerkPrices> {
+    return this.perkPricesNow();
+  }
+
+  private perkPricesNow(): StorePerkPrices {
+    return {
+      worm: Math.max(1, WORMS.price - (this.hasPerk("pond_life") ? MUSEUM_PERKS.WORM_DISCOUNT : 0)),
+      chart: this.hasPerk("mid_water")
+        ? Math.max(1, Math.round(TIDE_CHART_ITEM.price * (1 - MUSEUM_PERKS.CHART_DISCOUNT)))
+        : TIDE_CHART_ITEM.price,
+      junk: this.hasPerk("junk_buyer") ? MUSEUM_PERKS.JUNK_PRICE : null,
+    };
+  }
+
+  // Pays for a piece of junk the Fishing DO has already marked sold, once the museum's Junk Drawer is done. Like
+  // sellFish, a retried sale of the same piece pays nothing more. Junk sales never show on the card.
+  async sellJunk(input: { userId: number; firstName: string; junkId: number; item: string }): Promise<JunkSaleResult> {
+    const price = this.perkPricesNow().junk;
+    if (price === null) {
+      return { ok: false, reason: "NOT_BUYING" };
+    }
+    const previous = this.ctx.storage.sql
+      .exec<{ delta: number }>(`SELECT delta FROM ledger WHERE reason = 'sale' AND source = 'junk' AND item_id = ?`, input.junkId)
+      .toArray()[0];
+    if (previous) {
+      return { ok: true, amount: previous.delta, balance: this.balance(input.userId) };
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'sale', 'junk', ?, ?)`,
+      input.userId,
+      input.firstName,
+      price,
+      input.junkId,
+      input.item
+    );
+    const balance = this.ctx.storage.sql
+      .exec<{ balance: number }>(
+        `INSERT INTO wallets (user_id, first_name, balance) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, balance = balance + excluded.balance,
+           updated_at = datetime('now')
+         RETURNING balance`,
+        input.userId,
+        input.firstName,
+        price
+      )
+      .one().balance;
+    return { ok: true, amount: price, balance };
+  }
+
+  // The museum's "store:1" backfill (see BACKFILL_SETS in awards.ts), from the ledger and the gear table. Keys and
+  // meanings must match what statUpdates does for live sales and buys. A rod or boat counts as bought on sale when it
+  // cost less than its list price. Random sells can't be told apart in the ledger, so the Gambler starts from zero.
+  async awardSummary(): Promise<StatRow[]> {
+    const sql = this.ctx.storage.sql;
+    const rows: StatRow[] = [];
+    const names = new Map(
+      sql.exec<{ user_id: number; first_name: string }>(`SELECT user_id, first_name FROM wallets`).toArray().map((r) => [r.user_id, r.first_name])
+    );
+    const push = (userId: number, key: string, value: number | null, firstName?: string) => {
+      if (value !== null && value > 0) {
+        rows.push({ userId, firstName: names.get(userId) ?? firstName ?? "", key, value });
+      }
+    };
+    const sales = sql
+      .exec<{ user_id: number; first_name: string; sales: number; earned: number; best: number }>(
+        `SELECT user_id, MAX(first_name) AS first_name, COUNT(*) AS sales, SUM(delta) AS earned, MAX(delta) AS best
+         FROM ledger WHERE reason = 'sale' AND source = 'fish' GROUP BY user_id`
+      )
+      .toArray();
+    for (const row of sales) {
+      push(row.user_id, "sales", row.sales, row.first_name);
+      push(row.user_id, "earned", row.earned, row.first_name);
+      push(row.user_id, "best_sale", row.best, row.first_name);
+    }
+    const listPrice = new Map<string, number>();
+    for (const line of Object.values(GEAR_LINES)) {
+      for (const tier of line.tiers) {
+        listPrice.set(tier.name, tier.price);
+      }
+    }
+    const bargains = new Set<number>();
+    for (const row of sql
+      .exec<{ user_id: number; delta: number; label: string }>(`SELECT user_id, delta, label FROM ledger WHERE reason = 'buy' AND source IN ('rod', 'boat')`)
+      .toArray()) {
+      const list = listPrice.get(row.label);
+      if (list !== undefined && -row.delta < list) {
+        bargains.add(row.user_id);
+      }
+    }
+    for (const userId of bargains) {
+      push(userId, "bargain", 1);
+    }
+    for (const row of sql.exec<{ user_id: number }>(`SELECT DISTINCT user_id FROM ledger WHERE reason = 'buy' AND source = 'chart'`).toArray()) {
+      push(row.user_id, "chart", 1);
+    }
+    const thrown = sql
+      .exec<{ user_id: number; n: number }>(
+        `SELECT user_id, COUNT(*) AS n FROM ledger l WHERE reason = 'buy' AND source = 'bottle'
+           AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.reason = 'refund' AND r.item_id = l.id)
+         GROUP BY user_id`
+      )
+      .toArray();
+    for (const row of thrown) {
+      push(row.user_id, "bottles_thrown", row.n);
+    }
+    for (const row of sql.exec<{ user_id: number; rod: number; boat: number }>(`SELECT user_id, rod, boat FROM gear`).toArray()) {
+      push(row.user_id, "rod_tier", row.rod);
+      push(row.user_id, "boat_tier", row.boat);
+    }
+    return rows;
   }
 
   // A bottle or pet fund donation that was refunded (it never went in the water, or the fund refused it; see refund)
@@ -171,7 +314,7 @@ export class Store extends DurableObject<Env> {
     const row = this.ctx.storage.sql
       .exec<{ first_name: string; label: string; delta: number; reason: string; source: string }>(
         `SELECT first_name, label, delta, reason, source FROM ledger l
-         WHERE reason = 'sale'
+         WHERE (reason = 'sale' AND source = 'fish')
             OR (reason = 'buy' AND source IN ('rod', 'boat'))
             OR (reason = 'buy' AND source IN ('bottle', 'fund')
                 AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.reason = 'refund' AND r.item_id = l.id))
@@ -187,7 +330,13 @@ export class Store extends DurableObject<Env> {
           : row.source === "fund"
             ? { kind: "fund", firstName: row.first_name, amount: -row.delta } // a buy's delta is negative
             : { kind: "upgrade", firstName: row.first_name, label: row.label, line: row.source as GearLine };
-    return { fish: this.fishPrice(chatId), lastActivity, sale: this.saleOn(chatId), demand: this.demandOn(chatId) };
+    return {
+      fish: this.fishPrice(chatId),
+      lastActivity,
+      sale: this.saleOn(chatId),
+      demand: this.demandOn(chatId),
+      legend: this.hasPerk("legend_card"),
+    };
   }
 
   // Remembers a newly posted /store card, replacing the last one (older cards are left as they are).
@@ -275,7 +424,7 @@ export class Store extends DurableObject<Env> {
     if (item === "worms") {
       return gear.worms >= WORMS.maxHeld
         ? { kind: "FULL", item, worms: gear.worms }
-        : { kind: "OFFER", name: "Worm", price: salePrice(WORMS.price, onSale) };
+        : { kind: "OFFER", name: "Worm", price: salePrice(this.perkPricesNow().worm, onSale) };
     }
     const tiers = GEAR_LINES[item].tiers;
     const next = tiers[gear[item] + 1];
@@ -289,7 +438,8 @@ export class Store extends DurableObject<Env> {
   private purchase(input: { chatId: number; userId: number; firstName: string; item: StoreItem }): StoreBuyResult {
     const { userId, item } = input;
     const gear = this.gearOf(userId);
-    const offer = this.offer(gear, item, this.saleOn(input.chatId));
+    const onSale = this.saleOn(input.chatId);
+    const offer = this.offer(gear, item, onSale);
     if (offer.kind !== "OFFER") {
       return offer;
     }
@@ -326,7 +476,7 @@ export class Store extends DurableObject<Env> {
       updated.boat,
       updated.worms
     );
-    return { kind: "BOUGHT", item, name, price, balance: newBalance, gear: updated };
+    return { kind: "BOUGHT", item, name, price, balance: newBalance, gear: updated, onSale };
   }
 
   // Takes amount out of the wallet for something that isn't gear (source says what, e.g. 'bottle'), or refuses if
@@ -351,7 +501,7 @@ export class Store extends DurableObject<Env> {
   // extend twice. Its ledger rows (source 'chart') never show on the card's activity line (see card).
   async buyTideChart(input: { chatId: number; userId: number; firstName: string }): Promise<TideChartBuyResult> {
     const now = nowSec();
-    const price = salePrice(TIDE_CHART_ITEM.price, this.saleOn(input.chatId));
+    const price = salePrice(this.perkPricesNow().chart, this.saleOn(input.chatId));
     const charged = this.debit({ ...input, amount: price, source: "chart", label: "Tide chart" });
     if (!charged.ok) {
       return { ok: false, reason: "CANT_AFFORD", balance: charged.balance };

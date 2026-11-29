@@ -9,6 +9,7 @@ import type { FishSize, HeldFish } from "./durable-objects/fishing.js";
 import { PET_CONFIG, PET_TRICKS, foodForFish, rollSpecies } from "./pet-config.js";
 import { easternParts, formatEasternDate } from "./eastern-time.js";
 import { escapeHtml, random } from "./util.js";
+import { postMuseumNews, recordMuseumEvent, withTrophyLines } from "./museum-events.js";
 
 // The "pet" feature (see features.ts): shared pets, kept alive by everyone. A chat starts with room for one;
 // the pet fund on the store page buys room for more (see PET_FUND).
@@ -126,7 +127,7 @@ export class PetComposer extends Composer<MyContext> {
         continue;
       }
 
-      const { result, fishFeeding, livingPets } = await conversation.external(async () => {
+      const { result, fishFeeding, livingPets, news } = await conversation.external(async () => {
         const adopted = await this.storage.adoptPet(chatId, {
           name,
           species: species.species,
@@ -140,7 +141,10 @@ export class PetComposer extends Composer<MyContext> {
           await this.storage.registerPetChat(chatId);
         }
         const living = adopted.ok ? (await this.storage.getPetFund(chatId)).livingPets : adopted.pets.length;
-        return { result: adopted, fishFeeding: await this.feedsOnFish(chatId), livingPets: living };
+        const news = adopted.ok
+          ? await recordMuseumEvent(this.storage, chatId, { kind: "adopt", userId: adopter.id, firstName: adopter.first_name })
+          : { lines: [], posts: [] };
+        return { result: adopted, fishFeeding: await this.feedsOnFish(chatId), livingPets: living, news: { lines: news.lines, posts: news.posts } };
       });
 
       if (!result.ok) {
@@ -157,6 +161,8 @@ export class PetComposer extends Composer<MyContext> {
         reply_markup: cardKeyboard(result.pet, fishFeeding, livingPets >= 2),
         ...(threadId !== null && { message_thread_id: threadId }),
       });
+      // The trophy line (plain text) goes after the card, which is HTML, rather than in it.
+      await conversation.external(() => postMuseumNews(response.api, chatId, threadId, [...news.lines, ...news.posts]));
       return;
     }
   }
@@ -277,13 +283,16 @@ export class PetComposer extends Composer<MyContext> {
         await ctx.answerCallbackQuery({ text: "Too late." });
         await this.postEulogy(ctx.api, ctx.chat.id, result.eulogy);
         return;
-      case "KILLED":
+      case "KILLED": {
+        const news = await recordMuseumEvent(this.storage, chatId, { kind: "pet_crash", userId: ctx.from.id, firstName: ctx.from.first_name });
         await ctx.answerCallbackQuery({
-          text: `🚗💥 ${result.eulogy.name} crashed the car and died. The car curse is real.`,
+          text: withTrophyLines(`🚗💥 ${result.eulogy.name} crashed the car and died. The car curse is real.`, news.lines),
           show_alert: true,
         });
         await this.postEulogy(ctx.api, ctx.chat.id, result.eulogy);
+        await postMuseumNews(ctx.api, chatId, ctx.callbackQuery?.message?.message_thread_id ?? null, news.posts);
         return;
+      }
       case "COOLDOWN":
         // Deliberately vague about when: it's a nudge to share, not a timer to watch. show_alert keeps it up
         // until dismissed — Telegram gives bots no control over how long a normal toast stays.
@@ -291,6 +300,10 @@ export class PetComposer extends Composer<MyContext> {
         return;
       case "OVERFED":
       case "OK": {
+        const news =
+          action === "feed"
+            ? await recordMuseumEvent(this.storage, chatId, { kind: "feed", userId: ctx.from.id, firstName: ctx.from.first_name })
+            : { lines: [], posts: [] };
         // Card first, then the pop-up (one that stays until dismissed, since a toast vanishes before anyone
         // can read it). The other order edits the card's buttons while the alert is open, and Telegram's
         // mobile apps then leave those buttons dead after the alert is dismissed.
@@ -300,7 +313,8 @@ export class PetComposer extends Composer<MyContext> {
             reply_markup: cardKeyboard(result.pet, fishFeeding, result.livingPets >= 2),
           })
           .catch((err) => console.error(err)); // e.g. "message is not modified"
-        await ctx.answerCallbackQuery({ text: actionPopup(result.pet), show_alert: true });
+        await ctx.answerCallbackQuery({ text: withTrophyLines(actionPopup(result.pet), news.lines), show_alert: true });
+        await postMuseumNews(ctx.api, chatId, ctx.callbackQuery?.message?.message_thread_id ?? null, news.posts);
         // Everything else stays on the card, but throwing up, biting, and learning a trick go public.
         const kind = result.pet.lastAction!.kind;
         const shout =

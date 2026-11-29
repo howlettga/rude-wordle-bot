@@ -18,6 +18,10 @@ export const FEATURES = [
   // /store card (sell fish for beans, buy rod / boat upgrades and worms, check your wallet), the Sell
   // button on /fish replies, and gear counting on casts. Selling and gear need fishing on too.
   { key: "store", label: "General store", defaultEnabled: true },
+  // Trophies, the museum (donating fish and junk, collections, the record wall, the field guide, and the leaderboard)
+  // in the store page, /museum and /trophies, and pinned flair on /fishing. It keeps counting while switched off, so
+  // turning it back on misses nothing; it just shows nothing until then
+  { key: "museum", label: "Museum", defaultEnabled: true },
   // One shared pet per chat: /adopt, /pet, /graveyard, begging in /fish replies, plus scheduled dying
   // warnings and deaths
   { key: "pet", label: "Group pet", defaultEnabled: true },

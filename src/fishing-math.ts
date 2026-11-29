@@ -160,7 +160,7 @@ const TRASH: [item: string, emoji: string][] = [
   ["someone's dentures", "🦷"],
   ["a single AirPod", "🎧"],
   ["a shopping cart", "🛒"],
-  ["one Croc", "🐊"],
+  ["a Bluetooth speaker, still playing Nickelback", "🔊"],
   ["a parking ticket with your name on it", "🎫"],
   ["a Live Laugh Love sign", "🪧"],
   ["a dead vape", "💨"],
@@ -394,6 +394,48 @@ export const DEMAND_SPECIES: { species: string; emoji: string }[] = SPECIES_BAND
 // Today's species of the day, from a seeded uniform value for the chat and day (see Store.demandOn).
 export function speciesOfTheDay(uniform: number): { species: string; emoji: string } {
   return DEMAND_SPECIES[Math.min(DEMAND_SPECIES.length - 1, Math.floor(uniform * DEMAND_SPECIES.length))]!;
+}
+
+// Everything that can be reeled in, once each, for the museum (see collections.ts): every species with the weight range
+// it turns up in (the goldfish's spans two bands, the megalodon's three), then every piece of junk. Built from
+// SPECIES_BANDS and TRASH, so a new species or junk item shows up in the museum's field guide and joins its collections
+// on its own. id is what the museum stores: the species name, or the junk item as the catch reply says it.
+export interface CatalogueEntry {
+  id: string;
+  emoji: string;
+  kind: "fish" | "junk";
+  tier: FishTier | "junk";
+  minLb: number; // 0 for junk
+  maxLb: number; // Infinity for the top band
+}
+
+export const SPECIES_CATALOGUE: CatalogueEntry[] = (() => {
+  const entries = new Map<string, CatalogueEntry>();
+  SPECIES_BANDS.forEach((band, i) => {
+    const minLb = i === 0 ? 0 : SPECIES_BANDS[i - 1]!.maxLb;
+    for (const s of band.species) {
+      const seen = entries.get(s.name);
+      if (seen) {
+        seen.minLb = Math.min(seen.minLb, minLb);
+        seen.maxLb = Math.max(seen.maxLb, band.maxLb);
+      } else {
+        entries.set(s.name, { id: s.name, emoji: s.emoji, kind: "fish", tier: s.tier, minLb, maxLb: band.maxLb });
+      }
+    }
+  });
+  return [...entries.values()];
+})();
+
+export const JUNK_CATALOGUE: CatalogueEntry[] = TRASH.map(([item, emoji]) => ({ id: item, emoji, kind: "junk", tier: "junk", minLb: 0, maxLb: 0 }));
+
+export const CATALOGUE: CatalogueEntry[] = [...SPECIES_CATALOGUE, ...JUNK_CATALOGUE];
+
+// A species' weight range as the field guide shows it before anyone's caught one: "under 1 lb", "5-15 lb", "300+ lb".
+export function weightRangeLabel(entry: CatalogueEntry): string {
+  if (entry.minLb === 0) {
+    return `under ${entry.maxLb} lb`;
+  }
+  return entry.maxLb === Infinity ? `${entry.minLb}+ lb` : `${entry.minLb}-${entry.maxLb} lb`;
 }
 
 // Unknown names (none today) count as common.

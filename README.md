@@ -183,6 +183,12 @@ How it knows which group you're in: Telegram doesn't tell a Mini App which chat 
 
 **Sales:** on about 1 fishing day in 10 per chat (`SALE_EVERY_DAYS`, picked at random from `TIDE_SECRET` like the tide, so it's the same all day and starts at sunrise), everything you buy in the store (rods, boats, worms, the tide chart, bottles) is 25% off (`SALE_DISCOUNT`), rounded down. The page shows a sale banner at the top and each price next to its struck-through normal price, and the `/store` card says "🏷️ Sale today: 25% off everything!". The Store DO applies the discount at purchase, so the page can't be used to fake a price. Selling fish and pet fund donations aren't affected.
 
+**Places:** the page is a set of places, each with its own header, under a top bar showing who you are and your beans: the 🏪 General Store and the 🏛️ Museum so far (`PLACES` in `public/app/app.js`). A row of pills switches between them, listing only the places the chat has (none at all if that's only the store). A link can open on a place: the signed link's optional place code (`AppPlace` in `src/webapp/store-link.ts`, `_m` for the Museum) comes before its signature. A new place is an entry in `PLACES`, a `<div class="place">` in `index.html`, a code if links should open on it, and its block in the state.
+
+**Museum:** with the `museum` feature on, the page has a 🏛️ Museum place. It has, top to bottom: your titles (👑 Most Decorated for the most trophies, 🏛️ Head Curator for the most cases credited, 🐾 Pet's Favorite for the most feeds this month; each has one holder at a time, kept only while held, and a title is a mystery until you hold one: the page only ever shows the ones you have, and `/museum` doesn't name holders), your trophies (the first 12, earned first, with a Show all button; tap an earned one, or a title you hold, to pin its emoji next to your name on `/fishing` and the leaderboard; trophies like 🏆 Record Breaker are yours forever, and a pinned title you lose stops showing until you win it back), six collections of cases (tap a case to donate your best fish or a piece of junk to it), your junk drawer, the fishing leaderboard, the record wall (the heaviest of each species ever caught here, newest record first: the latest 12, with a Show all button for the rest), and the field guide (undiscovered species show only their weight range). A fish fills an empty case or replaces a lighter one; junk only fills an empty one; donations pay nothing. Bucket fish the museum would take are tagged "🏛️ Wanted". Finishing a collection posts a plaque naming its donors, gives each a pinnable badge, and turns on its reward: Pond Life makes worms 🫘2 cheaper, Mid-Water takes 25% off tide charts, Hall of Legends puts a 🦈 on the `/store` card, Junk Drawer lets the store buy junk for 🫘1, and Big Game and Rare Finds are badges only. None of them touch the catch odds.
+
+Trophies (51 of them in `src/awards.ts`, plus monthly champion ribbons and collection badges) are earned by casting, selling, buying, bottles, feeding and adopting pets, the pet fund, and donating. A trophy earned on `/fish` adds a "🏅 Trophy:" line to the reply, one earned from a button goes in its pop-up, and one earned in the page shows in its notice. Only chat-wide news is posted to the chat: a chat-first (the first megalodon, the first coelacanth, the first 200 lb fish), a finished collection, the museum opening, and each month's champion (the biggest catch that month, decided the first time the museum is touched after the month ends). The first time a chat's museum is touched, it backfills from history (every catch, the store's ledger, bottles, and the pets) and posts one "The museum is open" line; junk, random sells, and casting streaks weren't recorded before, so those trophies count from launch. The museum keeps counting while its switch is off and just shows nothing. To add a trophy, add it to `awardsFor` (and a counter to `statUpdates` if it needs one) and bump `AWARDS_VERSION`; every chat re-checks everyone once, silently. `npm run test:museum` checks the catalogue, trophies, and collections. `/museum`'s 🏛️ Open museum button opens the page straight on the Museum.
+
 To look at the page's layout without Telegram, open `/app/?mock=1` (for example under `npm run dev`). It uses built-in sample data. `npm run test:webapp` checks the link signing and `initData` validation.
 
 `npm run dev` with the tunnel is still fine for anything that isn't the page. The page itself needs a fixed URL registered with BotFather, which the tunnel doesn't have, so test it on `rude-bot-dev`.
@@ -221,6 +227,8 @@ Registering a command with `bot.command()` in `src/bot.ts` only wires up the han
 | `fish` | cast a line |
 | `fishing` | biggest catches |
 | `store` | spend ya beans |
+| `museum` | the chat's museum |
+| `trophies` | show off |
 | `adopt` | get a group pet |
 | `pet` | check on the pet |
 | `graveyard` | pets we've lost |
@@ -248,6 +256,8 @@ curl "https://api.telegram.org/bot<TOKEN>/setMyCommands" \
   {"command":"fish","description":"cast a line"},
   {"command":"fishing","description":"biggest catches"},
   {"command":"store","description":"spend ya beans"},
+  {"command":"museum","description":"the chat's museum"},
+  {"command":"trophies","description":"show off"},
   {"command":"adopt","description":"get a group pet"},
   {"command":"pet","description":"check on the pet"},
   {"command":"graveyard","description":"pets we've lost"}
@@ -276,6 +286,8 @@ instructions - how's this work?
 fish - cast a line
 fishing - biggest catches
 store - spend ya beans
+museum - the chat's museum
+trophies - show off
 adopt - get a group pet
 pet - check on the pet
 graveyard - pets we've lost
@@ -316,6 +328,7 @@ Every feature can be turned on or off per chat by the owner, with `/features` ru
 | `fishing` | Fishing | `/fish` (at most once a fishing day, which starts at sunrise where the chat fishes; catches are best when you've waited 4+ days and the chat hasn't cast much yet today, since everyone shares one lake), the `/fishing` leaderboard (everyone's best catch), and the owner's fishing commands. Every fish caught goes into the catcher's hidden bucket, which is what the pet eats. Every tuning number is in `FISHING_CONFIG` in `src/fishing-math.ts`; `npm run sim:fishing` checks the odds after a change | on |
 | `pet` | Group pet | One shared pet per chat to start (more once the chat unlocks pet slots through the [pet fund](#store-mini-app), up to 4): `/adopt`, the `/pet` card with Feed / Pet / Play buttons (with several pets, `/pet` shows a summary with a 🔍 Check on button per pet, and each pet's card has ◀ All pets to go back), `/graveyard`, the pet begging in `/fish` replies when it's hungry or lonely, and a scheduled warning when it's dying and its eulogy when it dies. While fishing is on, feeding costs one of your own fish (small, medium, or large; bigger fish fill it more). Switching it off freezes the pet rather than letting it starve. Every tuning number (how fast it gets hungry, cooldowns, how long until it dies) is in `src/pet-config.ts` | on |
 | `store` | General store | The `/store` card: today's fish price, the latest sale or upgrade, and two buttons: Sell a fish (a random one from your bucket, with a secret 10% bonus for taking the gamble, `RANDOM_SELL_BONUS`, never shown to players; the pop-up says which fish) and Open store, which opens the [store Mini App](#store-mini-app), where you pick which fish to sell, buy rods, boats, worms and a weekly tide chart, see your beans, and pay 🫘10 to throw a message in a bottle out to sea (an anonymous note, at most 5 at a time; days later it washes up, and someone's `/fish` may reel it in instead of a fish and read it to the chat). Fish replies from `/fish` also get a Sell button that only the catcher can use. Rods mean bigger fish, boats soften the busy-lake penalty, and a worm halves the junk chance on your next cast. Gear only counts while the store is on. The money is beans, written with 🫘 as the currency sign (🫘18). A fish sells for a hidden flat dock fee (`FISH_DOCK_FEE`, 🫘5) plus its weight times the day's price per lb, times a hidden multiplier for rare species, and three times as much if it's the store's species of the day (shown on the card and in the page as "📈 Buying salmon today", picked at random per chat each day; the multiplier isn't shown). Only the per-lb price is ever displayed. A player selling their catch earns about 🫘25 a day. Selling, gear, and throwing bottles need `fishing` on too (bottles already out there still turn up while the store is off, as long as fishing is on). Price numbers are in `STORE_CONFIG` in `src/store-math.ts`, gear in `src/gear.ts`, and `npm run sim:fishing` checks both | on |
+| `museum` | Museum | Trophies, the museum (collections of donated fish and junk, the record wall, the field guide, and the fishing leaderboard) in the store page's Museum tab, `/museum` and `/trophies`, trophy lines on replies, and pinned flair on `/fishing` (see [Store Mini App](#store-mini-app)). It keeps counting while off, so nothing is missed; it just shows nothing until it's back on | on |
 | `beans` | Been/bean counter | Counts "been", posts the tally on "bean". Reply to that post with a question (anything with a "?") to get the bean count | on |
 | `replies` | Talk-back | Replies when someone names the bot, replies to one of its jokes, or says "galen" | on |
 | `eastereggs` | Easter eggs | Keyword jokes in normal conversation (gas, commute, raise, ...) | on |
@@ -339,6 +352,7 @@ Only switches the owner has flipped are stored; everything else uses its default
 | Live production logs | `npx wrangler tail rude-bot` |
 | Live dev logs | `npx wrangler tail rude-bot-dev` |
 | Store Mini App tests | `npm run test:webapp` |
+| Museum catalogue, trophy, and collection checks | `npm run test:museum` |
 | Fishing, store, and bottle odds | `npm run sim:fishing` |
 | List/update secrets | `npx wrangler secret list` / `npx wrangler secret put <NAME>` |
 | Check webhook status | `curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"` |

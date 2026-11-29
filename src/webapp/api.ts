@@ -6,7 +6,12 @@ import type { StoreBuyResult, StoreItem } from "../durable-objects/store.js";
 import type { PetFundStatus, PetFundUnlock } from "../durable-objects/pet.js";
 import type { AnglerStatus } from "../durable-objects/fishing.js";
 import { GEAR_LINES, TIDE_CHART_ITEM, WORMS, type GearLine } from "../gear.js";
-import { bestCastDay, lakeTier, spotRest, tideForecast, type SpotRest } from "../fishing-math.js";
+import { SPECIES_CATALOGUE, bestCastDay, lakeTier, spotRest, tideForecast, weightRangeLabel, type SpotRest } from "../fishing-math.js";
+import type { MuseumEvent } from "../awards.js";
+import type { MuseumCase } from "../durable-objects/museum.js";
+import { caseLabel } from "../collections.js";
+import { CATALOGUE_BY_ID, COLLECTION_ITEMS } from "../museum-catalogue.js";
+import { postMuseumNews, recordMuseumEvent, syncMuseum } from "../museum-events.js";
 import { BOTTLE_CONFIG, BOTTLE_DISTANCES, LITTER_LINES, cleanBottleText, isBottleDistance } from "../bottles.js";
 import { PET_FUND, donationOptions } from "../pet-config.js";
 import { formatBeans, salePrice, SALE_PERCENT } from "../store-math.js";
@@ -34,8 +39,13 @@ import { verifyStoreLink } from "./store-link.js";
 //   POST /app/api/fund   { amount } chips in to the pet fund (see PET_FUND in pet-config.ts); reaching a goal posts a
 //                        celebration in the chat
 //   POST /app/api/chart  (no body) buys a tide chart, or adds its days to the one running (see TIDE_CHART_ITEM)
+//   POST /app/api/donate { fishId } or { junkId } gives that fish or piece of junk to the museum (see museum.ts)
+//   POST /app/api/flair  { awardId } pins one of the player's trophies next to their name ({ awardId: null } unpins)
+//   POST /app/api/junk   { junkId } sells a piece of junk, once the museum's Junk Drawer is done
 // A sale, a rod or boat upgrade, a bottle, or a donation also edits the chat's latest /store card (its activity line),
-// after the response. A tide chart is private, so it doesn't.
+// after the response. A tide chart is private, so it doesn't. Everything a player does here is reported to the museum
+// (see museum-events.ts): trophies come back in the response as trophies, for the page's toast, and only chat-wide news
+// (a chat-first, a finished collection, the museum opening) is posted to the chat.
 
 const ROUTES: Record<string, { method: "GET" | "POST"; handle: (session: Session, request: Request) => Promise<Response> }> = {
   "/app/api/state": { method: "GET", handle: (session) => getState(session) },
@@ -44,6 +54,9 @@ const ROUTES: Record<string, { method: "GET" | "POST"; handle: (session: Session
   "/app/api/bottle": { method: "POST", handle: (session, request) => throwBottle(session, request) },
   "/app/api/fund": { method: "POST", handle: (session, request) => chipIn(session, request) },
   "/app/api/chart": { method: "POST", handle: (session) => buyTideChart(session) },
+  "/app/api/donate": { method: "POST", handle: (session, request) => donate(session, request) },
+  "/app/api/flair": { method: "POST", handle: (session, request) => pinFlair(session, request) },
+  "/app/api/junk": { method: "POST", handle: (session, request) => sellJunk(session, request) },
 };
 
 // Plain text for the player: the page shows message as it is.
@@ -56,6 +69,7 @@ const MESSAGES = {
   STORE_OFF: "The General Store is turned off in this chat.",
   FISHING_OFF: "Fishing is turned off in this chat, so there's nothing to sell or buy.",
   PET_OFF: "The group pet is turned off in this chat, so there's no pet fund.",
+  MUSEUM_OFF: "The museum is closed in this chat.",
   NOT_YOURS: "That's not your fish.",
   GONE: "That fish is already gone.",
   NOT_FOUND: "There's nothing here.",
@@ -71,6 +85,7 @@ interface Session {
   user: { id: number; first_name: string };
   fishing: boolean;
   pet: boolean;
+  museum: boolean;
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -140,6 +155,7 @@ async function authenticate(request: Request, env: Env, ctx: ExecutionContext): 
     user: { id: user.id, first_name: user.first_name },
     fishing: features.fishing.enabled,
     pet: features.pet.enabled,
+    museum: features.museum.enabled,
   };
 }
 
@@ -169,7 +185,11 @@ async function isMember(env: Env, chatId: number, userId: number): Promise<boole
 
 async function getState(session: Session): Promise<Response> {
   const { storage, chatId, user, fishing, pet } = session;
-  const [card, wallet, held, bottlesOut, fund, chartUntil, angler] = await Promise.all([
+  if (session.museum) {
+    // Before reading anything from the museum, so a chat opening it for the first time sees its backfilled trophies.
+    postToChat(session, await syncMuseum(storage, chatId));
+  }
+  const [card, wallet, held, bottlesOut, fund, chartUntil, angler, prices, museum] = await Promise.all([
     storage.getStoreCard(chatId),
     storage.getWallet(chatId, user.id),
     fishing ? storage.getFishBucket(chatId, user.id) : Promise.resolve([]),
@@ -177,8 +197,11 @@ async function getState(session: Session): Promise<Response> {
     pet ? storage.getPetFund(chatId) : Promise.resolve(null),
     fishing ? storage.getChartUntil(chatId, user.id) : Promise.resolve(null),
     fishing ? storage.getAnglerStatus(chatId, user.id) : Promise.resolve(null),
+    storage.getStorePerkPrices(chatId),
+    session.museum ? museumSources(session) : Promise.resolve(null),
   ]);
   const quotes = held.length > 0 ? await storage.quoteFishes(chatId, held) : [];
+  const wanted = museum ? wantedFish(held, museum.state.cases) : new Set<number>();
   const bucket = held.map((fish, i) => ({
     id: fish.id,
     species: fish.species,
@@ -186,6 +209,8 @@ async function getState(session: Session): Promise<Response> {
     weight: fish.weight,
     quote: quotes[i] ?? 0,
     daysHeld: Math.round(fish.daysHeld * 10) / 10,
+    // The museum would take it: it fills an empty case, or beats the one on display (only the best of each species).
+    wanted: wanted.has(fish.id),
   }));
   const gear = (["rod", "boat"] as const satisfies GearLine[]).map((line) => {
     const { emoji, pitch, tiers } = GEAR_LINES[line];
@@ -206,7 +231,7 @@ async function getState(session: Session): Promise<Response> {
     // The species of the day (shown as "Buying salmon today"); its multiplier is never sent.
     demand: card.demand,
     bucket,
-    worms: { count: wallet.gear.worms, max: WORMS.maxHeld, ...priced(WORMS.price, card.sale) },
+    worms: { count: wallet.gear.worms, max: WORMS.maxHeld, ...priced(prices.worm, card.sale) },
     gear,
     // atLimit is the only thing the page learns about the player's own bottles: there's no history, by design.
     bottles: {
@@ -218,9 +243,131 @@ async function getState(session: Session): Promise<Response> {
       distances: Object.entries(BOTTLE_DISTANCES).map(([id, { emoji, label }]) => ({ id, emoji, label })),
     },
     petFund: fund ? petFundJson(fund) : null,
-    tideChart: angler ? tideChartJson(session, chartUntil, angler, card.sale) : null,
+    tideChart: angler ? tideChartJson(session, chartUntil, angler, card.sale, prices.chart) : null,
     sale: card.sale ? { discount: SALE_PERCENT } : null,
+    museum: museum ? museumJson(session, museum, held, prices.junk) : null,
   });
+}
+
+// Everything the Museum place needs from the DOs, fetched at once.
+async function museumSources(session: Session) {
+  const { storage, chatId, user, fishing } = session;
+  const [state, records, junk, leaderboard] = await Promise.all([
+    storage.getMuseumState(chatId, user.id),
+    fishing ? storage.getSpeciesRecords(chatId) : Promise.resolve([]),
+    fishing ? storage.getHeldJunk(chatId, user.id) : Promise.resolve([]),
+    fishing ? storage.getFishingLeaderboard(chatId) : Promise.resolve(null),
+  ]);
+  const flair = leaderboard && leaderboard.entries.length > 0 ? await storage.getMuseumFlair(chatId, leaderboard.entries.map((e) => e.userId)) : {};
+  return { state, records, junk, leaderboard, flair };
+}
+
+type MuseumSources = Awaited<ReturnType<typeof museumSources>>;
+
+// The ids of the bucket fish the museum would take: for each species, the heaviest one held, if its case is empty or
+// holds a lighter fish.
+function wantedFish(held: { id: number; species: string; weight: number }[], cases: MuseumCase[]): Set<number> {
+  const onDisplay = new Map(cases.filter((c) => c.kind === "fish").map((c) => [c.item, c.weight ?? 0]));
+  const best = new Map<string, { id: number; weight: number }>();
+  for (const fish of held) {
+    const current = best.get(fish.species);
+    if (!current || fish.weight > current.weight) {
+      best.set(fish.species, { id: fish.id, weight: fish.weight });
+    }
+  }
+  const wanted = new Set<number>();
+  for (const [species, fish] of best) {
+    const shown = onDisplay.get(species);
+    if (CATALOGUE_BY_ID.has(species) && (shown === undefined || fish.weight > shown)) {
+      wanted.add(fish.id);
+    }
+  }
+  return wanted;
+}
+
+// The page's museum block (see docs/museum-plan.md). Each case says which of the player's own fish or junk would go in
+// it (wanted), so the page can offer the donation. Undiscovered species keep their name and emoji to themselves.
+function museumJson(session: Session, sources: MuseumSources, held: { id: number; species: string; weight: number }[], junkPrice: number | null) {
+  const { state, records, junk, leaderboard, flair } = sources;
+  const cases = new Map(state.cases.map((c) => [c.item, c]));
+  const completed = new Set(state.completed.map((c) => c.id));
+  const wanted = wantedFish(held, state.cases);
+  const wantedBySpecies = new Map(held.filter((f) => wanted.has(f.id)).map((f) => [f.species, f.id]));
+  const junkByItem = new Map<string, number>();
+  for (const piece of junk) {
+    if (!cases.has(piece.item) && !junkByItem.has(piece.item)) {
+      junkByItem.set(piece.item, piece.id);
+    }
+  }
+  const recordBySpecies = new Map(records.map((r) => [r.species, r]));
+  return {
+    canDonate: session.fishing,
+    trophies: state.trophies.map(({ id, emoji, name, blurb, earned, earnedAt, detail, secret, takenBy, title }) => ({
+      id,
+      emoji,
+      name,
+      blurb,
+      earned,
+      earnedAt,
+      detail,
+      secret,
+      takenBy,
+      title,
+    })),
+    pinned: state.pinned,
+    collections: COLLECTION_ITEMS.map(({ collection, items }) => ({
+      id: collection.id,
+      emoji: collection.emoji,
+      name: collection.name,
+      reward: collection.reward,
+      completed: completed.has(collection.id),
+      filled: items.filter((item) => cases.has(item)).length,
+      total: items.length,
+      cases: items.map((item) => {
+        const entry = CATALOGUE_BY_ID.get(item)!;
+        const shown = cases.get(item);
+        return {
+          item,
+          kind: entry.kind,
+          emoji: entry.emoji,
+          label: caseLabel(entry),
+          filled: shown !== undefined,
+          weight: shown?.weight ?? null,
+          caughtBy: shown?.caughtByName ?? null,
+          donor: shown?.donorName ?? null,
+          wanted: (entry.kind === "fish" ? wantedBySpecies.get(item) : junkByItem.get(item)) ?? null,
+        };
+      }),
+    })),
+    // Newest record first (see Fishing.speciesRecords); the page shows the latest few and expands to the rest.
+    records: records.map((r) => ({ species: r.species, emoji: r.emoji, weight: r.weight, by: r.firstName, at: r.caughtAt })),
+    guide: SPECIES_CATALOGUE.map((entry) => {
+      const record = recordBySpecies.get(entry.id);
+      return record
+        ? { discovered: true, name: entry.id, emoji: entry.emoji, caught: record.caught, range: weightRangeLabel(entry) }
+        : { discovered: false, name: null, emoji: null, caught: 0, range: weightRangeLabel(entry) };
+    }),
+    leaderboard: leaderboard
+      ? {
+          windowDays: leaderboard.windowDays,
+          entries: leaderboard.entries.map((e) => ({
+            name: e.firstName,
+            flair: flair[e.userId] ?? null,
+            species: e.species,
+            emoji: e.emoji,
+            weight: e.weight,
+            me: e.userId === session.user.id,
+          })),
+        }
+      : null,
+    junk: junk.map((piece) => ({
+      id: piece.id,
+      emoji: piece.emoji,
+      label: caseLabel(CATALOGUE_BY_ID.get(piece.item) ?? { id: piece.item, emoji: piece.emoji, kind: "junk", tier: "junk", minLb: 0, maxLb: 0 }),
+      wanted: junkByItem.get(piece.item) === piece.id,
+      sellPrice: junkPrice,
+    })),
+  };
 }
 
 // A purchasable price for the page: price is what it costs today, and on a sale day fullPrice is the normal price
@@ -238,9 +385,10 @@ const RESTED_AFTER_DAYS = 4;
 
 // The page's tideChart block. Without a chart running it's only the price and days, so the forecast, the spot, and
 // the lake never leave the server unpaid for.
-function tideChartJson(session: Session, chartUntil: number | null, angler: AnglerStatus, onSale: boolean) {
+// price: today's price before any sale (the museum's Mid-Water perk can lower it).
+function tideChartJson(session: Session, chartUntil: number | null, angler: AnglerStatus, onSale: boolean, price: number) {
   const { days } = TIDE_CHART_ITEM;
-  const pricing = priced(TIDE_CHART_ITEM.price, onSale);
+  const pricing = priced(price, onSale);
   const now = nowSec();
   if (chartUntil === null || chartUntil <= now) {
     return { ...pricing, days, active: false };
@@ -318,10 +466,12 @@ async function sell(session: Session, request: Request): Promise<Response> {
   }
 
   refreshLatestCard(session);
+  const trophies = await reportToMuseum(session, { kind: "sale", amount: sale.amount, random: false });
   return json(200, {
     amount: sale.amount,
     balance: sale.balance,
     fish: { species: fish.species, emoji: fish.emoji, weight: fish.weight },
+    trophies,
   });
 }
 
@@ -343,7 +493,14 @@ async function buy(session: Session, request: Request): Promise<Response> {
   if (item !== "worms") {
     refreshLatestCard(session);
   }
-  return json(200, { name: result.name, price: result.price, balance: result.balance, worms: result.gear.worms });
+  const trophies = await reportToMuseum(session, {
+    kind: "buy",
+    item,
+    onSale: result.onSale,
+    rod: result.gear.rod,
+    boat: result.gear.boat,
+  });
+  return json(200, { name: result.name, price: result.price, balance: result.balance, worms: result.gear.worms, trophies });
 }
 
 const BOTTLE_TEXT_ERRORS = {
@@ -390,7 +547,8 @@ async function throwBottle(session: Session, request: Request): Promise<Response
   }
 
   refreshLatestCard(session);
-  return json(200, { balance: charged.balance });
+  const trophies = await reportToMuseum(session, { kind: "bottle_thrown" });
+  return json(200, { balance: charged.balance, trophies });
 }
 
 // Just the shape here: which amounts are allowed depends on the tier being funded, which the Pet DO checks.
@@ -454,7 +612,19 @@ async function chipIn(session: Session, request: Request): Promise<Response> {
     };
     ctx.waitUntil(celebrate());
   }
-  return json(200, { balance: charged.balance, fund: petFundJson(donated.fund), unlocked: donated.unlocked.length });
+  const trophies = await reportToMuseum(session, { kind: "fund", amount });
+  // Whoever's the top donor toward a slot this unlocked gets the Founding Donor trophy, even if it isn't this player.
+  for (const unlock of donated.unlocked) {
+    const top = unlock.topDonors[0];
+    if (top) {
+      const news = await recordMuseumEvent(storage, chatId, { kind: "fund_top", userId: top.userId, firstName: top.firstName }, session.museum);
+      postToChat(session, news.posts);
+      if (top.userId === user.id) {
+        trophies.push(...news.earned.map(({ emoji, name }) => ({ emoji, name })));
+      }
+    }
+  }
+  return json(200, { balance: charged.balance, fund: petFundJson(donated.fund), unlocked: donated.unlocked.length, trophies });
 }
 
 // One synchronous step in the Store DO: pay, and start the chart or add its days to the one running. Nothing to refund,
@@ -466,14 +636,174 @@ async function buyTideChart(session: Session): Promise<Response> {
   }
   const result = await storage.buyTideChart(chatId, { userId: user.id, firstName: user.first_name });
   if (!result.ok) {
-    return fail(
-      409,
-      "CANT_AFFORD",
-      `A tide chart costs ${formatBeans(TIDE_CHART_ITEM.price)}. You have ${formatBeans(result.balance)}. Sell some fish.`
-    );
+    const price = (await storage.getStorePerkPrices(chatId)).chart;
+    return fail(409, "CANT_AFFORD", `A tide chart costs ${formatBeans(price)}. You have ${formatBeans(result.balance)}. Sell some fish.`);
   }
-  return json(200, { balance: result.balance, until: result.until, daysLeft: daysLeft(result.until, nowSec()) });
+  // A chart's rod and boat are unchanged, and those counters only ever go up, so 0 is safe for them here.
+  const trophies = await reportToMuseum(session, { kind: "buy", item: "chart", onSale: false, rod: 0, boat: 0 });
+  return json(200, { balance: result.balance, until: result.until, daysLeft: daysLeft(result.until, nowSec()), trophies });
 }
+
+// Tells the museum what the player just did (see museum-events.ts). Returns the trophies it earned, for the page's toast,
+// and posts anything chat-wide to the chat after the response. A museum problem never fails the request.
+async function reportToMuseum(session: Session, event: DistributiveOmit<MuseumEvent, "userId" | "firstName">): Promise<{ emoji: string; name: string }[]> {
+  const { storage, chatId, user } = session;
+  const news = await recordMuseumEvent(storage, chatId, { ...event, userId: user.id, firstName: user.first_name } as MuseumEvent, session.museum);
+  postToChat(session, news.posts);
+  return news.earned.map(({ emoji, name }) => ({ emoji, name }));
+}
+
+// After the response: posts museum news into the latest store card's topic, if it's in one, since that's where the
+// store lives in this chat.
+function postToChat(session: Session, posts: string[]) {
+  if (posts.length === 0) {
+    return;
+  }
+  const { env, ctx, storage, chatId } = session;
+  const post = async () => {
+    const latest = await storage.getLatestStoreCard(chatId).catch(() => null);
+    await postMuseumNews(new Api(env.BOT_TOKEN), chatId, latest?.threadId ?? null, posts);
+  };
+  ctx.waitUntil(post());
+}
+
+// Donating a fish or a piece of junk: take it out of the player's bucket or junk drawer first (marked donated), then
+// offer it to the museum, and put it back if the museum turns it down (it already has a bigger one) or fails, the same
+// take-then-pay shape as selling. A finished collection hands its perks to the store, posts its plaque, and refreshes
+// the card (the Hall of Legends puts a 🦈 on it).
+async function donate(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const fishId = body?.fishId;
+  const junkId = body?.junkId;
+  const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  if (!isId(fishId) && !isId(junkId)) {
+    return fail(400, "BAD_REQUEST", "Pick something to donate.");
+  }
+  const { storage, chatId, user } = session;
+  if (!session.museum) {
+    return fail(409, "MUSEUM_OFF", MESSAGES.MUSEUM_OFF);
+  }
+  if (!session.fishing) {
+    return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
+  }
+
+  let taken: { kind: "fish"; id: number; item: string; emoji: string; weight: number | null } | { kind: "junk"; id: number; item: string; emoji: string; weight: null };
+  if (isId(fishId)) {
+    const fish = await storage.takeFishById(chatId, user.id, fishId, "museum", "donated");
+    if (!fish.ok) {
+      return fish.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", MESSAGES.NOT_YOURS) : fail(409, "GONE", MESSAGES.GONE);
+    }
+    taken = { kind: "fish", id: fish.fish.id, item: fish.fish.species, emoji: fish.fish.emoji, weight: fish.fish.weight };
+  } else {
+    const piece = await storage.takeJunk(chatId, user.id, junkId as number, "donated");
+    if (!piece.ok) {
+      return piece.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", "That's not your junk.") : fail(409, "GONE", "That's already gone.");
+    }
+    taken = { kind: "junk", id: piece.junk.id, item: piece.junk.item, emoji: piece.junk.emoji, weight: null };
+  }
+  const giveBack = () =>
+    (taken.kind === "fish" ? storage.returnFish(chatId, taken.id) : storage.returnJunk(chatId, taken.id)).catch((err) =>
+      console.error("museum donation give-back failed", taken, err)
+    );
+
+  let result;
+  try {
+    result = await storage.donateToMuseum(chatId, {
+      userId: user.id,
+      firstName: user.first_name,
+      item: taken.item,
+      kind: taken.kind,
+      weight: taken.weight,
+      catchId: taken.id,
+      // Fish don't change hands yet, so whoever's donating it caught it.
+      caughtByName: user.first_name,
+    });
+  } catch (err) {
+    await giveBack();
+    throw err;
+  }
+  if (!result.ok) {
+    await giveBack();
+    return result.reason === "NOT_BIGGER"
+      ? fail(409, "NOT_BIGGER", `The museum already has a bigger one (${result.weight.toFixed(1)} lb).`)
+      : result.reason === "HAVE_ONE"
+        ? fail(409, "HAVE_ONE", "The museum already has one of those.")
+        : fail(409, "UNKNOWN", "The museum doesn't know what that is.");
+  }
+
+  if (result.completed) {
+    const { completed } = result;
+    await storage.setStorePerks(chatId, result.perks).catch((err) => console.error("setStorePerks failed", chatId, err));
+    postToChat(session, [
+      `🏛️ The ${completed.name} collection is complete! ${completed.emoji} Thanks to ${joinNames(completed.donors)}. ${completed.reward}.`,
+    ]);
+    refreshLatestCard(session);
+  }
+  const label = taken.kind === "fish" ? `${taken.emoji} ${taken.weight!.toFixed(1)} lb ${taken.item}` : `${taken.emoji} ${taken.item}`;
+  return json(200, {
+    label,
+    replaced: result.replaced,
+    completed: result.completed ? result.completed.name : null,
+    trophies: result.earned.map(({ emoji, name }) => ({ emoji, name })),
+  });
+}
+
+// Pins one of the player's earned trophies (or badges, or ribbons) next to their name, or unpins with null.
+async function pinFlair(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const awardId = body?.awardId;
+  if (awardId !== null && (typeof awardId !== "string" || awardId.length === 0 || awardId.length > 64)) {
+    return fail(400, "BAD_REQUEST", "Pick a trophy.");
+  }
+  if (!session.museum) {
+    return fail(409, "MUSEUM_OFF", MESSAGES.MUSEUM_OFF);
+  }
+  const ok = await session.storage.setMuseumFlair(session.chatId, session.user.id, awardId);
+  return ok
+    ? json(200, { pinned: awardId })
+    : fail(409, "NOT_EARNED", awardId?.startsWith("title:") ? "You don't hold that title right now." : "You haven't earned that one.");
+}
+
+// Selling a piece of junk for 🫘1, once the museum's Junk Drawer is done: take, then pay, then give it back if the store
+// won't buy (the perk isn't there) or fails.
+async function sellJunk(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const junkId = body?.junkId;
+  if (typeof junkId !== "number" || !Number.isSafeInteger(junkId) || junkId <= 0) {
+    return fail(400, "BAD_REQUEST", "Pick something to sell.");
+  }
+  const { storage, chatId, user } = session;
+  if (!session.fishing) {
+    return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
+  }
+  const piece = await storage.takeJunk(chatId, user.id, junkId, "sold");
+  if (!piece.ok) {
+    return piece.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", "That's not your junk.") : fail(409, "GONE", "That's already gone.");
+  }
+  let sale;
+  try {
+    sale = await storage.sellJunk(chatId, { userId: user.id, firstName: user.first_name, junkId, item: piece.junk.item });
+  } catch (err) {
+    await storage.returnJunk(chatId, junkId).catch((giveBackErr) => console.error("returnJunk failed", junkId, giveBackErr));
+    throw err;
+  }
+  if (!sale.ok) {
+    await storage.returnJunk(chatId, junkId);
+    return fail(409, "NOT_BUYING", "The store doesn't buy junk. Yet.");
+  }
+  return json(200, { amount: sale.amount, balance: sale.balance, label: `${piece.junk.emoji} ${piece.junk.item}` });
+}
+
+// "Kyle", "Kyle and Sam", "Kyle, Sam, and Galen".
+function joinNames(names: string[]): string {
+  if (names.length <= 2) {
+    return names.join(" and ");
+  }
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+}
+
+// Omit over each member of a union, so an event without its "who" keeps its kind-specific fields.
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 // Plain text:
 //   🎉 The pet fund hit 🫘100! There's room for another pet. Use /adopt.

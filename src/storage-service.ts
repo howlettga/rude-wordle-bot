@@ -15,7 +15,10 @@ import type {
   FishingLeaderboard,
   HeldFish,
   TakeFishByIdResult,
+  TakeJunkResult,
   ThrowBottleResult,
+  HeldJunk,
+  SpeciesRecord,
 } from "./durable-objects/fishing.js";
 import type {
   Store,
@@ -26,7 +29,23 @@ import type {
   StoreSaleResult,
   StoreTapResult,
   TideChartBuyResult,
+  JunkSaleResult,
+  StorePerkPrices,
 } from "./durable-objects/store.js";
+import type {
+  Museum,
+  BackfillPart,
+  BackfillResult,
+  DonateResult,
+  MuseumRecordResult,
+  MuseumState,
+  MuseumSummary,
+  StatRow,
+  HonorRow,
+  TrophyEntry,
+} from "./durable-objects/museum.js";
+import type { FirstCatch, MuseumEvent } from "./awards.js";
+import type { PerkKey } from "./collections.js";
 import type { BottleDistance } from "./bottles.js";
 import type { AnglerGear } from "./gear.js";
 import type { CastGear, GeoLocation } from "./fishing-math.js";
@@ -81,7 +100,8 @@ export class StorageService {
     private fishingNs: DurableObjectNamespace<Fishing>,
     private petNs: DurableObjectNamespace<Pet>,
     private petRegistryNs: DurableObjectNamespace<PetRegistry>,
-    private storeNs: DurableObjectNamespace<Store>
+    private storeNs: DurableObjectNamespace<Store>,
+    private museumNs: DurableObjectNamespace<Museum>
   ) {}
 
   incrementBeenCounter(name: string, by: number = 1): Promise<number> {
@@ -442,6 +462,34 @@ export class StorageService {
     return this.fishingStub(chatId).anglerStatus(userId);
   }
 
+  getHeldJunk(chatId: number, userId: number): Promise<HeldJunk[]> {
+    return this.fishingStub(chatId).heldJunk(userId);
+  }
+
+  takeJunk(chatId: number, userId: number, junkId: number, use: "donated" | "sold"): Promise<TakeJunkResult> {
+    return this.fishingStub(chatId).takeJunk(userId, junkId, use);
+  }
+
+  returnJunk(chatId: number, junkId: number): Promise<void> {
+    return this.fishingStub(chatId).returnJunk(junkId);
+  }
+
+  getSpeciesRecords(chatId: number): Promise<SpeciesRecord[]> {
+    return this.fishingStub(chatId).speciesRecords();
+  }
+
+  getFishingAwardSummary(chatId: number): Promise<{ fishing: StatRow[]; bottles: StatRow[] }> {
+    return this.fishingStub(chatId).awardSummary();
+  }
+
+  getFirstCatches(chatId: number, wanted: { awardId: string; first: FirstCatch }[]): Promise<HonorRow[]> {
+    return this.fishingStub(chatId).firstCatches(wanted);
+  }
+
+  getBiggestCatchBetween(chatId: number, from: string, to: string) {
+    return this.fishingStub(chatId).biggestCatchBetween(from, to);
+  }
+
   private fishingStub(chatId: number) {
     return this.fishingNs.get(this.fishingNs.idFromName(`fishing_${chatId}`));
   }
@@ -509,6 +557,22 @@ export class StorageService {
     return this.storeStub(chatId).latestCard();
   }
 
+  getStorePerkPrices(chatId: number): Promise<StorePerkPrices> {
+    return this.storeStub(chatId).perkPrices();
+  }
+
+  setStorePerks(chatId: number, perks: PerkKey[]): Promise<void> {
+    return this.storeStub(chatId).setPerks(perks);
+  }
+
+  sellJunk(chatId: number, input: { userId: number; firstName: string; junkId: number; item: string }): Promise<JunkSaleResult> {
+    return this.storeStub(chatId).sellJunk(input);
+  }
+
+  getStoreAwardSummary(chatId: number): Promise<StatRow[]> {
+    return this.storeStub(chatId).awardSummary();
+  }
+
   private storeStub(chatId: number) {
     return this.storeNs.get(this.storeNs.idFromName(`store_${chatId}`));
   }
@@ -557,6 +621,10 @@ export class StorageService {
     return this.petStub(chatId).donateToFund(input);
   }
 
+  getPetAwardSummary(chatId: number): Promise<StatRow[]> {
+    return this.petStub(chatId).awardSummary();
+  }
+
   private petStub(chatId: number) {
     return this.petNs.get(this.petNs.idFromName(`pet_${chatId}`));
   }
@@ -567,5 +635,51 @@ export class StorageService {
 
   listPetChats(): Promise<number[]> {
     return this.petRegistryNs.get(this.petRegistryNs.idFromName("global")).list();
+  }
+
+  // The museum (see durable-objects/museum.ts). Recording events goes through museum-events.ts, which also runs the
+  // backfill and the monthly champion; these are the plain calls.
+  recordMuseumEvent(chatId: number, event: MuseumEvent): Promise<MuseumRecordResult> {
+    return this.museumStub(chatId).record(event);
+  }
+
+  getMuseumPending(chatId: number) {
+    return this.museumStub(chatId).pending();
+  }
+
+  backfillMuseum(chatId: number, parts: BackfillPart[]): Promise<BackfillResult> {
+    return this.museumStub(chatId).backfill(parts);
+  }
+
+  grantMuseumChampion(chatId: number, month: string, winner: Parameters<Museum["grantChampion"]>[1]): Promise<string | null> {
+    return this.museumStub(chatId).grantChampion(month, winner);
+  }
+
+  donateToMuseum(chatId: number, input: Parameters<Museum["donate"]>[0]): Promise<DonateResult> {
+    return this.museumStub(chatId).donate(input);
+  }
+
+  getMuseumState(chatId: number, userId: number): Promise<MuseumState> {
+    return this.museumStub(chatId).state(userId);
+  }
+
+  getMuseumSummary(chatId: number): Promise<MuseumSummary> {
+    return this.museumStub(chatId).summary();
+  }
+
+  getTrophies(chatId: number, userId: number): Promise<{ firstName: string | null; trophies: TrophyEntry[] }> {
+    return this.museumStub(chatId).trophies(userId);
+  }
+
+  setMuseumFlair(chatId: number, userId: number, awardId: string | null): Promise<boolean> {
+    return this.museumStub(chatId).setFlair(userId, awardId);
+  }
+
+  getMuseumFlair(chatId: number, userIds: number[]): Promise<Record<number, string>> {
+    return this.museumStub(chatId).flairFor(userIds);
+  }
+
+  private museumStub(chatId: number) {
+    return this.museumNs.get(this.museumNs.idFromName(`museum_${chatId}`));
   }
 }

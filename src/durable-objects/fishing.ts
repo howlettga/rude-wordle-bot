@@ -17,8 +17,11 @@ import {
   type GeoLocation,
   type CatchHint,
   type LakeTier,
+  type Tide,
 } from "../fishing-math.js";
 import { BOTTLE_CONFIG, washUpTime, type BottleDistance } from "../bottles.js";
+import type { FirstCatch } from "../awards.js";
+import type { HonorRow, StatRow } from "./museum.js";
 
 export interface FishingCatch {
   species: string;
@@ -33,15 +36,26 @@ export interface FishingCatch {
 //   hint:     on a poor catch, what dragged it down most, if anything worth naming (see hintFor).
 //   date / castsToday: the Eastern date and how many casts the chat made before this one, so the reply's
 //             flavor lines can rotate (see rotatingLine).
-type CastReport = { highTide: boolean; lake: LakeTier; hint: CatchHint | null; date: string; castsToday: number };
+//   tide / daysWaited: today's real tide and the days since this angler's last cast, for the museum's trophies only
+//             (never shown: the reply still only says "high tide").
+type CastReport = {
+  highTide: boolean;
+  lake: LakeTier;
+  hint: CatchHint | null;
+  date: string;
+  castsToday: number;
+  tide: Tide;
+  daysWaited: number;
+};
 
 export type FishingCastResult =
   | { ok: false; type: "ALREADY_FISHED" }
-  // Junk instead of a fish (see rollTrash): not recorded anywhere, but the cast is still used up.
+  // Junk instead of a fish (see rollTrash): never in the bucket or on the leaderboard, but it goes in the angler's junk
+  // drawer (for the museum), and the cast is still used up.
   | ({ ok: true; kind: "trash"; item: string; emoji: string } & CastReport)
   // Someone's message in a bottle instead of a fish or junk (see bottles.ts): text is the note. No catch row, so
   // nothing goes in the bucket or on the leaderboard, but the cast is still used up and counted.
-  | ({ ok: true; kind: "bottle"; text: string } & CastReport)
+  | ({ ok: true; kind: "bottle"; text: string; distance: BottleDistance } & CastReport)
   | ({
       ok: true;
       kind: "fish";
@@ -64,8 +78,29 @@ export interface HeldFish extends FishingCatch {
   id: number;
 }
 
-// What takeFish / takeFishById marks a fish as: eaten by the pet, or sold at the store.
-export type FishUse = "eaten" | "sold";
+// What takeFish / takeFishById marks a fish as: eaten by the pet, sold at the store, or donated to the museum.
+export type FishUse = "eaten" | "sold" | "donated";
+
+// A piece of junk in its angler's junk drawer (see the version 5 migration).
+export interface HeldJunk {
+  id: number;
+  item: string;
+  emoji: string;
+}
+
+export type TakeJunkResult = { ok: true; junk: HeldJunk } | { ok: false; reason: "NOT_YOURS" | "GONE" };
+
+// The heaviest catch of one species in the chat, ever, and how many the chat has caught: the museum's record wall and
+// field guide. caughtAt: when the record was set (epoch seconds).
+export interface SpeciesRecord {
+  species: string;
+  emoji: string;
+  weight: number;
+  userId: number;
+  firstName: string;
+  caught: number;
+  caughtAt: number;
+}
 
 // A fish still in its catcher's bucket, and how long it's been there (for the store's freshness hints). id is
 // the catch id, so the store page can sell that exact fish (see takeFishById).
@@ -237,6 +272,24 @@ export class Fishing extends DurableObject<Env> {
       this.ctx.storage.sql.exec(`ALTER TABLE settings ADD COLUMN lon REAL`);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (4)`);
     }
+
+    if (version < 5) {
+      // Junk used to be thrown away. Now each piece goes in its angler's junk drawer, for the museum's Junk Drawer
+      // collection (and selling it, once that collection is done). Never in the bucket or on the leaderboard. item is
+      // the junk's text as the catch reply says it ("an old boot"). status: 'held', 'donated', or 'sold'.
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE junk (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL,
+          item TEXT NOT NULL,
+          emoji TEXT NOT NULL,
+          caught_at INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'held'
+        )
+      `);
+      this.ctx.storage.sql.exec(`CREATE INDEX idx_junk_user_status ON junk(user_id, status)`);
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (5)`);
+    }
   }
 
   // One cast per fishing day (starting DAY_STARTS_HOUR_ET, not midnight). Days waited since the angler's last
@@ -278,15 +331,23 @@ export class Fishing extends DurableObject<Env> {
     );
 
     const lake = lakeTier(castsToday);
+    const report = { highTide, lake, date: today, castsToday, tide, daysWaited };
     const bottle = this.claimBottle(input.userId, input.firstName);
     if (bottle !== null) {
-      return { ok: true, kind: "bottle", text: bottle, highTide, lake, hint: null, date: today, castsToday };
+      return { ok: true, kind: "bottle", text: bottle.text, distance: bottle.distance, hint: null, ...report };
     }
 
     const factors = castFactors({ daysWaited, tide, castsToday, ...(input.gear && { gear: input.gear }) });
     const trash = rollTrash(factors.quality, input.gear?.junk);
     if (trash) {
-      return { ok: true, kind: "trash", ...trash, highTide, lake, hint: hintFor(factors), date: today, castsToday };
+      this.ctx.storage.sql.exec(
+        `INSERT INTO junk (user_id, item, emoji, caught_at) VALUES (?, ?, ?, ?)`,
+        input.userId,
+        trash.item,
+        trash.emoji,
+        nowSec()
+      );
+      return { ok: true, kind: "trash", ...trash, hint: hintFor(factors), ...report };
     }
 
     const weight = rollCatch(factors.quality, input.gear?.rolls);
@@ -327,11 +388,8 @@ export class Fishing extends DurableObject<Env> {
     return {
       ok: true,
       kind: "fish",
-      highTide,
-      lake,
+      ...report,
       hint: weight < FISHING_CONFIG.POOR_CATCH_LB ? hintFor(factors) : null,
-      date: today,
-      castsToday,
       catch: { species, emoji, weight },
       catchId,
       previousBest,
@@ -343,11 +401,11 @@ export class Fishing extends DurableObject<Env> {
   // With CATCH_CHANCE, if any bottle someone else threw has washed up and nobody's found it yet, marks the oldest
   // (by wash-up time) caught by this angler and returns its note. Otherwise null, and the cast goes on as normal.
   // Synchronous, so nothing can run between finding the bottle and claiming it.
-  private claimBottle(userId: number, firstName: string): string | null {
+  private claimBottle(userId: number, firstName: string): { text: string; distance: BottleDistance } | null {
     const now = nowSec();
     const bottle = this.ctx.storage.sql
-      .exec<{ id: number; text: string }>(
-        `SELECT id, text FROM bottles WHERE status = 'drifting' AND washes_up_at <= ? AND author_id != ?
+      .exec<{ id: number; text: string; distance: BottleDistance }>(
+        `SELECT id, text, distance FROM bottles WHERE status = 'drifting' AND washes_up_at <= ? AND author_id != ?
          ORDER BY washes_up_at ASC, id ASC LIMIT 1`,
         now,
         userId
@@ -363,7 +421,7 @@ export class Fishing extends DurableObject<Env> {
       now,
       bottle.id
     );
-    return bottle.text;
+    return { text: bottle.text, distance: bottle.distance };
   }
 
   // A note from the store page (the store has already charged for it; see webapp/api.ts), out into the water with a
@@ -531,6 +589,172 @@ export class Fishing extends DurableObject<Env> {
       )
       .toArray()
       .map((row) => ({ id: row.id, species: row.species, emoji: row.emoji, weight: row.weight, daysHeld: row.days_held }));
+  }
+
+  // Everything in this angler's junk drawer, newest first (the page's Museum).
+  async heldJunk(userId: number): Promise<HeldJunk[]> {
+    return this.ctx.storage.sql
+      .exec<{ id: number; item: string; emoji: string }>(
+        `SELECT id, item, emoji FROM junk WHERE user_id = ? AND status = 'held' ORDER BY id DESC`,
+        userId
+      )
+      .toArray()
+      .map((row) => ({ id: row.id, item: row.item, emoji: row.emoji }));
+  }
+
+  // One piece of junk out of its angler's drawer (marked donated or sold), the way takeFishById takes a fish.
+  async takeJunk(userId: number, id: number, use: "donated" | "sold"): Promise<TakeJunkResult> {
+    const row = this.ctx.storage.sql
+      .exec<{ id: number; user_id: number; item: string; emoji: string; status: string }>(`SELECT id, user_id, item, emoji, status FROM junk WHERE id = ?`, id)
+      .toArray()[0];
+    if (!row || row.user_id !== userId) {
+      return { ok: false, reason: "NOT_YOURS" };
+    }
+    if (row.status !== "held") {
+      return { ok: false, reason: "GONE" };
+    }
+    this.ctx.storage.sql.exec(`UPDATE junk SET status = ? WHERE id = ?`, use, id);
+    return { ok: true, junk: { id: row.id, item: row.item, emoji: row.emoji } };
+  }
+
+  // Puts junk taken by takeJunk back, when the donation or sale didn't happen.
+  async returnJunk(id: number): Promise<void> {
+    this.ctx.storage.sql.exec(`UPDATE junk SET status = 'held' WHERE id = ? AND status IN ('donated', 'sold')`, id);
+  }
+
+  // The heaviest catch of every species ever caught in this chat, whoever holds it now and whatever the leaderboard's
+  // window or last reset (the museum's record wall is all-time), with how many of each the chat has caught. Newest
+  // record first, so the wall leads with whatever was just broken.
+  async speciesRecords(): Promise<SpeciesRecord[]> {
+    return this.ctx.storage.sql
+      .exec<{ species: string; emoji: string; weight: number; user_id: number; first_name: string; caught: number; caught_at: number }>(
+        `SELECT c.species, c.emoji, c.weight, c.user_id, a.first_name,
+           (SELECT COUNT(*) FROM catches n WHERE n.species = c.species) AS caught,
+           CAST(strftime('%s', c.caught_at) AS INTEGER) AS caught_at
+         FROM catches c JOIN anglers a ON a.user_id = c.user_id
+         WHERE c.id = (SELECT c2.id FROM catches c2 WHERE c2.species = c.species ORDER BY c2.weight DESC, c2.id ASC LIMIT 1)
+         ORDER BY c.id DESC`
+      )
+      .toArray()
+      .map((row) => ({
+        species: row.species,
+        emoji: row.emoji,
+        weight: row.weight,
+        userId: row.user_id,
+        firstName: row.first_name,
+        caught: row.caught,
+        caughtAt: row.caught_at,
+      }));
+  }
+
+  // The museum's backfill from this chat's history (see BACKFILL_SETS in awards.ts): the "fishing:1" counters from
+  // every catch, and the "bottles:1" counters from bottles found. Keys and meanings must match what statUpdates does
+  // for a live cast. Catches from before Fishing v2 have no tide, wait, or lake count, so those counters skip them.
+  async awardSummary(): Promise<{ fishing: StatRow[]; bottles: StatRow[] }> {
+    const sql = this.ctx.storage.sql;
+    const fishing: StatRow[] = [];
+    const push = (rows: StatRow[], userId: number, firstName: string, key: string, value: number | null) => {
+      if (value !== null && value > 0) {
+        rows.push({ userId, firstName, key, value });
+      }
+    };
+    const perAngler = sql
+      .exec<{
+        user_id: number;
+        first_name: string;
+        fish: number;
+        heaviest: number;
+        tiny: number | null;
+        king: number | null;
+        low40: number | null;
+        longest: number | null;
+        first_casts: number | null;
+        bottom: number | null;
+      }>(
+        `SELECT c.user_id, a.first_name, COUNT(*) AS fish, MAX(c.weight) AS heaviest,
+           MAX(c.weight < 0.5) AS tiny,
+           MAX(c.tide = 'king') AS king,
+           MAX(c.tide = 'low' AND c.weight >= 40) AS low40,
+           MAX(c.days_waited) AS longest,
+           SUM(c.lake_casts = 0) AS first_casts,
+           MAX(c.lake_casts >= 9 AND c.weight >= 40) AS bottom
+         FROM catches c JOIN anglers a ON a.user_id = c.user_id
+         GROUP BY c.user_id`
+      )
+      .toArray();
+    const names = new Map<number, string>();
+    for (const row of perAngler) {
+      names.set(row.user_id, row.first_name);
+      push(fishing, row.user_id, row.first_name, "fish", row.fish);
+      push(fishing, row.user_id, row.first_name, "heaviest", row.heaviest);
+      push(fishing, row.user_id, row.first_name, "tiny", row.tiny);
+      push(fishing, row.user_id, row.first_name, "king_tide", row.king);
+      push(fishing, row.user_id, row.first_name, "low_tide_40", row.low40);
+      push(fishing, row.user_id, row.first_name, "longest_wait", row.longest);
+      push(fishing, row.user_id, row.first_name, "first_casts", row.first_casts);
+      push(fishing, row.user_id, row.first_name, "bottom_feeder", row.bottom);
+    }
+    for (const row of sql.exec<{ user_id: number; species: string }>(`SELECT DISTINCT user_id, species FROM catches`).toArray()) {
+      push(fishing, row.user_id, names.get(row.user_id) ?? "", `species:${row.species}`, 1);
+    }
+    // Record Breaker: anyone who ever held the chat record, replaying every catch in order (all-time, ignoring resets).
+    let best = 0;
+    const breakers = new Set<number>();
+    for (const row of sql.exec<{ user_id: number; weight: number }>(`SELECT user_id, weight FROM catches ORDER BY id`)) {
+      if (row.weight > best) {
+        best = row.weight;
+        breakers.add(row.user_id);
+      }
+    }
+    for (const userId of breakers) {
+      push(fishing, userId, names.get(userId) ?? "", "record", 1);
+    }
+
+    const bottles: StatRow[] = [];
+    const finders = sql
+      .exec<{ caught_by: number; caught_by_name: string; found: number; sea: number }>(
+        `SELECT caught_by, caught_by_name, COUNT(*) AS found, MAX(distance = 'sea') AS sea
+         FROM bottles WHERE status = 'caught' AND caught_by IS NOT NULL GROUP BY caught_by`
+      )
+      .toArray();
+    for (const row of finders) {
+      push(bottles, row.caught_by, names.get(row.caught_by) ?? row.caught_by_name, "bottles_found", row.found);
+      push(bottles, row.caught_by, names.get(row.caught_by) ?? row.caught_by_name, "bottle_sea", row.sea);
+    }
+    return { fishing, bottles };
+  }
+
+  // Who landed the chat's first catch matching each of these (the museum's chat-first honors, for the backfill): the
+  // first of a species, or the first fish of at least minLb. Missing from the result if nobody has yet.
+  async firstCatches(wanted: { awardId: string; first: FirstCatch }[]): Promise<HonorRow[]> {
+    const honors: HonorRow[] = [];
+    for (const { awardId, first } of wanted) {
+      const [where, arg] = "species" in first ? ["c.species = ?", first.species] : ["c.weight >= ?", first.minLb];
+      const row = this.ctx.storage.sql
+        .exec<{ user_id: number; first_name: string; species: string; weight: number; at: number }>(
+          `SELECT c.user_id, a.first_name, c.species, c.weight, CAST(strftime('%s', c.caught_at) AS INTEGER) AS at
+           FROM catches c JOIN anglers a ON a.user_id = c.user_id WHERE ${where} ORDER BY c.id LIMIT 1`,
+          arg
+        )
+        .toArray()[0];
+      if (row) {
+        honors.push({ awardId, userId: row.user_id, firstName: row.first_name, at: row.at, detail: `${row.weight.toFixed(1)} lb ${row.species}` });
+      }
+    }
+    return honors;
+  }
+
+  // The biggest catch caught at or after from and before to (SQLite datetimes, UTC), for a monthly champion.
+  async biggestCatchBetween(from: string, to: string): Promise<{ userId: number; firstName: string; species: string; weight: number } | null> {
+    const row = this.ctx.storage.sql
+      .exec<{ user_id: number; first_name: string; species: string; weight: number }>(
+        `SELECT c.user_id, a.first_name, c.species, c.weight FROM catches c JOIN anglers a ON a.user_id = c.user_id
+         WHERE c.caught_at >= ? AND c.caught_at < ? ORDER BY c.weight DESC, c.id ASC LIMIT 1`,
+        from,
+        to
+      )
+      .toArray()[0];
+    return row ? { userId: row.user_id, firstName: row.first_name, species: row.species, weight: row.weight } : null;
   }
 
   // For the store page's tide chart: whole fishing days since this angler's last cast (0 = cast today, null = never

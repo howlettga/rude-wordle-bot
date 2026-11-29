@@ -11,6 +11,7 @@ import { fishingSellButton } from "./store.js";
 import { castGear, type AnglerGear } from "./gear.js";
 import { BOTTLE_DISTANCES } from "./bottles.js";
 import { escapeHtml, weightArticle } from "./util.js";
+import { postMuseumNews, recordMuseumEvent } from "./museum-events.js";
 
 // The "fishing" feature (see features.ts):
 //   /fish                         -> one cast per day; reports the catch, plus personal best / rank / chat
@@ -87,13 +88,40 @@ export class FishingComposer extends Composer<MyContext> {
       // After the cast, so a cast that didn't happen never costs a worm. A failure here just means a free one.
       await this.storage.useWorm(chatId, ctx.from.id).catch((err) => console.error("useWorm failed", err));
     }
+    // The museum hears about every cast (see museum-events.ts). Its trophy line goes at the end of the reply, outside
+    // the one-flavor-line rule, and anything for the whole chat (a chat-first, the museum opening) is posted after.
+    const who = { userId: ctx.from.id, firstName: ctx.from.first_name };
+    const { daysWaited } = result;
+    const news = await recordMuseumEvent(
+      this.storage,
+      chatId,
+      result.kind === "fish"
+        ? {
+            ...who,
+            kind: "cast",
+            outcome: "fish",
+            species: result.catch.species,
+            weight: result.catch.weight,
+            tide: result.tide,
+            daysWaited,
+            lakeCasts: result.castsToday,
+            chatRecord: result.chatRecord,
+          }
+        : result.kind === "trash"
+          ? { ...who, kind: "cast", outcome: "junk", item: result.item, daysWaited }
+          : { ...who, kind: "cast", outcome: "bottle", distance: result.distance, daysWaited },
+      (await this.features(ctx)).museum.enabled
+    );
+    const postNews = () => postMuseumNews(ctx.api, chatId, ctx.message?.message_thread_id ?? null, news.posts);
+
     if (result.kind === "bottle") {
       // Plain text, since the note is whatever someone typed, and no link preview, so a URL in it stays just text.
-      await ctx.reply(`🍾 You reeled in a bottle! There's a note inside:\n\n"${result.text}"`, {
+      await ctx.reply([`🍾 You reeled in a bottle! There's a note inside:\n\n"${result.text}"`, ...news.lines].join("\n\n"), {
         ...(ctx.message?.message_id !== undefined && { reply_to_message_id: ctx.message.message_id }),
         ...(ctx.message?.message_thread_id !== undefined && { message_thread_id: ctx.message.message_thread_id }),
         link_preview_options: { is_disabled: true },
       });
+      await postNews();
       return;
     }
     // Every flavor line rotates through its set (see fishing-lines.ts), keyed to this chat's day and
@@ -126,12 +154,14 @@ export class FishingComposer extends Composer<MyContext> {
       flavor = pick(HIGH_TIDE_LINES, "tide");
     }
     lines.push((await this.petBegging(ctx, result.kind)) ?? flavor);
+    lines.push(...news.lines);
     const sellButton = result.kind === "fish" ? await this.sellButton(ctx, result.catchId, result.catch) : null;
     await ctx.reply(lines.join("\n"), {
       ...(ctx.message?.message_id !== undefined && { reply_to_message_id: ctx.message.message_id }),
       ...(ctx.message?.message_thread_id !== undefined && { message_thread_id: ctx.message.message_thread_id }),
       ...(sellButton && { reply_markup: sellButton }),
     });
+    await postNews();
   }
 
   // This angler's store gear (rod, boat, worms; see gear.ts), or null while the store is off: gear only
@@ -177,12 +207,27 @@ export class FishingComposer extends Composer<MyContext> {
     }
   }
 
+  // Everyone's pinned trophy emoji (see the museum), or none while the museum is off. Like the pet's begging line, a
+  // museum problem never costs anyone the leaderboard.
+  private async flair(ctx: MyContext, userIds: number[]): Promise<Record<number, string>> {
+    try {
+      if (!ctx.chat || userIds.length === 0 || !(await this.features(ctx)).museum.enabled) {
+        return {};
+      }
+      return await this.storage.getMuseumFlair(ctx.chat.id, userIds);
+    } catch (err) {
+      console.error(err);
+      return {};
+    }
+  }
+
   private async sendLeaderboard(ctx: MyContext) {
     if (!ctx.chat) {
       return;
     }
 
     const { entries, windowDays } = await this.storage.getFishingLeaderboard(ctx.chat.id);
+    const flair = await this.flair(ctx, entries.map((entry) => entry.userId));
     const title = `🎣 <b>Fishing leaderboard</b>${windowDays !== null ? ` (last ${windowDays} days)` : ""}`;
     if (entries.length === 0) {
       await replyHTML(ctx, `${title}\n\nNobody's caught anything yet. Use /fish to cast a line.`);
@@ -193,7 +238,7 @@ export class FishingComposer extends Composer<MyContext> {
     let text = `${title}\n`;
     let shown = 0;
     for (const [index, entry] of entries.entries()) {
-      const line = `\n${formatEntry(entry, index)}`;
+      const line = `\n${formatEntry(entry, index, flair[entry.userId])}`;
       if (text.length + line.length > MAX_MESSAGE_CHARS) {
         break;
       }
@@ -369,9 +414,11 @@ function formatBottles(where: string, listing: BottleListing): string {
   return text;
 }
 
-function formatEntry(entry: FishingLeaderboardEntry, index: number): string {
+// flair: the angler's pinned trophy emoji, if any, right after their name.
+function formatEntry(entry: FishingLeaderboardEntry, index: number, flair?: string): string {
   const place = MEDALS[index] ?? `${index + 1}.`;
-  return `${place} ${escapeHtml(entry.firstName)} — ${entry.weight.toFixed(1)} lbs ${entry.species} ${entry.emoji}`;
+  const name = `${escapeHtml(entry.firstName)}${flair ? ` ${flair}` : ""}`;
+  return `${place} ${name} — ${entry.weight.toFixed(1)} lbs ${entry.species} ${entry.emoji}`;
 }
 
 // "Fishing at 35.88, -78.79 (the default). Today's sunrise, when the fishing day turns over: 7:03 AM ET."

@@ -2,6 +2,9 @@
 
 ## Unreleased - General Store
 
+- The museum: a 🏛️ Museum tab in the store page. Earn trophies (51 so far) for catches, sales, gear, bottles, the pets, the pet fund, and donating; most are backfilled from history, so the museum opens with them already earned. Pin one next to your name on `/fishing`. Donate fish and junk to fill the museum's cases (a bigger fish replaces a smaller one), and finish its six collections for small chat-wide rewards: cheaper worms, cheaper tide charts, a 🦈 on the store card, junk that sells for 🫘1, and badges. The tab also has the fishing leaderboard, a record wall of the heaviest of every species, and a field guide. Chat-firsts (the first megalodon, coelacanth, and 200 lb fish), finished collections, and each month's champion are announced to the chat. New `/museum` and `/trophies` commands, and a `museum` feature switch, on by default.
+- Junk is now kept in a junk drawer instead of thrown away (for the museum). It still never goes in your bucket or on the leaderboard.
+
 - A richer fish market: fish now sell for a lot more (a typical fish about 🫘30, about 🫘25 a day for a player who sells their catch), and each day the store has a species it's buying, shown on the card and in the store page, which pays extra. Worms are now 🫘5, bottles 🫘10, and the tide chart 🫘40.
 
 - Store sales: about 1 day in 10, everything you can buy in the store is 25% off for the day. The store page shows a sale banner and the marked-down prices, and the `/store` card announces it.
