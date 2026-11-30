@@ -2,20 +2,27 @@ import { Api, GrammyError } from "grammy";
 import type { Env } from "../main.js";
 import { buildStorage } from "../build-storage.js";
 import type { StorageService } from "../storage-service.js";
-import type { StoreBuyResult, StoreItem } from "../durable-objects/store.js";
-import type { PetFundStatus, PetFundUnlock } from "../durable-objects/pet.js";
-import type { AnglerStatus } from "../durable-objects/fishing.js";
-import { GEAR_LINES, TIDE_CHART_ITEM, WORMS, type GearLine } from "../gear.js";
-import { SPECIES_CATALOGUE, bestCastDay, lakeTier, spotRest, tideForecast, weightRangeLabel, type SpotRest } from "../fishing-math.js";
+import type { StoreBuyResult, StoreItem, StoreSaleResult } from "../durable-objects/store.js";
+import type { PetEulogy, PetFundStatus, PetFundUnlock, PetStatus } from "../durable-objects/pet.js";
+import type { AnglerStatus, FishUse, FishingLeaderboard, HeldFish, TipResult, WardenNoticeRow, WardenView } from "../durable-objects/fishing.js";
+import { GEAR_LINES, MUSTACHE_ITEM, TIDE_CHART_ITEM, WORMS, licenseCasts, type GearLine } from "../gear.js";
+import { SPECIES_CATALOGUE, bestCastDay, legalCastsToday, lakeTier, spotRest, tideForecast, weightRangeLabel, type SpotRest } from "../fishing-math.js";
 import type { MuseumEvent } from "../awards.js";
 import type { MuseumCase } from "../durable-objects/museum.js";
 import { caseLabel } from "../collections.js";
 import { CATALOGUE_BY_ID, COLLECTION_ITEMS } from "../museum-catalogue.js";
-import { postMuseumNews, recordMuseumEvent, syncMuseum } from "../museum-events.js";
+import { liveTitles, postMuseumNews, recordMuseumEvent, syncMuseum } from "../museum-events.js";
 import { BOTTLE_CONFIG, BOTTLE_DISTANCES, LITTER_LINES, cleanBottleText, isBottleDistance } from "../bottles.js";
 import { PET_FUND, donationOptions } from "../pet-config.js";
 import { formatBeans, salePrice, SALE_PERCENT } from "../store-math.js";
-import { buildStoreLinks, renderStoreCard, storeUrlFor, type StoreLinks } from "../store.js";
+import { buildStoreLinks, renderStoreCard, sellTakenFish, storeUrlFor, type StoreLinks } from "../store.js";
+import { nudgeLine } from "../fishing.js";
+import { crimeOn, type FeatureFlags } from "../features.js";
+import { FEED_LINES, FENCE_LINES, HOT_LINE, NOTICE_LINES, TIP_ANSWER, fillLine } from "../warden-lines.js";
+import { fenceEager } from "../warden-math.js";
+import { postArrest } from "../warden.js";
+import { actionPopup, cooldownMessage, feedPetFish, overfedMessage, postPetEulogies } from "../pet.js";
+import { easternMonth, easternMonthRange } from "../eastern-time.js";
 import { nowSec, random } from "../util.js";
 import { validateInitData } from "./init-data.js";
 import { verifyStoreLink } from "./store-link.js";
@@ -31,9 +38,16 @@ import { verifyStoreLink } from "./store-link.js";
 //
 //   GET  /app/api/state  the player's wallet, bucket (with quotes), gear and worms, today's fish price, the pet fund
 //                        (null with the pet feature off), and their tide chart (null with fishing off; only the
-//                        price unless they have one running)
+//                        price unless they have one running), their license (casts today, a suspension), what
+//                        they owe the warden, and with poaching on the warden's private words for them only
+//                        (the hot line, one-time notices, the nudge) and the tip line. Never heat, tiers or odds
+//   GET  /app/api/museum the Museum place's whole page (trophies, collections, records, the leaderboard with its flair, the Black
+//                        Book, the evidence room, the junk drawer), loaded the first time the page opens the Museum, and again
+//                        after anything that changes it. Settles the museum's backfill and news first. 404 with the museum off.
+//                        The state carries only { canDonate } for it (and the "Wanted" marks), so the store loads without it
 //   POST /app/api/sell   { fishId } sells that fish, the same take-then-pay as the card's Sell buttons
-//   POST /app/api/buy    { item: "rod" | "boat" | "worms" } buys it now (the page asks before it calls this)
+//   POST /app/api/buy    { item: "rod" | "boat" | "license" | "worms" | "mustache" } buys it now (the page asks before it
+//                        calls this). A mustache is the Black Market's (see below)
 //   POST /app/api/bottle { text, distance: "shore" | "buoys" | "sea" } pays for a message in a bottle and throws it
 //                        out to sea (see bottles.ts)
 //   POST /app/api/fund   { amount } chips in to the pet fund (see PET_FUND in pet-config.ts); reaching a goal posts a
@@ -42,6 +56,13 @@ import { verifyStoreLink } from "./store-link.js";
 //   POST /app/api/donate { fishId } or { junkId } gives that fish or piece of junk to the museum (see museum.ts)
 //   POST /app/api/flair  { awardId } pins one of the player's trophies next to their name ({ awardId: null } unpins)
 //   POST /app/api/junk   { junkId } sells a piece of junk, once the museum's Junk Drawer is done
+//   POST /app/api/fence  { fishId } fences one Stash fish at the 🕶️ Black Market: one visit, one warden roll
+//   POST /app/api/feed   { fishId, petId } feeds a bucket fish or a Stash fish to a pet (the card's own feed; only an overfed
+//                        pet's shout is posted in the chat, and only for a bucket fish)
+//   POST /app/api/tip    { userId } calls the warden with a tip on someone on the leaderboard (one a fishing day; 404 with
+//                        poaching off). The answer is the same whoever it's on, right or wrong (see callInTip)
+// The Black Market (state.blackMarket, fence, feed, and the mustache) is only for a viewer who has unlocked it (their first
+// poach, with poaching on): anyone else gets null in the state and, from its endpoints, the same 404 as an unknown route.
 // A sale, a rod or boat upgrade, a bottle, or a donation also edits the chat's latest /store card (its activity line),
 // after the response. A tide chart is private, so it doesn't. Everything a player does here is reported to the museum
 // (see museum-events.ts): trophies come back in the response as trophies, for the page's toast, and only chat-wide news
@@ -49,6 +70,7 @@ import { verifyStoreLink } from "./store-link.js";
 
 const ROUTES: Record<string, { method: "GET" | "POST"; handle: (session: Session, request: Request) => Promise<Response> }> = {
   "/app/api/state": { method: "GET", handle: (session) => getState(session) },
+  "/app/api/museum": { method: "GET", handle: (session) => getMuseum(session) },
   "/app/api/sell": { method: "POST", handle: (session, request) => sell(session, request) },
   "/app/api/buy": { method: "POST", handle: (session, request) => buy(session, request) },
   "/app/api/bottle": { method: "POST", handle: (session, request) => throwBottle(session, request) },
@@ -57,6 +79,9 @@ const ROUTES: Record<string, { method: "GET" | "POST"; handle: (session: Session
   "/app/api/donate": { method: "POST", handle: (session, request) => donate(session, request) },
   "/app/api/flair": { method: "POST", handle: (session, request) => pinFlair(session, request) },
   "/app/api/junk": { method: "POST", handle: (session, request) => sellJunk(session, request) },
+  "/app/api/fence": { method: "POST", handle: (session, request) => fence(session, request) },
+  "/app/api/feed": { method: "POST", handle: (session, request) => feedFish(session, request) },
+  "/app/api/tip": { method: "POST", handle: (session, request) => callInTip(session, request) },
 };
 
 // Plain text for the player: the page shows message as it is.
@@ -69,6 +94,8 @@ const MESSAGES = {
   STORE_OFF: "The General Store is turned off in this chat.",
   FISHING_OFF: "Fishing is turned off in this chat, so there's nothing to sell or buy.",
   PET_OFF: "The group pet is turned off in this chat, so there's no pet fund.",
+  NO_PETS: "The group pet is turned off in this chat.",
+  PET_STALE: "That pet is no longer with us.",
   MUSEUM_OFF: "The museum is closed in this chat.",
   NOT_YOURS: "That's not your fish.",
   GONE: "That fish is already gone.",
@@ -86,6 +113,8 @@ interface Session {
   fishing: boolean;
   pet: boolean;
   museum: boolean;
+  crime: boolean; // crimeOn: the warden, the Stash and the black market are live in this chat
+  flags: FeatureFlags; // everything above came from these (liveTitles reads them too)
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -103,7 +132,7 @@ export async function handleStoreApi(request: Request, env: Env, ctx: ExecutionC
   const { pathname } = new URL(request.url);
   const route = ROUTES[pathname];
   if (!route) {
-    return fail(404, "NOT_FOUND", MESSAGES.NOT_FOUND);
+    return notFound();
   }
   if (request.method !== route.method) {
     return fail(405, "METHOD_NOT_ALLOWED", `Use ${route.method} for this.`, { Allow: route.method });
@@ -156,6 +185,8 @@ async function authenticate(request: Request, env: Env, ctx: ExecutionContext): 
     fishing: features.fishing.enabled,
     pet: features.pet.enabled,
     museum: features.museum.enabled,
+    crime: crimeOn(features),
+    flags: features,
   };
 }
 
@@ -184,24 +215,37 @@ async function isMember(env: Env, chatId: number, userId: number): Promise<boole
 }
 
 async function getState(session: Session): Promise<Response> {
-  const { storage, chatId, user, fishing, pet } = session;
-  if (session.museum) {
-    // Before reading anything from the museum, so a chat opening it for the first time sees its backfilled trophies.
-    postToChat(session, await syncMuseum(storage, chatId));
-  }
-  const [card, wallet, held, bottlesOut, fund, chartUntil, angler, prices, museum] = await Promise.all([
+  const { storage, chatId, user, fishing, pet, crime } = session;
+  // With fishing on, not just poaching: a suspension still holds the license to 1 cast if crime is switched off.
+  const wardenViewLook = fishing ? storage.getWardenView(chatId, user.id) : Promise.resolve(null);
+  const [card, wallet, held, bottlesOut, fund, chartUntil, angler, prices, museumCases, wardenView, notices, leaderboard] = await Promise.all([
     storage.getStoreCard(chatId),
     storage.getWallet(chatId, user.id),
-    fishing ? storage.getFishBucket(chatId, user.id) : Promise.resolve([]),
+    fishing ? storage.getFishBucket(chatId, user.id, "legal") : Promise.resolve([]),
     fishing ? storage.countBottlesInWater(chatId, user.id) : Promise.resolve(0),
     pet ? storage.getPetFund(chatId) : Promise.resolve(null),
     fishing ? storage.getChartUntil(chatId, user.id) : Promise.resolve(null),
     fishing ? storage.getAnglerStatus(chatId, user.id) : Promise.resolve(null),
     storage.getStorePerkPrices(chatId),
-    session.museum ? museumSources(session) : Promise.resolve(null),
+    // Only the museum's cases, for the "Wanted" marks: the Museum place loads the rest itself (see getMuseum).
+    session.museum ? storage.getMuseumCases(chatId) : Promise.resolve(null),
+    wardenViewLook,
+    // Marks them seen: the page shows each notice once.
+    crime ? storage.takeWardenNotices(chatId, user.id) : Promise.resolve([]),
+    // The tip line's names: the same leaderboard the tip itself is checked against (see Fishing.tip).
+    crime ? storage.getFishingLeaderboard(chatId) : Promise.resolve(null),
   ]);
-  const quotes = held.length > 0 ? await storage.quoteFishes(chatId, held) : [];
-  const wanted = museum ? wantedFish(held, museum.state.cases) : new Set<number>();
+  const fishedToday = crime ? new Set(await storage.getAnglersFishedToday(chatId)) : new Set<number>();
+  // The living pets a fish can be fed to ([] with the pet feature off): the General Store's and the Stash's feed chips.
+  const pets = pet ? await livingPets(session) : [];
+  const [quotes, blackMarket] = await Promise.all([
+    held.length > 0 ? storage.quoteFishes(chatId, held, { kind: "store" }) : Promise.resolve([]),
+    crime && wardenView?.unlocked ? blackMarketJson(session, wardenView) : Promise.resolve(null),
+  ]);
+  // The museum's candidates are the bucket plus, for a viewer with the Black Market, the Stash: the curator doesn't ask
+  // questions, so a Stash fish is wanted (and donated) like any other. Only ever the viewer's own, so nothing leaks.
+  const candidates = [...held, ...(blackMarket?.stash ?? [])];
+  const wanted = museumCases ? wantedFish(candidates, museumCases) : new Set<number>();
   const bucket = held.map((fish, i) => ({
     id: fish.id,
     species: fish.species,
@@ -212,7 +256,8 @@ async function getState(session: Session): Promise<Response> {
     // The museum would take it: it fills an empty case, or beats the one on display (only the best of each species).
     wanted: wanted.has(fish.id),
   }));
-  const gear = (["rod", "boat"] as const satisfies GearLine[]).map((line) => {
+  // A tier's own pitch (the license's casts) beats the line's.
+  const gear = (["rod", "boat", "license"] as const satisfies GearLine[]).map((line) => {
     const { emoji, pitch, tiers } = GEAR_LINES[line];
     const tier = wallet.gear[line];
     const next = tiers[tier + 1];
@@ -220,9 +265,13 @@ async function getState(session: Session): Promise<Response> {
       line,
       emoji,
       current: (tiers[tier] ?? tiers[0]!).name,
-      next: next ? { name: next.name, ...priced(next.price, card.sale), pitch } : null,
+      next: next ? { name: next.name, ...priced(next.price, card.sale), pitch: next.pitch ?? pitch } : null,
     };
   });
+  // The license's legal casts today and how many this player has used: 1 while suspended, whatever the tier (the cast
+  // enforces it; see Fishing.cast). Nothing about it is ever shown in the chat.
+  const suspendedUntilDay = wardenView?.suspendedUntilDay ?? null;
+  const casts = legalCastsToday(licenseCasts(wallet.gear), suspendedUntilDay !== null);
   return json(200, {
     firstName: user.first_name,
     balance: wallet.balance,
@@ -245,24 +294,191 @@ async function getState(session: Session): Promise<Response> {
     petFund: fund ? petFundJson(fund) : null,
     tideChart: angler ? tideChartJson(session, chartUntil, angler, card.sale, prices.chart) : null,
     sale: card.sale ? { discount: SALE_PERCENT } : null,
-    // When the next fishing day starts (sunrise where the chat fishes): a fresh cast, new prices, a new tide. castToday:
-    // this player has already used today's cast. null with fishing off.
-    day: angler ? { nextAt: angler.nextDayAt, castToday: angler.daysSinceLastCast === 0 } : null,
-    museum: museum ? museumJson(session, museum, held, prices.junk) : null,
+    // suspendedUntil: the day a suspension ends (see suspensionEnd), or null. null with fishing off.
+    license: angler
+      ? {
+          casts,
+          used: Math.min(angler.castsMine, casts),
+          suspendedUntil: suspendedUntilDay !== null ? suspensionEnd(suspendedUntilDay, angler.dayNumber) : null,
+        }
+      : null,
+    // When the next fishing day starts (sunrise where the chat fishes): fresh casts, new prices, a new tide. castToday:
+    // this player has already used every legal cast today. null with fishing off.
+    day: angler ? { nextAt: angler.nextDayAt, castToday: angler.castsMine >= casts } : null,
+    // Whether there's a Museum place, and whether it takes donations (the "Wanted" marks); the place itself is GET /app/api/museum.
+    museum: museumCases ? { canDonate: fishing } : null,
+    // The warden, for this viewer only, with poaching on (null, [] and null otherwise). Never heat, tiers or odds: only the
+    // hot line while they're watched, their one-time notices, and the nudge line they got on /fish today.
+    ...wardenJson(session, crime ? wardenView : null, notices, angler),
+    // The 🕶️ Black Market, only for a viewer who has unlocked it, with poaching on; null for everyone else.
+    blackMarket: blackMarket ? { ...blackMarket, stash: blackMarket.stash.map((fish) => ({ ...fish, wanted: wanted.has(fish.id) })) } : null,
+    // The living pets a bucket or Stash fish can be fed to, for both the General Store and the Black Market.
+    pets: pets.map(({ id, name, emoji }) => ({ id, name, emoji })),
+    // The 📞 tip line, for everyone while crime is on; null otherwise.
+    tipLine: leaderboard && wardenView ? tipLineJson(user.id, leaderboard, wardenView, fishedToday) : null,
   });
 }
 
-// Everything the Museum place needs from the DOs, fetched at once.
-async function museumSources(session: Session) {
-  const { storage, chatId, user, fishing } = session;
-  const [state, records, junk, leaderboard] = await Promise.all([
-    storage.getMuseumState(chatId, user.id),
+// GET /app/api/museum: the Museum place's page, as the state used to carry it. The sync goes first, so a chat opening its
+// museum for the first time sees its backfilled trophies; its news is posted after the response.
+async function getMuseum(session: Session): Promise<Response> {
+  const { storage, chatId, user, fishing, crime } = session;
+  if (!session.museum) {
+    return notFound();
+  }
+  postToChat(session, await syncMuseum(storage, chatId));
+  const wardenView = fishing ? await storage.getWardenView(chatId, user.id) : null;
+  const [sources, held, stash, prices] = await Promise.all([
+    museumSources(session, Promise.resolve(wardenView)),
+    fishing ? storage.getFishBucket(chatId, user.id, "legal") : Promise.resolve([]),
+    // The curator doesn't ask questions: a Stash fish is wanted like any other, for a viewer with the Black Market.
+    crime && wardenView?.unlocked ? storage.getFishBucket(chatId, user.id, "poached") : Promise.resolve([]),
+    storage.getStorePerkPrices(chatId),
+  ]);
+  return json(200, museumJson(session, sources, [...held, ...stash], prices.junk));
+}
+
+// The page's tipLine block. open: the viewer is on the leaderboard and hasn't called today; reason: why not, when it's
+// closed. candidates: everyone else on the leaderboard, by name: those who cast this fishing day first (already public in
+// the chat), then the rest, each group alphabetical by name (case-insensitive). Nothing else in it says anything about them (whether they're
+// watched, or tipped on), or about the viewer's own past tips.
+function tipLineJson(viewerId: number, leaderboard: FishingLeaderboard, view: WardenView, fishedToday: Set<number>) {
+  const onBoard = leaderboard.entries.some((entry) => entry.userId === viewerId);
+  const others = leaderboard.entries.filter((entry) => entry.userId !== viewerId);
+  const reason = !onBoard ? "NOT_ON_LEADERBOARD" : view.tippedToday ? "TIPPED_TODAY" : null;
+  return {
+    open: reason === null,
+    reason,
+    candidates: others
+      .map((entry) => ({ id: entry.userId, name: entry.firstName, fishedToday: fishedToday.has(entry.userId) }))
+      .sort((a, b) => Number(b.fishedToday) - Number(a.fishedToday) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
+  };
+}
+
+// The page's blackMarket block, for a viewer who has unlocked it. The heat prices the Stash and picks the "eager" line, and
+// never leaves the server. Each quote is that fish fenced on its own at today's demand: every fish fenced steps the demand
+// down, so fencing several can come to less than the quotes added up. The page shows no total for that reason.
+async function blackMarketJson(session: Session, view: WardenView) {
+  const { storage, chatId, user } = session;
+  const [stash, demand] = await Promise.all([storage.getFishBucket(chatId, user.id, "poached"), storage.getFenceDemand(chatId)]);
+  const quotes = stash.length > 0 ? await storage.quoteFishes(chatId, stash, { kind: "fence", heat: view.heat }) : [];
+  return {
+    stash: stash.map((fish, i) => ({
+      id: fish.id,
+      species: fish.species,
+      emoji: fish.emoji,
+      weight: fish.weight,
+      quote: quotes[i] ?? 0,
+      daysHeld: Math.round(fish.daysHeld * 10) / 10,
+      held: fish.held, // too hot to fence (see fenceHolds); the page says so and shows no Fence chip
+    })),
+    lines: [...(fenceEager(view.heat) ? [FENCE_LINES.eager] : []), ...(demand < 1 ? [FENCE_LINES.slow] : [])],
+    mustache: { price: MUSTACHE_ITEM.price, messages: MUSTACHE_ITEM.messages, left: view.mustacheLeft },
+  };
+}
+
+// The chat's living pets. The look settles them, so it can find one died since anyone last looked: its eulogy comes back
+// exactly once, and goes to the chat after the response, as /pet would post it.
+async function livingPets(session: Session): Promise<PetStatus[]> {
+  const { pets, eulogies } = await session.storage.getPet(session.chatId);
+  postEulogies(session, eulogies);
+  return pets;
+}
+
+function postEulogies(session: Session, eulogies: PetEulogy[]) {
+  if (eulogies.length === 0) {
+    return;
+  }
+  const { env, ctx, chatId } = session;
+  ctx.waitUntil(postPetEulogies(new Api(env.BOT_TOKEN), chatId, eulogies).catch((err) => console.error("eulogy post failed", chatId, err)));
+}
+
+// The viewer's warden view when the Black Market is theirs (poaching on, and they've unlocked it), else null. Every
+// black-market endpoint checks this first, before even reading the body, and answers null with notFound().
+async function marketView(session: Session): Promise<WardenView | null> {
+  if (!session.crime) {
+    return null;
+  }
+  const view = await session.storage.getWardenView(session.chatId, session.user.id);
+  return view.unlocked ? view : null;
+}
+
+// Exactly what an unknown route answers.
+function notFound(): Response {
+  return fail(404, "NOT_FOUND", MESSAGES.NOT_FOUND);
+}
+
+// The page's warden blocks. view is null with poaching off.
+function wardenJson(
+  session: Session,
+  view: WardenView | null,
+  notices: WardenNoticeRow[],
+  angler: AnglerStatus | null
+): { warden: { line: string } | null; notices: string[]; nudge: string | null } {
+  if (!view || !angler) {
+    return { warden: null, notices: [], nudge: null };
+  }
+  const { chatId, user } = session;
+  return {
+    warden: view.watched ? { line: HOT_LINE } : null,
+    notices: notices.map(({ kind, amount, detail }) =>
+      fillLine(NOTICE_LINES[kind], { amount: (amount ?? 0).toLocaleString("en-US"), fish: detail ?? "fish" })
+    ),
+    // The same line the /fish reply showed (see nudgeLine).
+    nudge: view.nudgedToday ? nudgeLine(chatId, user.id, angler.dayNumber) : null,
+  };
+}
+
+// When a suspension ends: untilDay is the first fishing day with the full license back. Its weekday ("Fri") within the
+// coming week, else its date ("Dec 21"), since a bare weekday a few weeks out would read as this week's.
+function suspensionEnd(untilDay: number, today: number): string {
+  if (untilDay - today <= 6) {
+    return weekdayOf(untilDay);
+  }
+  return new Date(untilDay * 86_400_000).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+// The 🚨 crime blotter (see Fishing.crimeBlotter): this Eastern month's and all-time totals, with the beans collected in fines
+// from the Store DO, the hottest tier anyone reached this month by name, and last month's Public Enemy as a breakdown with no
+// name. { month, allTime: { poached, stolen, arrests, getaways, tips, fines }, hottestTier, publicEnemy }.
+async function crimeBlotter(storage: StorageService, chatId: number) {
+  const thisMonth = easternMonth(nowSec());
+  const { from, to } = easternMonthRange(thisMonth);
+  const [blotter, fines] = await Promise.all([
+    storage.getCrimeBlotter(chatId, thisMonth),
+    storage.getFinesCollected(chatId, from.getTime() / 1000, to.getTime() / 1000),
+  ]);
+  return {
+    month: { ...blotter.month, fines: fines.month },
+    allTime: { ...blotter.allTime, fines: fines.allTime },
+    hottestTier: blotter.hottestTier,
+    publicEnemy: blotter.publicEnemy,
+  };
+}
+
+// How many seized fish the 🗄️ Evidence room shows, newest first.
+const EVIDENCE_ROOM_LIMIT = 50;
+
+// Everything the Museum place needs from the DOs, fetched at once. wardenView: the viewer's own (getState's look), which
+// decides whether their case includes the lawless group: only once they've unlocked the Black Market. live: the live
+// titles (🦹 Most Wanted), for their case and the leaderboard's flair. The 🚨 Crime blotter and 🗄️ Evidence room are public,
+// with poaching on.
+async function museumSources(session: Session, wardenView: Promise<WardenView | null>) {
+  const { storage, chatId, user, fishing, crime } = session;
+  const [view, live] = await Promise.all([wardenView, liveTitles(storage, chatId, session.flags)]);
+  const [state, records, seen, junk, leaderboard, blotter, evidence] = await Promise.all([
+    storage.getMuseumState(chatId, user.id, { lawless: view?.unlocked ?? false, live }),
     fishing ? storage.getSpeciesRecords(chatId) : Promise.resolve([]),
+    // The field guide's own count: every catch, poached or legal.
+    fishing ? storage.getSpeciesSeen(chatId) : Promise.resolve([]),
     fishing ? storage.getHeldJunk(chatId, user.id) : Promise.resolve([]),
     fishing ? storage.getFishingLeaderboard(chatId) : Promise.resolve(null),
+    crime ? crimeBlotter(storage, chatId) : Promise.resolve(null),
+    crime ? storage.getEvidenceRoom(chatId, EVIDENCE_ROOM_LIMIT) : Promise.resolve([]),
   ]);
-  const flair = leaderboard && leaderboard.entries.length > 0 ? await storage.getMuseumFlair(chatId, leaderboard.entries.map((e) => e.userId)) : {};
-  return { state, records, junk, leaderboard, flair };
+  const flair =
+    leaderboard && leaderboard.entries.length > 0 ? await storage.getMuseumFlair(chatId, leaderboard.entries.map((e) => e.userId), live) : {};
+  return { state, records, seen, junk, leaderboard, flair, blotter, evidence };
 }
 
 type MuseumSources = Awaited<ReturnType<typeof museumSources>>;
@@ -291,7 +507,7 @@ function wantedFish(held: { id: number; species: string; weight: number }[], cas
 // The page's museum block (see docs/museum-plan.md). Each case says which of the player's own fish or junk would go in
 // it (wanted), so the page can offer the donation. Undiscovered species keep their name and emoji to themselves.
 function museumJson(session: Session, sources: MuseumSources, held: { id: number; species: string; weight: number }[], junkPrice: number | null) {
-  const { state, records, junk, leaderboard, flair } = sources;
+  const { state, records, seen, junk, leaderboard, flair, blotter, evidence } = sources;
   const cases = new Map(state.cases.map((c) => [c.item, c]));
   const completed = new Set(state.completed.map((c) => c.id));
   const wanted = wantedFish(held, state.cases);
@@ -302,10 +518,12 @@ function museumJson(session: Session, sources: MuseumSources, held: { id: number
       junkByItem.set(piece.item, piece.id);
     }
   }
-  const recordBySpecies = new Map(records.map((r) => [r.species, r]));
+  const seenBySpecies = new Map(seen.map((s) => [s.species, s.caught]));
   return {
     canDonate: session.fishing,
-    trophies: state.trophies.map(({ id, emoji, name, blurb, earned, earnedAt, detail, secret, takenBy, title }) => ({
+    // group is "lawless" for the lawless trophies: the whole group for a viewer who has unlocked the Black Market, else only
+    // the ones they've earned (see Museum.trophyCase). They can be pinned: the pinned emoji is the one way anyone else sees one.
+    trophies: state.trophies.map(({ id, emoji, name, blurb, earned, earnedAt, detail, secret, takenBy, title, group }) => ({
       id,
       emoji,
       name,
@@ -316,7 +534,12 @@ function museumJson(session: Session, sources: MuseumSources, held: { id: number
       secret,
       takenBy,
       title,
+      group,
     })),
+    // 🚨 The crime blotter: anonymous chat-wide totals, never a name (null with poaching off); 🗄️ fish the warden seized,
+    // newest first, with who they were seized from (public, and [] with poaching off).
+    blotter,
+    evidence: evidence.map((e) => ({ species: e.species, emoji: e.emoji, weight: e.weight, from: e.fromName, at: e.seizedAt })),
     pinned: state.pinned,
     collections: COLLECTION_ITEMS.map(({ collection, items }) => ({
       id: collection.id,
@@ -345,9 +568,10 @@ function museumJson(session: Session, sources: MuseumSources, held: { id: number
     // Newest record first (see Fishing.speciesRecords); the page shows the latest few and expands to the rest.
     records: records.map((r) => ({ species: r.species, emoji: r.emoji, weight: r.weight, by: r.firstName, at: r.caughtAt })),
     guide: SPECIES_CATALOGUE.map((entry) => {
-      const record = recordBySpecies.get(entry.id);
-      return record
-        ? { discovered: true, name: entry.id, emoji: entry.emoji, caught: record.caught, range: weightRangeLabel(entry) }
+      // "Seen in this lake": any catch discovers a species, a poached or stolen one included.
+      const caught = seenBySpecies.get(entry.id);
+      return caught
+        ? { discovered: true, name: entry.id, emoji: entry.emoji, caught, range: weightRangeLabel(entry) }
         : { discovered: false, name: null, emoji: null, caught: 0, range: weightRangeLabel(entry) };
     }),
     leaderboard: leaderboard
@@ -399,9 +623,10 @@ function tideChartJson(session: Session, chartUntil: number | null, angler: Angl
   // Today's fishing day comes from the Fishing DO, which knows the chat's location (the day turns over at sunrise).
   const { dayNumber } = angler;
   const forecast = tideForecast(session.env.TIDE_SECRET, session.chatId, dayNumber);
-  const { daysSinceLastCast, castsToday } = angler;
-  const best = bestCastDay(forecast, daysSinceLastCast);
-  const rest = spotRest(daysSinceLastCast);
+  // The next outing's rest as of now (a big outing lately takes some off), so the spot and the ★ match the cast.
+  const { restDays, castsMine, castsToday } = angler;
+  const best = bestCastDay(forecast, restDays, castsMine > 0);
+  const rest = spotRest(restDays);
   return {
     ...pricing,
     days,
@@ -412,10 +637,7 @@ function tideChartJson(session: Session, chartUntil: number | null, angler: Angl
     spot: {
       rest,
       meter: SPOT_METER[rest],
-      restedOn:
-        daysSinceLastCast === null || daysSinceLastCast >= RESTED_AFTER_DAYS
-          ? null
-          : weekdayOf(dayNumber + RESTED_AFTER_DAYS - daysSinceLastCast),
+      restedOn: restDays === null || restDays >= RESTED_AFTER_DAYS ? null : weekdayOf(dayNumber + Math.ceil(RESTED_AFTER_DAYS - restDays)),
     },
     lake: lakeTier(castsToday),
   };
@@ -455,21 +677,21 @@ async function sell(session: Session, request: Request): Promise<Response> {
     return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
   }
 
-  const taken = await storage.takeFishById(chatId, user.id, fishId, "store", "sold");
+  // A poached fish (never in the page's bucket) answers GONE, like any fish that isn't there.
+  const taken = await storage.takeFishById(chatId, user.id, fishId, "store", "sold", "legal");
   if (!taken.ok) {
     return taken.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", MESSAGES.NOT_YOURS) : fail(409, "GONE", MESSAGES.GONE);
   }
   const { fish } = taken;
-  let sale;
-  try {
-    sale = await storage.sellFish(chatId, { userId: user.id, firstName: user.first_name, fish });
-  } catch (err) {
-    await storage.returnFish(chatId, fish.id).catch((refundErr) => console.error("returnFish failed", fish, refundErr));
-    throw err;
-  }
-
+  // The sale and its museum news are the same flow as the /fish Sell button (sellTakenFish); here the trophies go in the
+  // response and the chat-wide posts go out after it.
+  const { sale, news } = await sellTakenFish(storage, chatId, user, fish, {
+    random: false,
+    record: (event) => recordMuseumEvent(storage, chatId, { ...event, userId: user.id, firstName: user.first_name } as MuseumEvent, session.museum),
+  });
+  postToChat(session, news.posts);
   refreshLatestCard(session);
-  const trophies = await reportToMuseum(session, { kind: "sale", amount: sale.amount, random: false });
+  const trophies = news.earned.map(({ emoji, name }) => ({ emoji, name }));
   return json(200, {
     amount: sale.amount,
     balance: sale.balance,
@@ -481,7 +703,10 @@ async function sell(session: Session, request: Request): Promise<Response> {
 async function buy(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);
   const item = body?.item;
-  if (item !== "rod" && item !== "boat" && item !== "worms") {
+  if (item === "mustache") {
+    return buyMustache(session);
+  }
+  if (item !== "rod" && item !== "boat" && item !== "license" && item !== "worms") {
     return fail(400, "BAD_REQUEST", "That's not something the store sells.");
   }
   const { storage, chatId, user } = session;
@@ -493,7 +718,8 @@ async function buy(session: Session, request: Request): Promise<Response> {
   if (result.kind !== "BOUGHT") {
     return fail(409, result.kind, buyRefusal(result));
   }
-  if (item !== "worms") {
+  // Only a rod or boat upgrade is news on the card (see Store.card): worms and licenses never show there.
+  if (item === "rod" || item === "boat") {
     refreshLatestCard(session);
   }
   const trophies = await reportToMuseum(session, {
@@ -504,6 +730,32 @@ async function buy(session: Session, request: Request): Promise<Response> {
     boat: result.gear.boat,
   });
   return json(200, { name: result.name, price: result.price, balance: result.balance, worms: result.gear.worms, trophies });
+}
+
+// A 🥸 fake mustache, from the Black Market (404 unless it's yours): pay first (never on sale), then add its messages to
+// the warden's count, and give the beans back if that fails, like throwBottle. Buying never rolls, and more stacks.
+// mustache: how many messages it now covers.
+async function buyMustache(session: Session): Promise<Response> {
+  if (!(await marketView(session))) {
+    return notFound();
+  }
+  const { storage, chatId, user } = session;
+  const { name, price, messages } = MUSTACHE_ITEM;
+  const purchase = { userId: user.id, firstName: user.first_name, amount: price, source: "mustache", label: name };
+  const charged = await storage.chargeWallet(chatId, { ...purchase, onSale: false });
+  if (!charged.ok) {
+    return fail(409, "CANT_AFFORD", `A fake mustache costs ${formatBeans(charged.amount)}. You have ${formatBeans(charged.balance)}. Sell some fish.`);
+  }
+  let left: number;
+  try {
+    left = await storage.addMustache(chatId, user.id, messages);
+  } catch (err) {
+    await storage
+      .refundWallet(chatId, { ...purchase, amount: charged.amount })
+      .catch((refundErr) => console.error("mustache refund failed", chatId, user.id, refundErr));
+    throw err;
+  }
+  return json(200, { name, price: charged.amount, balance: charged.balance, mustache: left, trophies: [] });
 }
 
 const BOTTLE_TEXT_ERRORS = {
@@ -678,7 +930,6 @@ async function donate(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);
   const fishId = body?.fishId;
   const junkId = body?.junkId;
-  const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
   if (!isId(fishId) && !isId(junkId)) {
     return fail(400, "BAD_REQUEST", "Pick something to donate.");
   }
@@ -692,7 +943,9 @@ async function donate(session: Session, request: Request): Promise<Response> {
 
   let taken: { kind: "fish"; id: number; item: string; emoji: string; weight: number | null } | { kind: "junk"; id: number; item: string; emoji: string; weight: null };
   if (isId(fishId)) {
-    const fish = await storage.takeFishById(chatId, user.id, fishId, "museum", "donated");
+    // The curator doesn't ask questions: a Stash fish (for an unlocked viewer only, else GONE) is donated like any other,
+    // under the donor's name, with nothing in the museum or its events to say it was poached.
+    const fish = await takeOwnFish(session, fishId, "museum", "donated");
     if (!fish.ok) {
       return fish.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", MESSAGES.NOT_YOURS) : fail(409, "GONE", MESSAGES.GONE);
     }
@@ -704,10 +957,7 @@ async function donate(session: Session, request: Request): Promise<Response> {
     }
     taken = { kind: "junk", id: piece.junk.id, item: piece.junk.item, emoji: piece.junk.emoji, weight: null };
   }
-  const giveBack = () =>
-    (taken.kind === "fish" ? storage.returnFish(chatId, taken.id) : storage.returnJunk(chatId, taken.id)).catch((err) =>
-      console.error("museum donation give-back failed", taken, err)
-    );
+  const giveBack = () => (taken.kind === "fish" ? storage.giveBackFish(chatId, [taken]) : storage.giveBackJunk(chatId, taken.id));
 
   let result;
   try {
@@ -761,7 +1011,10 @@ async function pinFlair(session: Session, request: Request): Promise<Response> {
   if (!session.museum) {
     return fail(409, "MUSEUM_OFF", MESSAGES.MUSEUM_OFF);
   }
-  const ok = await session.storage.setMuseumFlair(session.chatId, session.user.id, awardId);
+  // Any earned award can be pinned, a lawless one too (the holder's brag); 🦹 Most Wanted is a live title, so it needs the
+  // live titles to be pinned.
+  const live = awardId?.startsWith("title:") ? await liveTitles(session.storage, session.chatId, session.flags) : [];
+  const ok = await session.storage.setMuseumFlair(session.chatId, session.user.id, awardId, live);
   return ok
     ? json(200, { pinned: awardId })
     : fail(409, "NOT_EARNED", awardId?.startsWith("title:") ? "You don't hold that title right now." : "You haven't earned that one.");
@@ -787,14 +1040,197 @@ async function sellJunk(session: Session, request: Request): Promise<Response> {
   try {
     sale = await storage.sellJunk(chatId, { userId: user.id, firstName: user.first_name, junkId, item: piece.junk.item });
   } catch (err) {
-    await storage.returnJunk(chatId, junkId).catch((giveBackErr) => console.error("returnJunk failed", junkId, giveBackErr));
+    await storage.giveBackUnpaidJunk(chatId, junkId);
     throw err;
   }
   if (!sale.ok) {
-    await storage.returnJunk(chatId, junkId);
+    await storage.giveBackJunk(chatId, junkId);
     return fail(409, "NOT_BUYING", "The store doesn't buy junk. Yet.");
   }
-  return json(200, { amount: sale.amount, balance: sale.balance, label: `${piece.junk.emoji} ${piece.junk.item}` });
+  return json(200, {
+    amount: sale.amount,
+    balance: sale.balance,
+    label: `${piece.junk.emoji} ${piece.junk.item}`,
+    trophies: [],
+  });
+}
+
+const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+// The Stash take's refusals, the same for fence and feed. LEGAL (a bucket fish, never in the Stash) answers GONE, like
+// any fish that isn't there.
+function stashRefusal(reason: "NOT_YOURS" | "GONE" | "POACHED" | "LEGAL" | "HELD"): Response {
+  if (reason === "HELD") {
+    return fail(409, "HELD", FENCE_LINES.held);
+  }
+  return reason === "NOT_YOURS" ? fail(409, "NOT_YOURS", MESSAGES.NOT_YOURS) : fail(409, "GONE", MESSAGES.GONE);
+}
+
+// One visit to the fence: one Stash fish (404 unless the Black Market is yours). A fish the fence holds (HELD: stolen, while
+// its holder is watched) is refused. Take it out of the Stash (marked sold); then the fence pays for it at the seller's
+// heat now (sellFish with the fence venue), and it goes back if that fails. Then the warden hears the visit: one roll for
+// each fish fenced, so selling more fish is more rolls. An arrest is a fresh post in the chat, after the response, and the
+// page gets FENCE_LINES.caught as its note. Fence sales never show on the card.
+async function fence(session: Session, request: Request): Promise<Response> {
+  if (!(await marketView(session))) {
+    return notFound();
+  }
+  const body = await readBody(request);
+  const fishId = body?.fishId;
+  if (!isId(fishId)) {
+    return fail(400, "BAD_REQUEST", "Pick a fish to fence.");
+  }
+  const { env, ctx, storage, chatId, user } = session;
+  const result = await storage.takeFishById(chatId, user.id, fishId, "fence", "sold", "poached", true);
+  if (!result.ok) {
+    return stashRefusal(result.reason);
+  }
+  const fish = result.fish;
+
+  let sale: StoreSaleResult;
+  let hot: boolean;
+  try {
+    const view = await storage.getWardenView(chatId, user.id);
+    hot = view.watched;
+    sale = await storage.sellFish(chatId, { userId: user.id, firstName: user.first_name, fish, venue: { kind: "fence", heat: view.heat } });
+  } catch (err) {
+    await storage.giveBackUnpaidFish(chatId, [fish]);
+    throw err;
+  }
+
+  // The sale is paid for: a problem with the warden from here on is only logged.
+  const hearing = await storage
+    .wardenHears(chatId, { userId: user.id, firstName: user.first_name, trigger: "fence", replyTo: null })
+    .catch((err) => {
+      console.error("fence wardenHears failed", chatId, user.id, err);
+      return null;
+    });
+  if (hearing?.kind === "arrest") {
+    const { notice } = hearing;
+    ctx.waitUntil(
+      postArrest(new Api(env.BOT_TOKEN), storage, chatId, notice, null).catch((err) => console.error("arrest post failed", chatId, notice.arrestId, err))
+    );
+  }
+  // hot: watched when they walked in (🧥 Hot Goods comes later, from losing the trail after fencing hot).
+  const trophies = await reportToMuseum(session, { kind: "fence", amount: sale.amount, hot });
+  return json(200, {
+    amount: sale.amount,
+    balance: sale.balance,
+    fish: { species: fish.species, emoji: fish.emoji, weight: fish.weight },
+    note: hearing?.kind === "arrest" ? FENCE_LINES.caught : null,
+    trophies,
+  });
+}
+
+// Takes one of the viewer's own fish for a use that accepts either kind (feed, donate): as a legal bucket fish first, and
+// when that says it's POACHED, from the Stash, but only for a viewer whose Black Market is unlocked (anyone else gets GONE,
+// the same as a fish that isn't there, so nothing leaks). Returns the fish and whether it came from the Stash, or the
+// refusal reason (each caller words it its own way).
+async function takeOwnFish(
+  session: Session,
+  fishId: number,
+  usedFor: string,
+  use: FishUse
+): Promise<{ ok: true; fish: HeldFish; poached: boolean } | { ok: false; reason: "NOT_YOURS" | "GONE" | "POACHED" | "LEGAL" | "HELD" }> {
+  const { storage, chatId, user } = session;
+  let taken = await storage.takeFishById(chatId, user.id, fishId, usedFor, use, "legal");
+  let poached = false;
+  if (!taken.ok && taken.reason === "POACHED") {
+    if (!(await marketView(session))) {
+      return { ok: false, reason: "GONE" };
+    }
+    poached = true;
+    taken = await storage.takeFishById(chatId, user.id, fishId, usedFor, use, "poached");
+  }
+  return taken.ok ? { ok: true, fish: taken.fish, poached } : { ok: false, reason: taken.reason };
+}
+
+// Feeding a fish to a pet: a legal bucket fish for anyone, or a poached Stash fish for a viewer whose Black Market is
+// unlocked. It's decided by which one the fish is: take it as a legal one first (marked eaten), and when that says it's
+// POACHED, take it from the Stash only for an unlocked viewer (anyone else gets GONE, the same as a fish that isn't
+// there, so nothing leaks). Then the card's own feed (feedPetFish), which puts it back unless the pet ate it. A legal
+// fish records the card's "feed" museum event and, when the pet is overfed, posts the card's shout in the chat (the page
+// has no card to reply to, so it's a plain post). A Stash fish destroys the evidence ("feed" and "evidence_fed"), never
+// rolls the warden, and posts nothing, not even that shout. A pet that turns out to have died gets its eulogy, as any
+// look would. The pet's card still says who fed it last, like any feed.
+async function feedFish(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const fishId = body?.fishId;
+  const petId = body?.petId;
+  if (!isId(fishId) || !isId(petId)) {
+    return fail(400, "BAD_REQUEST", "Pick a fish and a pet.");
+  }
+  if (!session.pet) {
+    return fail(409, "PET_OFF", MESSAGES.NO_PETS);
+  }
+  const { env, ctx, storage, chatId, user } = session;
+  const taken = await takeOwnFish(session, fishId, `pet:${petId}`, "eaten");
+  if (!taken.ok) {
+    return stashRefusal(taken.reason);
+  }
+  const { fish, poached } = taken;
+  const result = await feedPetFish(storage, chatId, { petId, userId: user.id, firstName: user.first_name, fish });
+  switch (result.result) {
+    case "COOLDOWN":
+      return fail(409, "COOLDOWN", cooldownMessage(result.pet.name, "feed"));
+    case "STALE":
+      return fail(409, "STALE", MESSAGES.PET_STALE);
+    case "GONE":
+    case "KILLED":
+      postEulogies(session, [result.eulogy]);
+      return fail(409, "STALE", MESSAGES.PET_STALE);
+    case "OK":
+    case "OVERFED": {
+      const trophies = [...(await reportToMuseum(session, { kind: "feed" })), ...(poached ? await reportToMuseum(session, { kind: "evidence_fed" }) : [])];
+      if (!poached && result.result === "OVERFED") {
+        const shout = overfedMessage(result.pet, user.first_name);
+        ctx.waitUntil(
+          new Api(env.BOT_TOKEN)
+            .sendMessage(chatId, shout, { parse_mode: "HTML" })
+            .catch((err) => console.error("overfed post failed", chatId, err))
+        );
+      }
+      // A bucket fish gets the card's own pop-up text ("🐟 You fed Bingo!"); a Stash fish the evidence lines.
+      const text = poached
+        ? fillLine(FEED_LINES, { pet: result.pet.name })
+        : actionPopup(result.pet);
+      return json(200, { text, trophies });
+    }
+  }
+}
+
+// The tip line's refusals. None of them depends on whether the target is watched: only on the public leaderboard and
+// the viewer's own day.
+const TIP_REFUSALS: Record<Extract<TipResult, { ok: false }>["reason"], string> = {
+  NOT_ON_LEADERBOARD: "Only people on the leaderboard can call the tip line, or be tipped on.",
+  SELF: "You can't call in a tip on yourself.",
+  TIPPED_TODAY: "You already called today. Try again tomorrow.",
+};
+
+// A tip on someone (404 with poaching off, like an unknown route). The Fishing DO decides it all (see Fishing.tip): a tip
+// that goes in always answers TIP_ANSWER, right or wrong, and nothing in the response, its timing or the state after it
+// says which. A correct tip's immediate roll can end in an arrest: a fresh post in the chat, after the response.
+async function callInTip(session: Session, request: Request): Promise<Response> {
+  if (!session.crime) {
+    return notFound();
+  }
+  const body = await readBody(request);
+  const targetId = body?.userId;
+  if (!isId(targetId)) {
+    return fail(400, "BAD_REQUEST", "Pick someone to call in a tip on.");
+  }
+  const { env, ctx, storage, chatId, user } = session;
+  const result = await storage.tipWarden(chatId, { tipsterId: user.id, tipsterName: user.first_name, targetId });
+  if (!result.ok) {
+    return fail(409, result.reason, TIP_REFUSALS[result.reason]);
+  }
+  const notice = result.arrest;
+  if (notice) {
+    ctx.waitUntil(
+      postArrest(new Api(env.BOT_TOKEN), storage, chatId, notice, null).catch((err) => console.error("arrest post failed", chatId, notice.arrestId, err))
+    );
+  }
+  return json(200, { message: TIP_ANSWER });
 }
 
 // "Kyle", "Kyle and Sam", "Kyle, Sam, and Galen".

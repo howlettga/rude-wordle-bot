@@ -163,7 +163,7 @@ The chat can't see who poached. All it can do is guess, and report its guess to 
 - **Every cast looks the same.** A poached cast posts in the chat exactly like a legal one. In chat there's no prompt, no button and no mark.
 - **Fishing past your limit is the crime.** There's no prompt and no switch: once your legal casts are used, another `/fish` just casts, and that cast is poached.
   - `/fish` never refuses, so it never gives away when you've run out of legal casts.
-  - With the `poaching` feature off, licenses still work as legal gear, and `/fish` past your limit refuses as it does today.
+  - With the `crime` feature off, licenses still work as legal gear, and `/fish` past your limit refuses as it does today.
 - **The first one's free.** Your first poached cast ever adds no heat and opens no hot window. It unlocks the black market, and you hear about it privately with the "I know a guy" line (see The black market).
   - So nobody gets busted for not knowing the rules.
   - From the second time on, you know what you're doing, and that's the consent.
@@ -203,7 +203,7 @@ It has two parts.
 - **Everywhere outside the black market leaves them alone:**
   - The `/store` card's random Sell a fish only picks legal fish.
   - Pet feeding from the pet card takes legal fish only.
-  - Museum donations only take legal fish, since records stay legal.
+  - Museum donations only take legal fish (the donation flow is for the General Store's bucket; see the 11-30 note on records).
 - **The Sell button on a poached cast's `/fish` reply** is still there, because every cast reply has to look the same. Tapping it gives a private pop-up pointing to the fence:
   - The first time: the "I know a guy" line.
   - After that: "The shopkeeper won't take this one. Try your guy."
@@ -236,7 +236,7 @@ A lawyer (half off your next Pay) is an idea for later, not v1.
 
 ## The tip line (proposed)
 
-It's in the **General Store**, under Message in a bottle, and always shown while the `poaching` feature is on. A tip is made on the page, not in the chat, so it's anonymous.
+It's in the **General Store**, under Message in a bottle, and always shown while the `crime` feature is on. A tip is made on the page, not in the chat, so it's anonymous.
 
 - **📞 Call the warden:** a tip is free, and you get one a day.
   - Only people on the current `/fishing` leaderboard can tip, and only they can be tipped.
@@ -350,7 +350,7 @@ This needs a new `private` flag on `AwardDef`, honored by the Museum DO's trophy
 | 🩺 | Pulled Through | A pet you poisoned survived | private |
 | ☠️ | Cold Blooded | A pet you poisoned died | private |
 
-**Chat-first honor: 🥇 The Long Arm of the Law,** the chat's first arrest. "🏛️ The chat's first arrest: Dan, for chatting. The museum has commissioned a mugshot."
+**⚖️ The Long Arm of the Law:** an ordinary private lawless trophy for your first real bust (Pay, a failed Run, or no tap). Changed 11-30: it was a public chat-first honor ("The chat's first arrest…"), which the owner didn't like, and it fired when the warden merely showed up, even if you ran. There's no public post.
 - Honors today only know first catches (`FirstCatch`), so this needs a generic "first event" honor.
 
 **Title: 🦹 Most Wanted.** Whoever has the highest heat in the chat right now holds it. It's live, never stored, and a mystery until you hold it, like the other titles.
@@ -374,7 +374,7 @@ New stats: `poached`, `fenced`, `busts`, `getaways`, `bribes`, `trails_lost`, `b
 - The `trail_lost` event comes from the Fishing DO's alarm, when a hot window ends without a bust.
 - `poison_outcome` comes from the Pet DO's settle.
 
-**Records.** Poached fish don't count toward legal trophies (Heavyweight, Record Breaker, the species trophies) or the record wall. They get their own **Black Book** on the record wall instead: the heaviest poached fish per species, with who caught it. That's where the 348 lb fish from the sim belongs. It settles the "asterisk on the leaderboard" leaning: the regular leaderboard and records stay legal.
+**Records.** *(Superseded 11-30: records are records. See "Records are records" below.)* Poached fish used to stay out of the legal trophies, the record wall and the champion, with a **Black Book** of their own instead.
 
 ## Engineering approach
 
@@ -430,7 +430,7 @@ Poaching and poisoning are two **offenses** on the same engine, and any later cr
 | Lines | `src/warden-lines.ts`, in the shape of `fishing-lines.ts`, keyed by trigger and offense |
 | The pets' sickness | The spoilage plan's `sick` outcome. Poison adds the delay and the status, not a second kind of sick |
 | Awards | `awards.ts` / `recordMuseumEvent` as they are. The only new engine piece is the `private` flag, handled in one place in the Museum DO's trophy case |
-| On/off | A `poaching` key in `src/features.ts`, gated in `bot.ts` like the museum. With it off, nothing rolls, the black market and tip line are hidden, and licenses still work as legal gear |
+| On/off | A `crime` key in `src/features.ts`, gated in `bot.ts` like the museum. With it off, nothing rolls, the black market and tip line are hidden, and licenses still work as legal gear |
 
 ### Boundaries
 
@@ -442,7 +442,7 @@ Poaching and poisoning are two **offenses** on the same engine, and any later cr
 
 ### Build in slices
 
-Each slice ships behind the `poaching` feature switch, is tested on its own, and leaves `main` working:
+Each slice ships behind the `crime` feature switch, is tested on its own, and leaves `main` working:
 
 1. **Pure modules and tests:** `warden-math.ts`, `awake-hours.ts` (with the stock market switched over), the license math, and `test-poaching.mjs`. The sim switches to the modules.
 2. **Licenses and outings,** all legal: more casts a day and the depth ramp. Shippable on its own.
@@ -514,6 +514,107 @@ This data answers:
   - That first poached cast is free (no heat), and the shopkeeper's private "I know a guy" line tells you about it.
 - **No prompt in chat:** a cast past your license is simply poached.
 - **Hints stay subtle.** Licenses and the tip line do most of the informing, plus an occasional "🎣 The fish are still biting." for people who haven't poached yet.
+
+## v1 scope (agreed 11-29)
+
+What the first build includes. Where this conflicts with anything above, this wins.
+
+- **Rest stays "days since your last outing,"** the agreed model, not stamina.
+  - The softer `WAIT_FACTOR`, the depth ramp, the lake on the first cast only, and the rest debt for big outings (`anglers.last_outing_casts`) are all in.
+  - Poached casts use the same formula (rest × tide × depth), without the lake.
+  - Accepted knowingly: the sim says a license roughly doubles a daily fisher's income under this model.
+- **Fines** that the wallet can't cover are taken from your next sales (`collectFine` and debts), from the Sim findings.
+- **In:**
+  - licenses
+  - poaching past your license, with the first poach free
+  - heat, the hot window and lying low, with every trigger in the table above except sweeps
+  - patrols
+  - arrests with **Pay** and **Run**, On the run, and losing the trail
+  - the black market: the unlock, the "I know a guy" lines, the Stash, the fence and its pricing, and the 🥸 fake mustache
+  - the tip line, the bounty and false reports
+  - the cast-again nudge
+  - the lawless awards that don't depend on anything left out, with the `private` flag
+  - the museum extras: 🦹 Most Wanted, the evidence room and the Black Book
+- **Out of v1:** Bribe, sweeps, Brag (and Witness Me), the lawyer, and rat poison with its awards. Rat poison waits for spoilage's `sick` outcome.
+- **What's public:**
+  - Public surfaces treat a poached fish exactly like a legal one, so they give nothing away: the cast reply, its rank and record lines, and the `/fishing` leaderboard.
+  - *(Superseded 11-30: poached fish count for records and trophies; the Black Book became the crime blotter.)*
+  - A missing record or trophy is a clue an attentive player can spot. It feeds the tip line, like the fish getting heavier does.
+  - Lawless trophies are never in public replies or posts: you only see them in pop-ups and on the page. No exceptions.
+
+## Changes agreed 11-30 (after dev play)
+
+These override everything above.
+
+**Casting**
+- **Switch:** the feature key is `crime` (renamed from `poaching`, 11-30) and it is on by default; `/features crime off` turns it off per chat. It covers poaching, stealing, the warden, the black market and the tip line.
+- **Cast cap:** at most 4 casts a day for everyone (`MAX_CASTS_PER_DAY` 4). The refusal is today's "You already fished today. Come back tomorrow."; the separate "lake's closed" reply is gone.
+- **Steal and Pack up, with crime on.** A fish reply's 💰 Sell button is replaced by two buttons:
+  - **🫳 Steal**, for anyone but the angler:
+    - It moves the fish to the thief's 🌙 Stash as hot goods, which can be fenced, fed or donated like poached fish.
+    - It's a new `theft` offense in `OFFENSES`: it adds heat (4, so one steal makes you wanted), opens a hot window, and unlocks the Black Market. It is never free: see Crimes against nature vs against a player.
+    - It's anonymous. The reply is edited to "someone stole it".
+    - It works all day: a fish stays on the dock, stealable, until its angler packs up or the fishing day it was caught on ends (the next sunrise). Each person gets one steal a day. Junk and bottles can't be stolen.
+    - The catch keeps its angler for the leaderboard and records; only the holder changes.
+  - **🎒 Pack up**, for the angler only:
+    - It secures every fish of theirs still sitting on the dock (caught today), and ends their fishing for the day (legal and poached).
+    - Its pop-up after a first poach is the "I know a guy" line.
+  - **No auto-pack** (changed 11-30; the 15-minute window is gone). Steal on a fish from an earlier fishing day answers privately with "Too late."; its buttons stay on the old message, with no edits at sunrise.
+  - **With crime off,** replies keep the Sell button. No Steal, no Pack up.
+
+**Crimes against nature vs against a player**
+- Every row in `OFFENSES` has `against: "nature" | "player"`, and the category sets the rules (`CATEGORY_RULES` in `warden-math.ts`), so a future crime against a player gets all of them for free. Poaching is against nature; theft is against a player.
+- **`freeFirst` (nature only):** the first offense ever is free (no heat, no hot window). A crime against a player is never free: a first steal always adds heat and opens a hot window. It still counts toward the Black Market unlock, and a thief gets no "I know a guy" intro.
+- **Theft heat is 4** (was 1.5). One steal makes you wanted (the tier floor is 3), an ordinary message rolls about 9%, and the window ends at about 2.8.
+- **`fenceHoldWhileHot` (player only):** the fence won't take a stolen fish while its holder is watched (hot or on the run). A fence visit is one fish, and a held one is refused (409 HELD). The Stash shows it with the note "Too hot to move" and no Fence chip (`held: true` in `blackMarket.stash[]`, only to its holder), and Feed still works (and the museum's case donation still offers it). Once the trail is lost it fences like any other.
+- **`restitution` (player only):** a bust (Pay, a failed run, or no tap) sends each stolen fish in the thief's Stash back to the angler who caught it (their bucket, not stolen, packed), with a private notice "🎣 The warden got your {fish} back." The rest of the Stash is seized as before, and the public penalty line counts only what was seized.
+- **`victimTipCatches` (player only):** if the tipster is the victim (a fish of theirs is still in the target's Stash) and the target is still watched, the tip is an automatic arrest for the theft on the spot: no roll, a fresh public post with Pay and Run (no Run if they're on the run). It uses the ordinary anonymous tip lines, not lines of its own: the steal line already named the victim, so "the victim called it in" would name the tipster (changed 11-30). The tip's answer is unchanged, it settles at expiry like any correct tip (🫘50), and a wrong guess is a normal tip.
+- Schema: Fishing DO version 13 adds `notices.detail` (the fish a notice names).
+
+**The warden**
+- **Burst:** 60 seconds.
+- **Loose lips:** also triggers on "beans" and 🫘, but not on "bean", because of the been/bean counter.
+- **No patrols.** Removed entirely: the timer kind, scheduling, the trigger and the lines. Tips are the backstop.
+- **A tip on someone on the run** is an automatic catch, with no roll.
+
+**Fines: no debt, GTA rules**
+- **Wallet only:** a fine takes what's in the wallet, down to 0 and never lower.
+- **No debt:** the debts table, taking from later sales, the debt lines and both 🫘200 caps all go.
+- **The fine:** the beans you've made at the fence since your last bust, plus a flat penalty of 🫘10 × (earlier busts + 1). Earlier busts count at most 3.
+- **Seizure:** the whole Stash is seized.
+- **Purchases are safe:** gear, licenses and mustaches already bought are never taken.
+- **Paid in Full:** the trophy now means paying a fine in full from your wallet.
+
+**Suspension:** the rest of today plus 1, 3, 5, then 7 fishing days, by earlier busts. That's 7 at most. During it you get 1 legal cast a day and no poaching.
+
+**Tips are flat**
+- A correct tip (the person was hot or on the run when you tipped) pays **🫘50**.
+- A wrong one costs **🫘10**, from the wallet only, never below 0.
+- Both are settled 8 awake hours later, so a tip's result is never instant.
+- The same tipster is paid for the same target at most once every 3 days.
+- The bounty that came out of the fine is gone.
+
+**/setfishingthread**
+- The owner sets the thread that fresh warden posts go to: arrests at the fence or from a tip, steals that can't reply in place, and "the warden let it go".
+- Without it set, the last `/fish` thread is used; failing that, the main chat.
+- `off` clears it.
+
+**Copy**
+- All lines live in `src/warden-lines.ts`, as agreed with the owner on 11-30.
+- Private lines have one version each.
+- Public lines have several, ruder and aimed at the whole chat.
+
+### Records are records, the crime blotter, and Public Enemy (11-30)
+
+- **Records are records.** Every catch counts for the museum's public stats, however it was caught: the record wall, the backfill, the chat-first honors (the first megalodon) and the monthly champion. A stolen fish still counts for its catcher.
+  - A poached cast reports the normal `cast` event as well as a `poach` event. The `cast` event feeds the normal trophies (a poached megalodon is a 🦈 Megalodon Hunter); the `poach` event moves only lawless counters, so nothing counts twice.
+  - The public reply shows `publicLines` exactly as a legal cast would. They never include a lawless trophy.
+- **The 📕 Black Book is gone.** In its place the Leaderboard tab has a **🚨 Crime blotter**: anonymous chat-wide totals for this month and all time (fish poached, fish stolen, arrests opened, getaways, tips called in, beans collected in fines), the hottest tier anyone reached this month by name only, and one line about last month's Public Enemy that names nobody: "October's Public Enemy: 9 fish poached, 3 stolen, 2 arrests. You know who you are." (Only the categories above 0.)
+  - The Fishing DO's `crimeBlotter(month)` computes it read-only from `catches`, `arrests` and `tips`, and the Store DO's `finesCollected` adds the fines. Months are Eastern calendar months. `crime_months` (Fishing DO migration 14) is written by `commitOffense` and keeps each person's crimes and peak heat per month.
+- **Monthly awards are one registry** (`MONTHLY_AWARDS` in `src/awards.ts`), granted by one lazy catch-up (`Museum.grantMonthly`, driven by `syncMuseum`): 🎖️ Champion (the biggest catch, announced) and 🦹 Public Enemy (`enemy:YYYY-MM`, most crimes, lawless group, never announced).
+  - Public Enemy: the most poaches + steals in the month; a tie goes to the higher peak heat, then to whoever reached the count first. Months with no crimes get no award.
+- **Lawless trophies and ribbons can be pinned.** They stay private (never on someone else's `/trophies`, never in posts, never counted by 👑 Most Decorated), and the pinned flair emoji is the one way anyone else sees one. This replaces the earlier "lawless can't be pinned" rule.
+- **The tip line wording is generic** ("Seen someone up to no good?"), and its candidates are those who fished today first, then alphabetical within each group.
 
 ## Open questions
 

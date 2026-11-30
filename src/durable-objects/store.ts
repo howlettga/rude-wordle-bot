@@ -6,6 +6,7 @@ import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
 import { GEAR_LINES, STARTER_GEAR, TIDE_CHART_ITEM, WORMS, type AnglerGear, type GearLine } from "../gear.js";
 import { MUSEUM_PERKS, type PerkKey } from "../collections.js";
+import { chargeFine, fenceDemandFactor, fencePrice, type FineBase } from "../warden-math.js";
 import type { HeldFish } from "./fishing.js";
 import type { StatRow } from "./museum.js";
 
@@ -14,7 +15,7 @@ export interface StoreFishPrice {
   yesterdayPerLb: number;
 }
 
-// The card's latest-activity line: a sale, someone upgrading their gear (worms aren't news), a message in a
+// The card's latest-activity line: a sale, someone upgrading their rod or boat (worms and licenses aren't news), a message in a
 // bottle going out to sea, which stays anonymous, so it carries no name, or someone chipping in to the pet fund.
 export type StoreActivity =
   | { kind: "sale"; firstName: string; label: string; amount: number } // label e.g. "14.2 lb carp"
@@ -38,7 +39,20 @@ export interface StorePerkPrices {
   junk: number | null;
 }
 
-export type JunkSaleResult = { ok: true; amount: number; balance: number } | { ok: false; reason: "NOT_BUYING" };
+export type JunkSaleResult =
+  | { ok: true; amount: number; balance: number }
+  | { ok: false; reason: "NOT_BUYING" };
+
+// What a fine is for: a bust (refId: the arrest id) or a false report on the tip line (refId: the tip id).
+export type FineReason = "bust" | "false_report";
+
+// One fine, from collectFine (see chargeFine in warden-math.ts for how it's worked out).
+export interface StoreFineResult {
+  amount: number; // the fine assessed
+  paid: number; // taken from the wallet now
+  forgiven: number; // what the wallet couldn't cover: never charged, never owed
+  balance: number;
+}
 
 export type StoreItem = GearLine | "worms";
 
@@ -65,10 +79,18 @@ export type StoreChargeResult = { ok: true; balance: number; amount: number } | 
 export type TideChartBuyResult = { ok: true; until: number; balance: number } | { ok: false; reason: "CANT_AFFORD"; balance: number };
 
 export interface StoreSaleResult {
-  amount: number; // everything paid, bonus included
+  amount: number; // everything the sale earned, bonus included
   balance: number;
   bonus: number; // the part of amount a sale bonus added (0 for a plain sale)
 }
+
+// Where a fish is sold: the General Store (legal fish), or the black market's fence (poached fish), which pays the store's
+// price times a heat factor (heat: the seller's, decayed to now, from the Fishing DO's wardenView) and today's demand.
+// Every quote and sale says which: there's no default.
+export type SaleVenue = { kind: "store" } | { kind: "fence"; heat: number };
+
+// What sell takes: one fish at one venue. A visit to the fence is one fish.
+type SellInput = { chatId: number; userId: number; firstName: string; fish: HeldFish; bonus?: number; venue: SaleVenue };
 
 // One per chat (idFromName(`store_${chatId}`)): everyone's wallet, and a ledger of every bean in or out.
 // Things to sell live with whatever game produced them (fish stay in the Fishing DO, which marks them
@@ -182,6 +204,52 @@ export class Store extends DurableObject<Env> {
       this.ctx.storage.sql.exec(`CREATE TABLE store_perks (perk TEXT PRIMARY KEY, granted_at INTEGER NOT NULL)`);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (6)`);
     }
+
+    if (version < 7) {
+      // The 📜 license line (see gear.ts), by tier number like the rod and boat. Everyone starts on the Basic license.
+      this.ctx.storage.sql.exec(`ALTER TABLE gear ADD COLUMN license INTEGER NOT NULL DEFAULT 0`);
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (7)`);
+    }
+
+    if (version < 8) {
+      // The warden's fines (see collectFine). The debts table is retired (migration 8 made it; nothing reads or writes it
+      // any more: a fine comes out of the wallet only, never below 0), left in place so no data is edited. A fine is one 'fine' ledger row per (source, item_id): the bust's arrest
+      // id or the false report's tip id, so a retried fine charges nothing more. fines keeps each fine's whole result, so
+      // a retry can report it exactly (the ledger only has what was paid).
+      this.ctx.storage.sql.exec(`CREATE TABLE debts (user_id INTEGER PRIMARY KEY, owed INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+      this.ctx.storage.sql.exec(`CREATE UNIQUE INDEX idx_ledger_one_fine ON ledger(source, item_id) WHERE reason = 'fine'`);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE fines (
+          reason TEXT NOT NULL,
+          ref_id INTEGER NOT NULL,
+          user_id INTEGER NOT NULL,
+          amount INTEGER NOT NULL,
+          paid INTEGER NOT NULL,
+          owed INTEGER NOT NULL,
+          forgiven INTEGER NOT NULL,
+          debt INTEGER NOT NULL,
+          at INTEGER NOT NULL,
+          PRIMARY KEY (reason, ref_id)
+        )
+      `);
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (8)`);
+    }
+
+    if (version < 9) {
+      // The black market's fence (see sell). A fenced fish is a 'fence' ledger row (source 'fish', item_id the catch id,
+      // delta the gross), one per catch like a sale, so a retried visit can't pay twice. fence_days counts the chat's
+      // poached fish fenced each fishing day, which sets the fence's demand: a new day has no row, so it resets at sunrise.
+      this.ctx.storage.sql.exec(`CREATE UNIQUE INDEX idx_ledger_one_fence ON ledger(source, item_id) WHERE reason = 'fence'`);
+      this.ctx.storage.sql.exec(`CREATE TABLE fence_days (day_number INTEGER PRIMARY KEY, fenced INTEGER NOT NULL)`);
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (9)`);
+    }
+
+    if (version < 10) {
+      // The tip line's rewards (see payTipReward): one 'bounty' ledger row per tip (source 'tip', item_id the tip id), so a
+      // retried reward can't pay twice.
+      this.ctx.storage.sql.exec(`CREATE UNIQUE INDEX idx_ledger_one_bounty ON ledger(source, item_id) WHERE reason = 'bounty'`);
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (10)`);
+    }
   }
 
   // Every perk the chat's museum has earned so far (the Museum DO is the source of truth; this is the store's copy).
@@ -213,6 +281,18 @@ export class Store extends DurableObject<Env> {
   // Pays for a piece of junk the Fishing DO has already marked sold, once the museum's Junk Drawer is done. Like
   // sellFish, a retried sale of the same piece pays nothing more. Junk sales never show on the card.
   async sellJunk(input: { userId: number; firstName: string; junkId: number; item: string }): Promise<JunkSaleResult> {
+    return this.ctx.storage.transactionSync(() => this.sellJunkNow(input));
+  }
+
+  // Which of these pieces of junk already have their sale row, so a caller whose sellJunk call threw (the sale may have
+  // committed anyway) can tell which are paid for and which are safe to give back. Read-only.
+  async paidForJunk(junkIds: number[]): Promise<number[]> {
+    const sql = this.ctx.storage.sql;
+    return junkIds.filter((id) => sql.exec(`SELECT 1 FROM ledger WHERE reason = 'sale' AND source = 'junk' AND item_id = ?`, id).toArray().length > 0);
+  }
+
+  // sellJunk's body, inside its transaction: a throw midway rolls the row and the payout back together.
+  private sellJunkNow(input: { userId: number; firstName: string; junkId: number; item: string }): JunkSaleResult {
     const price = this.perkPricesNow().junk;
     if (price === null) {
       return { ok: false, reason: "NOT_BUYING" };
@@ -231,7 +311,13 @@ export class Store extends DurableObject<Env> {
       input.junkId,
       input.item
     );
-    const balance = this.ctx.storage.sql
+    return { ok: true, amount: price, balance: this.payOut({ ...input, amount: price }) };
+  }
+
+  // Puts a sale's beans in the wallet, in the same synchronous step as its ledger row, so nothing can spend them in
+  // between: every sale path comes through here. Returns the balance.
+  private payOut(input: { userId: number; firstName: string; amount: number }): number {
+    return this.ctx.storage.sql
       .exec<{ balance: number }>(
         `INSERT INTO wallets (user_id, first_name, balance) VALUES (?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, balance = balance + excluded.balance,
@@ -239,10 +325,127 @@ export class Store extends DurableObject<Env> {
          RETURNING balance`,
         input.userId,
         input.firstName,
-        price
+        input.amount
       )
       .one().balance;
-    return { ok: true, amount: price, balance };
+  }
+
+  // Charges a fine: the one way every fine is charged (a bust, a false report). chargeFine works out what it costs from
+  // the base, the beans fenced since this person's last bust, and the wallet: the wallet pays what it covers, down to 0
+  // and never lower, and the rest is forgiven (no debt). One synchronous step. A retry with the
+  // same reason and refId charges nothing more and reports the original fine (with today's balance).
+  async collectFine(input: {
+    userId: number;
+    firstName: string;
+    reason: FineReason;
+    refId: number;
+    base: FineBase;
+  }): Promise<StoreFineResult> {
+    return this.ctx.storage.transactionSync(() => this.collectFineNow(input));
+  }
+
+  // collectFine's body, inside its transaction: the ledger row, the fines row and the wallet land together or not at all.
+  private collectFineNow(input: { userId: number; firstName: string; reason: FineReason; refId: number; base: FineBase }): StoreFineResult {
+    const { userId, reason, refId } = input;
+    const sql = this.ctx.storage.sql;
+    const previous = sql
+      .exec<{ amount: number; paid: number; forgiven: number }>(
+        `SELECT amount, paid, forgiven FROM fines WHERE reason = ? AND ref_id = ?`,
+        reason,
+        refId
+      )
+      .toArray()[0];
+    if (previous) {
+      return { ...previous, balance: this.balance(userId) };
+    }
+
+    const balance = this.balance(userId);
+    const fenced = reason === "bust" ? this.fencedSinceBust(userId) : 0;
+    const fine = chargeFine({ base: input.base, fenced, balance });
+    sql.exec(
+      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'fine', ?, ?, ?)`,
+      userId,
+      input.firstName,
+      -fine.paid,
+      reason,
+      refId,
+      `Fine 🫘${fine.amount}`
+    );
+    sql.exec(
+      `INSERT INTO fines (reason, ref_id, user_id, amount, paid, owed, forgiven, debt, at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)`,
+      reason,
+      refId,
+      userId,
+      fine.amount,
+      fine.paid,
+      fine.forgiven,
+      nowSec()
+    );
+    const newBalance =
+      fine.paid > 0
+        ? sql
+            .exec<{ balance: number }>(
+              `UPDATE wallets SET balance = balance - ?, first_name = ?, updated_at = datetime('now') WHERE user_id = ? RETURNING balance`,
+              fine.paid,
+              input.firstName,
+              userId
+            )
+            .one().balance
+        : balance;
+    return { amount: fine.amount, paid: fine.paid, forgiven: fine.forgiven, balance: newBalance };
+  }
+
+  // Beans collected in fines (what was actually paid, not forgiven), for the museum's crime blotter: from the start of an Eastern
+  // month to the start of the next (epoch seconds), and all time. Read-only.
+  async finesCollected(fromSec: number, toSec: number): Promise<{ month: number; allTime: number }> {
+    return this.ctx.storage.sql
+      .exec<{ month: number; allTime: number }>(
+        `SELECT COALESCE(SUM(CASE WHEN at >= ? AND at < ? THEN paid ELSE 0 END), 0) AS month, COALESCE(SUM(paid), 0) AS allTime FROM fines`,
+        fromSec,
+        toSec
+      )
+      .one();
+  }
+
+  // A tipster's reward for a correct tip (WARDEN.TIP.REWARD), minted: it isn't taken from anyone. A 'bounty' ledger row
+  // (source 'tip', item_id the tip id) and the wallet credited, in one synchronous step. A retry for the same tip pays
+  // nothing more (paid: false). Returns the balance.
+  async payTipReward(input: { userId: number; firstName: string; tipId: number; amount: number }): Promise<{ paid: boolean; balance: number }> {
+    return this.ctx.storage.transactionSync(() => this.payTipRewardNow(input));
+  }
+
+  // payTipReward's body, inside its transaction: the ledger row and the wallet credit land together or not at all.
+  private payTipRewardNow(input: { userId: number; firstName: string; tipId: number; amount: number }): { paid: boolean; balance: number } {
+    const { userId, amount } = input;
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      throw new Error(`tip reward must be a positive integer, got ${amount}`);
+    }
+    const sql = this.ctx.storage.sql;
+    if (sql.exec(`SELECT 1 FROM ledger WHERE reason = 'bounty' AND source = 'tip' AND item_id = ?`, input.tipId).toArray().length > 0) {
+      return { paid: false, balance: this.balance(userId) };
+    }
+    sql.exec(
+      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'bounty', 'tip', ?, ?)`,
+      userId,
+      input.firstName,
+      amount,
+      input.tipId,
+      `Tip reward 🫘${amount}`
+    );
+    return { paid: true, balance: this.payOut({ userId, firstName: input.firstName, amount }) };
+  }
+
+  // The beans this person got from the fence (each 'fence' row's gross) since their last bust's 'fine' row, or ever.
+  private fencedSinceBust(userId: number): number {
+    return this.ctx.storage.sql
+      .exec<{ fenced: number }>(
+        `SELECT COALESCE(SUM(delta), 0) AS fenced FROM ledger
+         WHERE user_id = ? AND reason = 'fence'
+           AND id > COALESCE((SELECT MAX(id) FROM ledger WHERE user_id = ? AND reason = 'fine' AND source = 'bust'), 0)`,
+        userId,
+        userId
+      )
+      .one().fenced;
   }
 
   // The museum's "store:1" backfill (see BACKFILL_SETS in awards.ts), from the ledger and the gear table. Keys and
@@ -363,9 +566,9 @@ export class Store extends DurableObject<Env> {
 
   private gearOf(userId: number): AnglerGear {
     const row = this.ctx.storage.sql
-      .exec<{ rod: number; boat: number; worms: number }>(`SELECT rod, boat, worms FROM gear WHERE user_id = ?`, userId)
+      .exec<{ rod: number; boat: number; license: number; worms: number }>(`SELECT rod, boat, license, worms FROM gear WHERE user_id = ?`, userId)
       .toArray()[0];
-    return row ? { rod: row.rod, boat: row.boat, worms: row.worms } : { ...STARTER_GEAR };
+    return row ? { rod: row.rod, boat: row.boat, license: row.license, worms: row.worms } : { ...STARTER_GEAR };
   }
 
   // Called after a cast that used a worm went through (not before, so a cast that never happens, like a
@@ -469,11 +672,12 @@ export class Store extends DurableObject<Env> {
     const updated: AnglerGear =
       item === "worms" ? { ...gear, worms: gear.worms + 1 } : { ...gear, [item]: gear[item] + 1 };
     this.ctx.storage.sql.exec(
-      `INSERT INTO gear (user_id, rod, boat, worms) VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET rod = excluded.rod, boat = excluded.boat, worms = excluded.worms`,
+      `INSERT INTO gear (user_id, rod, boat, license, worms) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET rod = excluded.rod, boat = excluded.boat, license = excluded.license, worms = excluded.worms`,
       userId,
       updated.rod,
       updated.boat,
+      updated.license,
       updated.worms
     );
     return { kind: "BOUGHT", item, name, price, balance: newBalance, gear: updated, onSale };
@@ -595,14 +799,39 @@ export class Store extends DurableObject<Env> {
       .one().balance;
   }
 
-  // What this fish would sell for right now (the label on a /fish reply's Sell button).
-  async quoteFish(chatId: number, fish: { species: string; weight: number }): Promise<number> {
-    return this.pricer(chatId)(fish);
+  // What this fish would sell for right now at the venue (the label on a /fish reply's Sell button, a Stash row).
+  async quoteFish(chatId: number, fish: { species: string; weight: number }, venue: SaleVenue): Promise<number> {
+    return this.quoter(chatId, venue)(fish);
   }
 
-  // quoteFish for a whole bucket (the store page), in the same order, from one look at today's market.
-  async quoteFishes(chatId: number, fish: { species: string; weight: number }[]): Promise<number[]> {
-    return fish.map(this.pricer(chatId));
+  // quoteFish for a whole bucket or Stash (the page), in the same order, from one look at today's market. Each fish is
+  // quoted on its own: at the fence that's a visit at today's demand, and every fish sold steps the demand down (see sell),
+  // so fencing several can come to less than the sum of their quotes.
+  async quoteFishes(chatId: number, fish: { species: string; weight: number }[], venue: SaleVenue): Promise<number[]> {
+    return fish.map(this.quoter(chatId, venue));
+  }
+
+  // One fish's price at the venue right now: the store's pricer, or fencePrice on top of it at today's demand.
+  private quoter(chatId: number, venue: SaleVenue): (fish: { species: string; weight: number }) => number {
+    const store = this.pricer(chatId);
+    if (venue.kind === "store") {
+      return store;
+    }
+    const fencedToday = this.fencedToday();
+    return (fish) => fencePrice(store(fish), venue.heat, fencedToday);
+  }
+
+  // The fence's demand factor right now (1 until someone in the chat fences a fish today; see fenceDemandFactor).
+  async fenceDemand(): Promise<number> {
+    return fenceDemandFactor(this.fencedToday());
+  }
+
+  // The chat's poached fish fenced this fishing day (it turns over at sunrise, with the fish price).
+  private fencedToday(): number {
+    return (
+      this.ctx.storage.sql.exec<{ fenced: number }>(`SELECT fenced FROM fence_days WHERE day_number = ?`, this.dayNumber()).toArray()[0]
+        ?.fenced ?? 0
+    );
   }
 
   // Today's fish prices for this chat as one function: the per-lb price, the hidden dock fee, rarity, and the species
@@ -613,42 +842,75 @@ export class Store extends DurableObject<Env> {
     return (fish) => fishSalePrice(fish.weight, speciesTier(fish.species), perLb, fish.species === demand?.species);
   }
 
-  // Pays for a fish the Fishing DO has already marked sold. No await in here, so the ledger check and the
-  // payout can't interleave with another sale. Selling the same fish again (a retry after the caller lost
-  // the reply) pays nothing more and reports the original sale. bonus is an extra share of the price (the card's
-  // random sell passes RANDOM_SELL_BONUS); the result's bonus is how many of the beans it added.
-  async sellFish(input: { chatId: number; userId: number; firstName: string; fish: HeldFish; bonus?: number }): Promise<StoreSaleResult> {
-    const { fish } = input;
-    const previous = this.ctx.storage.sql
-      .exec<{ delta: number }>(`SELECT delta FROM ledger WHERE reason = 'sale' AND source = 'fish' AND item_id = ?`, fish.id)
+  // Pays for a fish the Fishing DO has already marked sold, at the venue: the General Store, or the fence (one fish a
+  // visit; see sell). bonus is an extra share of the price (the card's random sell passes RANDOM_SELL_BONUS); the
+  // result's bonus is how many of the beans it added. The warden's fence roll is the caller's: once per fish fenced.
+  async sellFish(input: {
+    chatId: number;
+    userId: number;
+    firstName: string;
+    fish: HeldFish;
+    bonus?: number;
+    venue: SaleVenue;
+  }): Promise<StoreSaleResult> {
+    return this.sell(input);
+  }
+
+  // The one sell path, for both venues. No await in here, so the ledger check, the pricing and the payout can't
+  // interleave with another sale. Each fish gets a ledger row of the venue's reason ('sale' at the store, 'fence' at the
+  // fence; the unique indexes make each catch pay once), and the total goes through payOut. A fish already
+  // paid for at this venue (a retry after the caller lost the reply) pays nothing more and reports its original price. At
+  // the fence, fencePrice prices the fish from the store's price, the seller's heat and the chat's demand, and fence_days
+  // counts it toward the rest of today's demand. 'fence' rows never show on the card or count toward the store's trophies (see card and
+  // awardSummary), and collectFine's "fenced since the last bust" reads them.
+  private sell(input: SellInput): StoreSaleResult {
+    return this.ctx.storage.transactionSync(() => this.sellNow(input));
+  }
+
+  // Which of these catches already have their 'sale' or 'fence' row, so a caller whose sell call threw (the sale may have
+  // committed anyway) can tell which fish are paid for and which are safe to give back. Read-only.
+  async paidFor(fishIds: number[]): Promise<number[]> {
+    const sql = this.ctx.storage.sql;
+    return fishIds.filter(
+      (id) => sql.exec(`SELECT 1 FROM ledger WHERE reason IN ('sale', 'fence') AND source = 'fish' AND item_id = ?`, id).toArray().length > 0
+    );
+  }
+
+  // sell's body, inside its transaction: every fish's row, the fence day and the payout land together or not at all.
+  private sellNow(input: SellInput): StoreSaleResult {
+    const sql = this.ctx.storage.sql;
+    const { venue, fish } = input;
+    const reason = venue.kind === "store" ? "sale" : "fence";
+    const paid = sql
+      .exec<{ delta: number }>(`SELECT delta FROM ledger WHERE reason = ? AND source = 'fish' AND item_id = ?`, reason, fish.id)
       .toArray()[0];
-    if (previous) {
-      return { amount: previous.delta, balance: this.balance(input.userId), bonus: 0 };
+    if (paid) {
+      // A retry: what the original sale did.
+      return { amount: paid.delta, bonus: 0, balance: this.balance(input.userId) };
     }
 
-    const price = this.pricer(input.chatId)(fish);
+    let price = this.pricer(input.chatId)(fish);
+    if (venue.kind === "fence") {
+      const fencedToday = this.fencedToday();
+      price = fencePrice(price, venue.heat, fencedToday);
+      sql.exec(
+        `INSERT INTO fence_days (day_number, fenced) VALUES (?, ?) ON CONFLICT(day_number) DO UPDATE SET fenced = excluded.fenced`,
+        this.dayNumber(),
+        fencedToday + 1
+      );
+    }
     const bonus = saleBonus(price, input.bonus ?? 0);
     const amount = price + bonus;
-    this.ctx.storage.sql.exec(
-      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'sale', 'fish', ?, ?)`,
+    sql.exec(
+      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, ?, 'fish', ?, ?)`,
       input.userId,
       input.firstName,
       amount,
+      reason,
       fish.id,
       `${fish.weight.toFixed(1)} lb ${fish.species}`
     );
-    const balance = this.ctx.storage.sql
-      .exec<{ balance: number }>(
-        `INSERT INTO wallets (user_id, first_name, balance) VALUES (?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, balance = balance + excluded.balance,
-           updated_at = datetime('now')
-         RETURNING balance`,
-        input.userId,
-        input.firstName,
-        amount
-      )
-      .one().balance;
-    return { amount, balance, bonus };
+    return { amount, bonus, balance: this.payOut({ userId: input.userId, firstName: input.firstName, amount }) };
   }
 
   // A wallet's balance and gear, for the private Wallet pop-up.

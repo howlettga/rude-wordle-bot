@@ -4,7 +4,8 @@ import { createConversation } from "@grammyjs/conversations";
 import type { Conversation } from "@grammyjs/conversations";
 import { type MyContext, replyToMessage, replyInThread, replyHTML, realReplyTo, isNotCommand, CONVERSATION_TIMEOUT_MS } from "./context.js";
 import { nowSec, random } from "./util.js";
-import { easternParts, easternToUtc } from "./eastern-time.js";
+import { EASTERN_CLOCK } from "./eastern-time.js";
+import { awakeWindow } from "./awake-hours.js";
 import { MARKET_INSTRUCTIONS } from "./replies.js";
 import type { StorageService } from "./storage-service.js";
 import type {
@@ -130,12 +131,11 @@ const MARKET_OPEN_SILENCE_HOURS = 6;
 const MARKET_OPEN_PAYOUT = 15;
 
 // Conversation Terminator only fires between 10am and 10pm ET, and only counts "awake hours" of
-// silence (see awakeHoursBetween in checkSilenceEvents) — otherwise every single night's sleep would read
-// as hours of silence and trigger it every morning. Eastern wall-clock hours, converted per day via
-// eastern-time.ts so the window doesn't drift an hour across DST. Market Open deliberately does NOT use
-// any of this — see checkSilenceEvents for why.
-const AWAKE_WINDOW_START_HOUR_ET = 10;
-const AWAKE_WINDOW_END_HOUR_ET = 22;
+// silence (see AWAKE.hoursBetween in checkSilenceEvents) — otherwise every single night's sleep would read
+// as hours of silence and trigger it every morning. The window lives in awake-hours.ts (the warden counts
+// in it too), converted per Eastern day so it doesn't drift an hour across DST. Market Open deliberately
+// does NOT use any of this — see checkSilenceEvents for why.
+const AWAKE = awakeWindow(EASTERN_CLOCK);
 
 const TERMINATOR_MESSAGES: ((label: string, duration: string, payout: number) => string)[] = [
   (label, duration, payout) => `💀 ${label} — CONVERSATION TERMINATED. ${duration} of silence because that message genuinely wasn't worth responding to. +$${payout}.`,
@@ -146,46 +146,6 @@ const TERMINATOR_MESSAGES: ((label: string, duration: string, payout: number) =>
   (label, duration, payout) => `🧟 ${duration} of dead air because nobody could be bothered to respond to ${label}. Brutal, but fair. +$${payout}.`,
   (label, duration, payout) => `📉 ${label} killed the conversation on impact. ${duration} of silence to prove it, in case there was any doubt. +$${payout}.`,
 ];
-
-// True if `now` falls inside the 10am-10pm ET awake window (see the constants above) — the check that
-// gates whether checkSilenceEvents runs at all.
-function isWithinAwakeWindow(now: Date): boolean {
-  const { hour } = easternParts(now);
-  return hour >= AWAKE_WINDOW_START_HOUR_ET && hour < AWAKE_WINDOW_END_HOUR_ET;
-}
-
-// Sums only the portion of [startMs, endMs) that falls inside a 10am-10pm ET awake window on some
-// day, walking one Eastern calendar day at a time. The epoch-millisecond inputs already came from
-// SQLite's own strftime (never a JS Date parse of a timezone-ambiguous string — see
-// getThreadSilenceGap/getChatSilenceGap), and windows never overlap each other, so no interval can be
-// double-counted.
-function awakeMillisBetween(startMs: number, endMs: number): number {
-  if (endMs <= startMs) {
-    return 0;
-  }
-
-  const start = easternParts(new Date(startMs));
-
-  let total = 0;
-  for (let day = start.day; ; day++) {
-    const windowStart = easternToUtc(start.year, start.month, day, AWAKE_WINDOW_START_HOUR_ET).getTime();
-    if (windowStart >= endMs) {
-      break;
-    }
-    const windowEnd = easternToUtc(start.year, start.month, day, AWAKE_WINDOW_END_HOUR_ET).getTime();
-    const overlapStart = Math.max(startMs, windowStart);
-    const overlapEnd = Math.min(endMs, windowEnd);
-    if (overlapEnd > overlapStart) {
-      total += overlapEnd - overlapStart;
-    }
-  }
-
-  return total;
-}
-
-function awakeHoursBetween(startMs: number, endMs: number): number {
-  return awakeMillisBetween(startMs, endMs) / (60 * 60 * 1000);
-}
 
 type TradeCommand = { shares: number } & ({ replyUserId: number; replyIsBot: boolean; replyFirstName: string } | { ticker: string });
 
@@ -383,10 +343,12 @@ export class StockMarketComposer extends Composer<MyContext> {
 
     const threadId = ctx.message?.message_thread_id ?? null;
 
-    if (isWithinAwakeWindow(new Date())) {
+    if (AWAKE.isAwake(nowSec())) {
       const threadLast = await this.storage.getStockMarketThreadSilenceGap(ctx.chat.id, threadId);
       if (threadLast && !threadLast.hasReaction && threadLast.userId !== ctx.from.id) {
-        const awakeHours = awakeHoursBetween(threadLast.lastEpochSec * 1000, threadLast.nowEpochSec * 1000);
+        // The epoch seconds come from SQLite's own strftime, never a JS Date parse of a timezone-ambiguous string (see
+        // getThreadSilenceGap).
+        const awakeHours = AWAKE.hoursBetween(threadLast.lastEpochSec, threadLast.nowEpochSec);
         if (awakeHours >= TERMINATOR_SILENCE_HOURS) {
           if (Math.random() < 0.7) return; // 30% chance of paying out for this
           const payout = Math.min(TERMINATOR_CAP, Math.round(awakeHours * TERMINATOR_RATE_PER_HOUR));

@@ -10,7 +10,8 @@
     "deploy:dev": "node scripts/stamp-assets.mjs && wrangler deploy --env dev",
     "sim:fishing": "node scripts/sim-fishing.mjs",
     "test:webapp": "node scripts/test-webapp.mjs",
-    "test:museum": "node scripts/test-museum.mjs"
+    "test:museum": "node scripts/test-museum.mjs",
+    "test:poaching": "node scripts/test-poaching.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260723.1",

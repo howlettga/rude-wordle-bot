@@ -106,19 +106,21 @@ check(
   `storeAppUrl builds the direct link (${storeAppUrl("rude_test_bot", base)})`
 );
 
-// Places: an optional "_m" (the Museum) inside the signed part. A plain link opens the store.
-const museumLink = await signStoreLink(-1001234567890, NOW, TOKEN, "museum");
-const museumResult = await verifyStoreLink(museumLink, TOKEN, NOW);
-check(museumResult.ok && museumResult.place === "museum" && museumResult.chatId === -1001234567890, `a museum link round trips (${museumLink})`);
-check(PARAM.test(museumLink), `a museum link stays within ${PARAM}`);
-check((await verifyStoreLink(base, TOKEN, NOW)).place === "store", "a plain link opens the store");
-check((await signStoreLink(-1001234567890, NOW, TOKEN, "store")) === base, `"store" signs the same link as no place`);
-const strippedTab = museumLink.replace(/_m_/, "_");
+// Places: the bot no longer posts links to a place, but an old link still in a chat (good for a day) carries an optional
+// one-letter code inside the signed part. It still verifies, as the store.
+const legacyBody = `${chatPart}_${timePart}_m`;
+const legacySignature = createHmac("sha256", TOKEN).update(`store-link:${legacyBody}`).digest("base64url").slice(0, 16);
+const legacyResult = await verifyStoreLink(`${legacyBody}_${legacySignature}`, TOKEN, NOW);
+check(legacyResult.ok && legacyResult.chatId === -1001234567890, "an old link with a place code still verifies");
+check(PARAM.test(`${legacyBody}_${legacySignature}`), `an old place link stays within ${PARAM}`);
+const strippedTab = `${legacyBody.slice(0, -2)}_${legacySignature}`;
 check((await verifyStoreLink(strippedTab, TOKEN, NOW)).reason === "BAD_SIGNATURE", "removing the place breaks the signature");
-const addedTab = `${base.slice(0, -17)}_m_${signature}`;
+const addedTab = `${legacyBody}_${signature}`;
 check((await verifyStoreLink(addedTab, TOKEN, NOW)).reason === "BAD_SIGNATURE", "adding a place breaks the signature");
-const unknownTab = `${base.slice(0, -17)}_q_${signature}`;
-check((await verifyStoreLink(unknownTab, TOKEN, NOW)).reason === "MALFORMED", "an unknown place code is MALFORMED");
+check(
+  (await verifyStoreLink(`${legacyBody}x_${legacySignature}`, TOKEN, NOW)).reason === "MALFORMED",
+  "a two-letter place code is MALFORMED"
+);
 
 // initData, signed the way Telegram describes: secret_key = HMAC_SHA256("WebAppData", token), then the hash
 // over every field but hash, key=value, sorted, joined by "\n". hashOver picks which fields go into the hash, so

@@ -1,25 +1,34 @@
 // The /fish roll (see fishing.ts and the Fishing DO). Pure functions, no storage, so the odds can be
 // checked statistically in isolation (scripts/sim-fishing.mjs).
 //
-// Every cast has a quality q, a plain multiplier on the typical fish, built from three things:
-//   wait  - how long since this angler last cast (WAIT_FACTOR): casting every day is a mild penalty, and
-//           anything from 4 days on is full strength. Waiting longer gains nothing more.
+// An angler's casts on one fishing day are an outing: one cast on the basic license, more with a better one (or
+// poached; see castLegality). Every cast has a quality q, a plain multiplier on the typical fish, built from:
+//   wait  - the outing's rest (WAIT_FACTOR, outingRest): days since the angler's last outing, less a little for a
+//           big one. Casting every day is a mild penalty, and anything from 4 days on is full strength. Waiting
+//           longer gains nothing more.
 //   tide  - the chat's hidden tide today (see tideFor).
-//   lake  - how many casts the whole chat has already made today (lakeFactor): the first few are a bonus,
-//           and it turns into a penalty around the 5th, so the lake is a shared resource.
-// q = max(Q_FLOOR, wait * tide * lake). The weight is log-normal with median MEDIAN_LB * q and spread
+//   lake  - an outing's first cast only: how many outings the whole chat has already started today (lakeFactor).
+//           The first few are a bonus, and it turns into a penalty around the 5th, so the lake is a shared resource.
+//   depth - an outing's later casts only, instead of the lake: a legal one fishes the same spot again, a little worse
+//           and mostly junk (LEGAL_DEPTH, LEGAL_JUNK); a poached one goes deeper than the last (DEPTH).
+// q = max(Q_FLOOR, wait * tide * lake * depth). The weight is log-normal with median MEDIAN_LB * q and spread
 // SIGMA, so q = 0.5 means a half-size typical fish; the species is picked from that final weight. Lower q
 // also means more junk (junkChance).
 //
-// Reference odds per cast, as tuned here (normal tide):
-//   daily, 1st cast of the day:  q 0.68, 16% junk, median  9.5 lb, 1 in 10 beats 25 lb
-//   4+ days, 3rd cast:           q 1.15,  5% junk, median 16 lb,   1 in 10 beats 42 lb
-//   4+ days, 8th cast:           q 0.65, 17% junk, median  9.1 lb, 1 in 10 beats 24 lb
-//   4+ days, 1st cast, king tide: q 2.70,  5% junk, median 38 lb,   1 in 100 beats 216 lb
+// Reference odds per cast, as tuned here (normal tide; "3rd in the lake" is an outing's first cast):
+//   daily, 1st in the lake:              q 0.81, 12% junk, median 11 lb,   1 in 10 beats 30 lb
+//   4+ days, 3rd in the lake:            q 1.15,  5% junk, median 16 lb,   1 in 10 beats 42 lb
+//   4+ days, 8th in the lake:            q 0.65, 17% junk, median  9.1 lb, 1 in 10 beats 24 lb
+//   4+ days, 1st, king tide:             q 2.70,  5% junk, median 38 lb,   1 in 100 beats 216 lb
+//   4+ days, 2nd cast of outing, legal:  q 0.90, 75% junk, median 13 lb,   1 in 10 beats 33 lb
+//   4+ days, 4th cast of outing, poached: q 1.30, 5% junk, median 18 lb,   1 in 10 beats 48 lb
+//   4+ days, 6th cast of outing, poached: q 1.60, 5% junk, median 22 lb,   1 in 100 beats 128 lb
 // Over a year, the best trophy odds come from casting every 3-5 days; casting daily lands the most fish
-// (handy for feeding the pet), just smaller ones.
+// (handy for feeding the pet), just smaller ones. Every fish pays a dock fee however small, so beans follow the number
+// of fish: the junk on later legal casts keeps a license to a modest raise (a Fishing license fished daily is about 1.3x
+// a daily caster's beans, the Master angler's about 1.55x), and only poaching lands extra fish in earnest.
 export const FISHING_CONFIG = {
-  // The fishing day (one cast each, the lake count, the tide, the store's price) turns over at sunrise where the
+  // The fishing day (each angler's casts, the lake count, the tide, the store's price) turns over at sunrise where the
   // chat fishes (see fishingDay). Only where the sun doesn't rise that day (polar winter or summer) does it fall
   // back to this Eastern hour.
   DAY_STARTS_HOUR_ET: 5,
@@ -28,10 +37,27 @@ export const FISHING_CONFIG = {
   SIGMA: 0.75,
   MIN_LB: 0.3,
 
-  // By days since the angler's last cast: 1, 2, 3, 4+.
-  WAIT_FACTOR: [0.5, 0.7, 0.88, 1.0],
+  // By the outing's rest (see outingRest): 1, 2, 3, 4+ days. Anything under 1 day counts as 1.
+  WAIT_FACTOR: [0.6, 0.75, 0.9, 1.0],
   // A first-ever cast counts as this many days waited: full strength.
   FIRST_CAST_WAIT_DAYS: 7,
+
+  // An outing is an angler's casts on one fishing day. Cast 1 feels the lake; casts 2 and on skip it. A poached cast
+  // goes deeper: DEPTH for casts 2, 3, 4, 5, 6 (see depthFactor), the last value repeating, so the deepest water is past
+  // the best license.
+  DEPTH: [1.0, 1.15, 1.3, 1.45, 1.6],
+  // A legal later cast fishes the same spot again, a little worse each time instead of deeper: LEGAL_DEPTH for legal
+  // casts 2, 3, 4 (the last repeating), and at least LEGAL_JUNK junk before worms. Every fish pays the dock fee however
+  // small (see store-math.ts), so it's the junk that keeps a license from multiplying income: a Fishing license adds
+  // about a quarter of a daily caster's beans, and the casts after that less again.
+  LEGAL_DEPTH: [0.9, 0.8, 0.7],
+  LEGAL_JUNK: [0.75, 0.85, 0.9],
+  // Nobody casts more than this in a fishing day, license or not (see castLegality).
+  MAX_CASTS_PER_DAY: 4,
+  // A big outing tires the spot: every cast past the first REST_DEBT_FREE_CASTS takes this many days off the next
+  // outing's rest (see outingRest).
+  REST_DEBT_PER_CAST: 0.5,
+  REST_DEBT_FREE_CASTS: 2,
 
   // lake = max(LAKE_FLOOR, LAKE_START - LAKE_STEP * castsAlreadyToday): 1.35, 1.25, 1.15, 1.05, 0.95, ...
   // 0.65 on the 8th cast, LAKE_FLOOR from the 11th.
@@ -53,11 +79,15 @@ export const FISHING_CONFIG = {
   HINT_BELOW_FACTOR: 0.75,
 } as const;
 
+// lake is 1 on casts 2 and on (only an outing's first cast feels the lake); depth is 1 on cast 1. junkFloor is the least
+// junk chance the cast has before worms (see junkChance): LEGAL_JUNK on an outing's later legal casts, 0 otherwise.
 export interface CastFactors {
   wait: number;
   tide: number;
   lake: number;
+  depth: number;
   quality: number;
+  junkFloor: number;
 }
 
 // What an angler's gear does to a cast (see gear.ts for where the numbers come from). rolls is how many times the
@@ -83,18 +113,84 @@ export function lakeFactor(castsToday: number): number {
   return Math.max(LAKE_FLOOR, LAKE_START - LAKE_STEP * Math.max(0, castsToday));
 }
 
-export function castFactors(input: { daysWaited: number; tide: Tide; castsToday: number; gear?: CastGear }): CastFactors {
+// daysWaited: the outing's rest (see outingRest), whole days or not. castNumber: this cast's number in today's outing,
+// 1-based (default 1). poached: the cast is past the license (see castLegality; default false). Cast 1 is wait x tide x
+// lake, the boat softening the lake. Casts 2 and on are wait x tide x depth: the lake is 1, so castsToday and the boat
+// don't matter, and depth is deeper for a poached cast and a little worse for a legal one (see depthFactor).
+export function castFactors(input: {
+  daysWaited: number;
+  tide: Tide;
+  castsToday: number;
+  gear?: CastGear;
+  castNumber?: number;
+  poached?: boolean;
+}): CastFactors {
   const gear = input.gear ?? NO_GEAR;
+  const castNumber = input.castNumber ?? 1;
+  const poached = input.poached ?? false;
   const wait = waitFactor(input.daysWaited);
   const tide = tideMultiplier(input.tide);
-  const lake = lakeFactor(input.castsToday * (1 - gear.lakeRelief));
-  return { wait, tide, lake, quality: Math.max(FISHING_CONFIG.Q_FLOOR, wait * tide * lake) };
+  const lake = castNumber >= 2 ? 1 : lakeFactor(input.castsToday * (1 - gear.lakeRelief));
+  const depth = depthFactor(castNumber, poached);
+  const junkFloor = castNumber >= 2 && !poached ? laterCastValue(FISHING_CONFIG.LEGAL_JUNK, castNumber) : 0;
+  return { wait, tide, lake, depth, quality: Math.max(FISHING_CONFIG.Q_FLOOR, wait * tide * lake * depth), junkFloor };
 }
 
-// junkMultiplier: worms (see CastGear.junk) scale the final chance down.
-export function junkChance(quality: number, junkMultiplier = 1): number {
+// 1 for an outing's first cast. After that, DEPTH for a poached cast and LEGAL_DEPTH for a legal one, by cast number
+// (2, 3, ...), each table's last value repeating.
+export function depthFactor(castNumber: number, poached: boolean): number {
+  if (castNumber < 2) {
+    return 1;
+  }
+  return laterCastValue(poached ? FISHING_CONFIG.DEPTH : FISHING_CONFIG.LEGAL_DEPTH, castNumber);
+}
+
+// A per-cast table that starts at an outing's cast 2, its last value repeating.
+function laterCastValue(table: readonly number[], castNumber: number): number {
+  return table[Math.min(table.length, Math.floor(castNumber) - 1) - 1]!;
+}
+
+// The rest a new outing is cast at: whole fishing days since the last outing, less REST_DEBT_PER_CAST for each of its
+// casts past REST_DEBT_FREE_CASTS. May be fractional, or even negative after a big outing yesterday; waitFactor counts
+// anything under 1 day as 1.
+export function outingRest(daysSinceLastOuting: number, lastOutingCasts: number): number {
+  const { REST_DEBT_PER_CAST, REST_DEBT_FREE_CASTS } = FISHING_CONFIG;
+  return daysSinceLastOuting - REST_DEBT_PER_CAST * Math.max(0, lastOutingCasts - REST_DEBT_FREE_CASTS);
+}
+
+// Whether a cast is allowed, and on whose terms. licenseCasts: the license's casts a day. suspended: the license is
+// suspended after a bust, which leaves 1 legal cast a day and no poaching (the warden is watching the dock). Past
+// MAX_CASTS_PER_DAY it's refused for everyone (the caller replies with the normal "already fished" text); past the legal casts it's poached, or refused with poaching off or while
+// suspended.
+export type CastLegality = "legal" | "poached" | "refused";
+
+// The casts a day an angler may make legally: their license's, or just 1 while it's suspended.
+export function legalCastsToday(licenseCasts: number, suspended: boolean): number {
+  return suspended ? 1 : licenseCasts;
+}
+
+// How many of an angler's casts earlier in today's outing were poached, for the cast numbered castNumber (1-based): every
+// cast past the license is one, so the first poached cast has none before it.
+export function poachedCastsBefore(castNumber: number, licenseCasts: number): number {
+  return Math.max(0, castNumber - licenseCasts - 1);
+}
+
+export function castLegality(castNumber: number, licenseCasts: number, crimeOn: boolean, suspended: boolean): CastLegality {
+  if (castNumber > FISHING_CONFIG.MAX_CASTS_PER_DAY) {
+    return "refused";
+  }
+  if (castNumber <= legalCastsToday(licenseCasts, suspended)) {
+    return "legal";
+  }
+  return crimeOn && !suspended ? "poached" : "refused";
+}
+
+// cast: the cast's quality, or its factors, whose junkFloor (an outing's later legal casts) can lift the chance past
+// JUNK_MAX. junkMultiplier: worms (see CastGear.junk) scale the final chance down.
+export function junkChance(cast: number | Pick<CastFactors, "quality" | "junkFloor">, junkMultiplier = 1): number {
   const { JUNK_BASE, JUNK_SLOPE, JUNK_MAX } = FISHING_CONFIG;
-  return junkMultiplier * Math.min(JUNK_MAX, Math.max(JUNK_BASE, JUNK_BASE + JUNK_SLOPE * (1 - quality)));
+  const { quality, junkFloor } = typeof cast === "number" ? { quality: cast, junkFloor: 0 } : cast;
+  return junkMultiplier * Math.max(junkFloor, Math.min(JUNK_MAX, Math.max(JUNK_BASE, JUNK_BASE + JUNK_SLOPE * (1 - quality))));
 }
 
 // The catch's weight with a rod's extra rolls (CastGear.rolls): rolls the weight that many times and keeps the
@@ -172,9 +268,13 @@ const TRASH: [item: string, emoji: string][] = [
 ];
 
 // Junk instead of a fish: no weight, never on the leaderboard or in anyone's bucket, and it still uses
-// up the day's cast.
-export function rollTrash(quality: number, junkMultiplier = 1, random: () => number = Math.random): { item: string; emoji: string } | null {
-  if (random() >= junkChance(quality, junkMultiplier)) {
+// up the day's cast. cast: the quality, or the cast's factors (pass those: they carry a later legal cast's junkFloor).
+export function rollTrash(
+  cast: number | Pick<CastFactors, "quality" | "junkFloor">,
+  junkMultiplier = 1,
+  random: () => number = Math.random
+): { item: string; emoji: string } | null {
+  if (random() >= junkChance(cast, junkMultiplier)) {
     return null;
   }
   const [item, emoji] = TRASH[Math.floor(random() * TRASH.length)]!;
@@ -267,28 +367,35 @@ export function tideForecast(secret: string | undefined, chatId: number, todayDa
   return days;
 }
 
-// How rested an angler's spot is for a cast right now, by days since their last cast (0 = cast today, so the next
-// cast is tomorrow; null = never cast, which counts as fully rested like FIRST_CAST_WAIT_DAYS). Same steps as
-// WAIT_FACTOR: 1, 2, 3, then 4+ days.
+// How rested an angler's spot is for their next outing right now, by its rest as of now (outingRest with the days since
+// their last cast: 0 or less = cast today, or a big outing lately, so the spot is fished out; null = never cast, which
+// counts as fully rested like FIRST_CAST_WAIT_DAYS). Whole days since the last cast are valid rest days too. Same steps
+// as WAIT_FACTOR: 1, 2, 3, then 4+ days.
 export type SpotRest = "fished_out" | "overfished" | "recovering" | "almost" | "rested";
 const SPOT_RESTS: SpotRest[] = ["fished_out", "overfished", "recovering", "almost", "rested"];
 
-export function spotRest(daysSinceLastCast: number | null): SpotRest {
-  if (daysSinceLastCast === null) {
+export function spotRest(restDays: number | null): SpotRest {
+  if (restDays === null) {
     return "rested";
   }
-  return SPOT_RESTS[Math.min(SPOT_RESTS.length - 1, Math.max(0, Math.floor(daysSinceLastCast)))]!;
+  return SPOT_RESTS[Math.min(SPOT_RESTS.length - 1, Math.max(0, Math.floor(restDays)))]!;
 }
 
-// Index into the forecast of the best day to cast: the highest waitFactor(days rested by then) x tideMultiplier, using
-// the tide the chart shows, so the ★ never gives away more than the chart itself. Assumes no casts in between.
-// Today is out if the angler has already cast today. Ties go to the earliest day; null if no day qualifies.
-export function bestCastDay(forecast: TideForecastDay[], daysSinceLastCast: number | null): number | null {
+// Index into the forecast of the best day to start an outing: the highest waitFactor(rest by then) x tideMultiplier,
+// using the tide the chart shows, so the ★ never gives away more than the chart itself. restDays is the next outing's
+// rest as of now (see spotRest; whole days since the last cast work too). Assumes no casts in between. Today is out if
+// the angler has already cast today (castToday; by default, when the rest is under a day, which is exact for whole days).
+// Ties go to the earliest day; null if no day qualifies.
+export function bestCastDay(
+  forecast: TideForecastDay[],
+  restDays: number | null,
+  castToday: boolean = restDays !== null && restDays < 1
+): number | null {
   let best: number | null = null;
   let bestScore = -Infinity;
   forecast.forEach((day, index) => {
-    const rested = daysSinceLastCast === null ? FISHING_CONFIG.FIRST_CAST_WAIT_DAYS : daysSinceLastCast + index;
-    if (rested < 1) {
+    const rested = restDays === null ? FISHING_CONFIG.FIRST_CAST_WAIT_DAYS : restDays + index;
+    if (index === 0 && castToday) {
       return;
     }
     const score = waitFactor(rested) * tideMultiplier(day.tide);

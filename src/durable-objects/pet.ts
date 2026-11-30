@@ -63,10 +63,6 @@ export interface PetEulogy {
   tricksKnown: number;
 }
 
-// The only warning the hourly check posts on its own: food has hit 0 and the clock is running. Hunger and
-// loneliness show up as the pet begging in /fish replies instead (see peek).
-export type PetWarning = { type: "dying"; hoursLeft: number };
-
 // How the neediest living pet is doing right now, for the begging line in /fish replies (see peek).
 export interface PetPeek {
   name: string;
@@ -106,7 +102,7 @@ export type PetAdoptResult =
   | { ok: true; pet: PetStatus; eulogies: PetEulogy[] }
   | { ok: false; type: "FULL"; pets: PetStatus[]; fund: PetFundStatus };
 
-export type PetTickResult = { pets: PetStatus[]; eulogies: PetEulogy[]; warnings: { petId: number; warning: PetWarning }[] };
+export type PetTickResult = { pets: PetStatus[]; eulogies: PetEulogy[] };
 
 // eulogies: any deaths the kill's settle noticed on its own (posted like a lookup's), besides the one it caused.
 export type PetKillResult = { eulogies: PetEulogy[] } & (
@@ -151,8 +147,6 @@ type PetRow = {
   food_empty_since: number | null;
   mood_empty_since: number | null;
   frozen_at: number | null;
-  warn_level: number;
-  mood_warned: number;
   last_fed_by: string | null;
   last_fed_at: number | null;
   last_petted_by: string | null;
@@ -164,14 +158,6 @@ type PetRow = {
   died_at: number | null;
   cause: PetDeathCause | null;
 };
-
-// Hunger levels, in order of urgency. Only WARN_DYING is ever posted now (see tick); warn_level remembers
-// whether it has been for the current hunger spell, so it posts once. Feeding resets it to wherever food
-// lands. (The lower levels used to be posted too; they're kept so the stored values still mean the same.)
-const WARN_NONE = 0;
-const WARN_HUNGRY = 1;
-const WARN_STARVING = 2;
-const WARN_DYING = 3;
 
 
 // One per chat (idFromName(`pet_${chatId}`)): the living pets (rows with died_at NULL — at most as many as
@@ -430,8 +416,8 @@ export class Pet extends DurableObject<Env> {
     const petted = input.action === "pet";
     const updated = this.ctx.storage.sql
       .exec<PetRow>(
-        `UPDATE pets SET food = ?, mood = ?, updated_at = ?, food_empty_since = ?, mood_empty_since = ?, warn_level = ?,
-           mood_warned = ?, last_fed_by = ?, last_fed_at = ?, last_petted_by = ?, last_petted_at = ?, last_action = ?,
+        `UPDATE pets SET food = ?, mood = ?, updated_at = ?, food_empty_since = ?, mood_empty_since = ?,
+           last_fed_by = ?, last_fed_at = ?, last_petted_by = ?, last_petted_at = ?, last_action = ?,
            last_action_by = ?, last_action_food = ?, last_action_trick = ?
          WHERE id = ?
          RETURNING *`,
@@ -440,9 +426,6 @@ export class Pet extends DurableObject<Env> {
         now,
         food > 0 ? null : (row.food_empty_since ?? now),
         mood > 0 ? null : (row.mood_empty_since ?? now),
-        // A feed resets the warnings to wherever food now sits, so the next hunger spell warns again.
-        fed ? warnLevelFor(food) : row.warn_level,
-        mood > PET_CONFIG.MISERABLE_WARNING_AT ? 0 : row.mood_warned,
         fed ? input.firstName : row.last_fed_by,
         fed ? now : row.last_fed_at,
         petted ? input.firstName : row.last_petted_by,
@@ -487,21 +470,10 @@ export class Pet extends DurableObject<Env> {
   }
 
   // The hourly check (see PetComposer.runHourlyCheck). Settles every pet — which is where deaths get
-  // noticed if nobody's looked in a while — and returns each one's "dying" warning if it's newly due (once
-  // per hunger spell; a feed resets it). awake is whether it may post right now; one that comes due
-  // overnight just waits for the morning.
-  async tick(awake: boolean): Promise<PetTickResult> {
-    const now = nowSec();
-    const { rows, eulogies } = this.settle(now);
-    const warnings: PetTickResult["warnings"] = [];
-    for (const row of rows) {
-      if (awake && warnLevelFor(row.food) === WARN_DYING && row.warn_level < WARN_DYING) {
-        const starveAt = (row.food_empty_since ?? now) + PET_CONFIG.STARVE_AFTER_EMPTY_HOURS * 3600;
-        warnings.push({ petId: row.id, warning: { type: "dying", hoursLeft: Math.max(1, Math.round((starveAt - now) / 3600)) } });
-        this.ctx.storage.sql.exec(`UPDATE pets SET warn_level = ? WHERE id = ?`, WARN_DYING, row.id);
-      }
-    }
-    return { pets: rows.map((row) => this.status(row)), eulogies, warnings };
+  // noticed if nobody's looked in a while — and returns the eulogies to announce. It posts no warnings.
+  async tick(): Promise<PetTickResult> {
+    const { rows, eulogies } = this.settle(nowSec());
+    return { pets: rows.map((row) => this.status(row)), eulogies };
   }
 
   // A read-only look at the neediest living pet as of now (lowest food, then lowest mood). Changes
@@ -572,7 +544,7 @@ export class Pet extends DurableObject<Env> {
     const revived = this.ctx.storage.sql
       .exec<PetRow>(
         `UPDATE pets SET died_at = NULL, cause = NULL, food = 100, mood = 100, updated_at = ?, food_empty_since = NULL,
-           mood_empty_since = NULL, frozen_at = NULL, warn_level = 0, mood_warned = 0, last_action = NULL, last_action_by = NULL,
+           mood_empty_since = NULL, frozen_at = NULL, last_action = NULL, last_action_by = NULL,
            last_action_food = NULL, last_action_trick = NULL
          WHERE id = (SELECT id FROM pets WHERE died_at IS NOT NULL ORDER BY died_at DESC LIMIT 1)
          RETURNING *`,
@@ -839,19 +811,6 @@ function fundStatus(fund: { slots: number; raised: number }, livingPets: number)
     raised: fund.raised,
     goal: fund.slots < MAX_PET_SLOTS ? (PET_FUND.SLOT_GOALS[fund.slots - 1] ?? null) : null,
   };
-}
-
-function warnLevelFor(food: number): number {
-  if (food <= 0) {
-    return WARN_DYING;
-  }
-  if (food <= PET_CONFIG.STARVING_WARNING_AT) {
-    return WARN_STARVING;
-  }
-  if (food <= PET_CONFIG.HUNGRY_WARNING_AT) {
-    return WARN_HUNGRY;
-  }
-  return WARN_NONE;
 }
 
 function toStatusRow(row: PetRow, tricksKnown: number): PetStatus {

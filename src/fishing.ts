@@ -1,20 +1,24 @@
-import { Composer } from "grammy";
+import { Composer, InlineKeyboard } from "grammy";
 import { type MyContext, replyToMessage, replyHTML } from "./context.js";
 import type { StorageService } from "./storage-service.js";
 import type { BottleListing, FishingLeaderboardEntry } from "./durable-objects/fishing.js";
-import type { FeatureFlags } from "./features.js";
+import { crimeOn, type FeatureFlags } from "./features.js";
 import { FISHING_CONFIG, parseLocation, rotatingLine, sunriseUtc, type GeoLocation } from "./fishing-math.js";
 import { easternParts, formatEasternClock, formatEasternDateTime } from "./eastern-time.js";
-import { HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "./fishing-lines.js";
+import { ALREADY_FISHED_LINES, HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "./fishing-lines.js";
+import { NUDGE_LINES } from "./warden-lines.js";
 import { petDesireLine } from "./pet.js";
 import { fishingSellButton } from "./store.js";
-import { castGear, type AnglerGear } from "./gear.js";
+import { castGear, licenseCasts, type AnglerGear } from "./gear.js";
 import { BOTTLE_DISTANCES } from "./bottles.js";
+import type { MuseumEvent } from "./awards.js";
 import { escapeHtml, weightArticle } from "./util.js";
-import { postMuseumNews, recordMuseumEvent } from "./museum-events.js";
+import { liveTitles, postMuseumNews, recordMuseumEvent, type MuseumNews } from "./museum-events.js";
 
 // The "fishing" feature (see features.ts):
-//   /fish                         -> one cast per day; reports the catch, plus personal best / rank / chat
+//   /fish                         -> one cast per day, or more with a store license (see gear.ts); a cast past the
+//                                    license gets "already fished", or with poaching on is poached (see warden.ts),
+//                                    with a reply exactly like a legal one's. Reports the catch, plus personal best / rank / chat
 //                                    record lines when they apply — or, now and then, worthless junk. Then
 //                                    one flavor line: the pet begging when it's hungry or lonely, else a
 //                                    high tide, else a hint about a poor catch, else how busy the lake is
@@ -22,7 +26,9 @@ import { postMuseumNews, recordMuseumEvent } from "./museum-events.js";
 //                                    deliberately never shown, and buckets are private (the store's
 //                                    Wallet pop-up shows only your own).
 //                                    A fish (not junk) gets a Sell button while the store is on (see
-//                                    store.ts), the reply's only button. Store gear (gear.ts) applies to
+//                                    store.ts), the reply's only button. With poaching on it gets 🫳 Steal and 🎒 Pack up
+//                                    instead (see warden.ts); the first cast past MAX_CASTS_PER_DAY, or any cast
+//                                    after packing up, is refused ("already fished", or after packing up, "brought your boat back"). Store gear (gear.ts) applies to
 //                                    the cast while the store is on, and a cast uses up one worm if any.
 //                                    Sometimes it reels in someone's message in a bottle instead (see
 //                                    bottles.ts): the reply just reads the note out, with no button and no
@@ -44,6 +50,17 @@ const MAX_WINDOW_DAYS = 36500;
 // it left off.
 const MAX_MESSAGE_CHARS = 3900;
 const MEDALS = ["🥇", "🥈", "🥉"];
+
+// The two buttons under a fish's /fish reply while crime is on (see WardenComposer.tapFish), in place of Sell.
+function dockButtons(catchId: number): InlineKeyboard {
+  return new InlineKeyboard().text("🫳 Steal", `fish:steal:${catchId}`).text("🎒 Pack up", `fish:pack:${catchId}`);
+}
+
+// The cast-again nudge's line (see shouldNudge in warden-math.ts) for this angler on this fishing day. The /fish reply
+// and the store page (webapp/api.ts, which only has the day number) both pick it here, so they always show the same one.
+export function nudgeLine(chatId: number, userId: number, dayNumber: number): string {
+  return rotatingLine(NUDGE_LINES, `${chatId}:nudge:${userId}`, dayNumber);
+}
 
 export class FishingComposer extends Composer<MyContext> {
   constructor(
@@ -72,6 +89,7 @@ export class FishingComposer extends Composer<MyContext> {
     }
 
     const chatId = ctx.chat.id;
+    const flags = await this.features(ctx);
     const gear = await this.gear(ctx);
     const useWorm = gear !== null && gear.worms > 0;
     const result = await this.storage.castFishing(chatId, {
@@ -79,9 +97,12 @@ export class FishingComposer extends Composer<MyContext> {
       ...(ctx.from.username !== undefined && { username: ctx.from.username }),
       firstName: ctx.from.first_name,
       ...(gear && { gear: castGear(gear, useWorm) }),
+      license: gear ? licenseCasts(gear) : 1,
+      crime: crimeOn(flags),
+      threadId: ctx.message?.message_thread_id ?? null,
     });
     if (!result.ok) {
-      await replyToMessage(ctx, "You already fished today. Come back tomorrow.");
+      await replyToMessage(ctx, ALREADY_FISHED_LINES[result.reason]);
       return;
     }
     if (useWorm) {
@@ -89,12 +110,16 @@ export class FishingComposer extends Composer<MyContext> {
       await this.storage.useWorm(chatId, ctx.from.id).catch((err) => console.error("useWorm failed", err));
     }
     // The museum hears about every cast (see museum-events.ts). Its trophy line goes at the end of the reply, outside
-    // the one-flavor-line rule, and anything for the whole chat (a chat-first, the museum opening) is posted after.
+    // the one-flavor-line rule, and anything for the whole chat (a chat-first, a finished collection) is posted after. Records
+    // are records: a poached cast (past the license; see castLegality) reports the normal cast event, so the catch counts for
+    // every normal trophy, record and chat-first, and then a poach event, which moves only the lawless counters.
     const who = { userId: ctx.from.id, firstName: ctx.from.first_name };
-    const { daysWaited } = result;
-    const news = await recordMuseumEvent(
-      this.storage,
-      chatId,
+    const { daysWaited, castNumber, cleanDays } = result;
+    // The reply is public, so it carries news.publicLines: never a lawless trophy (a legal cast can still earn one, e.g.
+    // 😇 Reformed from cleanDays, and a poach earns plenty), which only shows on its holder's page. The poach's own news is
+    // dropped for the same reason, so a poached cast's reply matches a legal one that earned the same normal trophies. Its
+    // posts are only ever the museum's own news (the opening, a champion, a chat-first), nothing lawless.
+    const event: MuseumEvent =
       result.kind === "fish"
         ? {
             ...who,
@@ -104,19 +129,38 @@ export class FishingComposer extends Composer<MyContext> {
             weight: result.catch.weight,
             tide: result.tide,
             daysWaited,
+            castNumber,
+            cleanDays,
             lakeCasts: result.castsToday,
             chatRecord: result.chatRecord,
           }
         : result.kind === "trash"
-          ? { ...who, kind: "cast", outcome: "junk", item: result.item, daysWaited }
-          : { ...who, kind: "cast", outcome: "bottle", distance: result.distance, daysWaited },
-      (await this.features(ctx)).museum.enabled
-    );
+          ? { ...who, kind: "cast", outcome: "junk", item: result.item, daysWaited, castNumber, cleanDays }
+          : { ...who, kind: "cast", outcome: "bottle", distance: result.distance, daysWaited, castNumber, cleanDays };
+    const castNews = await recordMuseumEvent(this.storage, chatId, event, flags.museum.enabled);
+    const poachNews = result.poached
+      ? await recordMuseumEvent(
+          this.storage,
+          chatId,
+          {
+            ...who,
+            kind: "poach",
+            species: result.kind === "fish" ? result.catch.species : null,
+            weight: result.kind === "fish" ? result.catch.weight : null,
+          },
+          flags.museum.enabled
+        )
+      : null;
+    const news: MuseumNews = poachNews ? { ...castNews, posts: [...castNews.posts, ...poachNews.posts] } : castNews;
     const postNews = () => postMuseumNews(ctx.api, chatId, ctx.message?.message_thread_id ?? null, news.posts);
+    // The cast-again nudge (only ever on an outing's first cast, so never on a poached one), the same line the store page
+    // shows today (see nudgeLine).
+    const nudge = result.nudge ? [nudgeLine(chatId, ctx.from.id, result.dayNumber)] : [];
 
     if (result.kind === "bottle") {
-      // Plain text, since the note is whatever someone typed, and no link preview, so a URL in it stays just text.
-      await ctx.reply([`🍾 You reeled in a bottle! There's a note inside:\n\n"${result.text}"`, ...news.lines].join("\n\n"), {
+      // Plain text, since the note is whatever someone typed, and no link preview, so a URL in it stays just text. No
+      // flavor line, but the nudge still goes under the note.
+      await ctx.reply([`🍾 You reeled in a bottle! There's a note inside:\n\n"${result.text}"`, ...nudge, ...news.publicLines].join("\n\n"), {
         ...(ctx.message?.message_id !== undefined && { reply_to_message_id: ctx.message.message_id }),
         ...(ctx.message?.message_thread_id !== undefined && { message_thread_id: ctx.message.message_thread_id }),
         link_preview_options: { is_disabled: true },
@@ -125,9 +169,10 @@ export class FishingComposer extends Composer<MyContext> {
       return;
     }
     // Every flavor line rotates through its set (see fishing-lines.ts), keyed to this chat's day and
-    // stepped by the cast count, so two casts the same day don't get the same line.
+    // stepped by the cast count (and the angler's own later casts, which the lake doesn't count), so two casts the same
+    // day don't get the same line.
     const pick = (lines: readonly string[], set: string) =>
-      rotatingLine(lines, `${chatId}:${result.date}:${set}`, result.castsToday);
+      rotatingLine(lines, `${chatId}:${result.date}:${set}`, result.castsToday + result.castNumber - 1);
     const lines: string[] = [];
     if (result.kind === "trash") {
       lines.push(`You reeled in ${result.item}! ${result.emoji}`, pick(JUNK_LINES, "junk"));
@@ -154,13 +199,21 @@ export class FishingComposer extends Composer<MyContext> {
       flavor = pick(HIGH_TIDE_LINES, "tide");
     }
     lines.push((await this.petBegging(ctx, result.kind)) ?? flavor);
-    lines.push(...news.lines);
-    const sellButton = result.kind === "fish" ? await this.sellButton(ctx, result.catchId, result.catch) : null;
-    await ctx.reply(lines.join("\n"), {
+    lines.push(...nudge, ...news.publicLines);
+    // A fish's reply gets Steal and Pack up with poaching on, whether the cast was legal or poached, else the store's Sell.
+    const buttons =
+      result.kind !== "fish" ? null : crimeOn(flags) ? dockButtons(result.catchId) : await this.sellButton(ctx, result.catchId, result.catch);
+    const sent = await ctx.reply(lines.join("\n"), {
       ...(ctx.message?.message_id !== undefined && { reply_to_message_id: ctx.message.message_id }),
       ...(ctx.message?.message_thread_id !== undefined && { message_thread_id: ctx.message.message_thread_id }),
-      ...(sellButton && { reply_markup: sellButton }),
+      ...(buttons && { reply_markup: buttons }),
     });
+    if (result.kind === "fish" && crimeOn(flags)) {
+      // So a pack up can edit this reply (see Fishing.recordFishReply). A failure just leaves it as it is.
+      await this.storage
+        .recordFishReply(chatId, result.catchId, sent.message_id, sent.is_topic_message ? (sent.message_thread_id ?? null) : null)
+        .catch((err) => console.error("recordFishReply failed", chatId, result.catchId, err));
+    }
     await postNews();
   }
 
@@ -185,7 +238,7 @@ export class FishingComposer extends Composer<MyContext> {
       if (!ctx.chat || !(await this.features(ctx)).store.enabled) {
         return null;
       }
-      return fishingSellButton(catchId, await this.storage.quoteFish(ctx.chat.id, fish));
+      return fishingSellButton(catchId, await this.storage.quoteFish(ctx.chat.id, fish, { kind: "store" }));
     } catch (err) {
       console.error(err);
       return null;
@@ -211,10 +264,14 @@ export class FishingComposer extends Composer<MyContext> {
   // museum problem never costs anyone the leaderboard.
   private async flair(ctx: MyContext, userIds: number[]): Promise<Record<number, string>> {
     try {
-      if (!ctx.chat || userIds.length === 0 || !(await this.features(ctx)).museum.enabled) {
+      if (!ctx.chat || userIds.length === 0) {
         return {};
       }
-      return await this.storage.getMuseumFlair(ctx.chat.id, userIds);
+      const flags = await this.features(ctx);
+      if (!flags.museum.enabled) {
+        return {};
+      }
+      return await this.storage.getMuseumFlair(ctx.chat.id, userIds, await liveTitles(this.storage, ctx.chat.id, flags));
     } catch (err) {
       console.error(err);
       return {};

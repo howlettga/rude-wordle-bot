@@ -1,67 +1,76 @@
-// Prototype sim for licenses and poaching (see docs/poaching-plan.md). Not wired into the bot: the proposed mechanics
-// live in PROPOSAL below, and everything else is the real math from src/. The chat around the angler being simulated
-// comes from a real export (see the plan's "Data to export"), anonymized into scripts/data/fishing-export/ (gitignored):
-//   node scripts/sim-poaching.mjs [export dir] [--rest=outing|stamina] [--SOME_KEY=value ...]   (any PROPOSAL key)
+// Sim for licenses and poaching (see docs/poaching-plan.md and docs/poaching-execution.md). The agreed numbers come from
+// the real modules (fishing-math.ts, warden-math.ts, awake-hours.ts, store-math.ts), so the sim and the bot can't drift
+// apart; PROPOSAL below keeps only what isn't agreed. The chat around the angler being simulated comes from a real export
+// (see the plan's "Data to export"), anonymized into scripts/data/fishing-export/ (gitignored):
+//   node scripts/sim-poaching.mjs [export dir] [--rest=outing|stamina] [--SOME_KEY=value ...]
+// --KEY=value patches PROPOSAL, WARDEN or FISHING_CONFIG, whichever has the key, or WARDEN_TRIGGERS itself. A dotted key
+// reaches inside (--FENCE.HEAT_MAX=1.6, --TIERS.2.atLeast=3,
+// --WARDEN_TRIGGERS.fence.multiplier=3) and a comma list is an array (--SUSPEND_DAYS=2,4,8). RUNS, ONLY and WALLETS in
+// the environment narrow a run for quick tuning (see RUNS below).
 //
 // One focal angler plays a strategy for a year in a chat that casts like the real one. The others only matter for the
-// lake: how many casts the chat makes before the focal angler's first cast of the day. The focal angler sells every
-// fish the moment it's caught, as the export shows people doing.
+// lake: how many outings the chat starts before the focal angler's first cast of the day, by the time of day. The focal
+// angler sells every legal fish the moment it's caught, as the export shows people doing, and fences poached ones: after
+// the outing, or once the trail's lost. A visit is one fish and the warden rolls once a visit, so every fish fenced
+// while hot is a roll.
+// Time is real: each year runs on 2026's calendar, so the hot window and the message rate all count in the real
+// awake window, DST included.
 import { readFileSync, existsSync } from "node:fs";
-import { FISHING_CONFIG, junkChance, lakeFactor, lakeTier, rollCatch, speciesForWeight, speciesOfTheDay, speciesTier, tideFor, tideMultiplier } from "../src/fishing-math.ts";
+import { FISHING_CONFIG, castFactors, castLegality, junkChance, lakeTier, outingRest, rollCatch, speciesForWeight, speciesOfTheDay, speciesTier, tideFor } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice } from "../src/store-math.ts";
+import { OFFENSES, WARDEN, WARDEN_TRIGGERS, chargeFine, decayHeat, decayPriors, fencePrice, heatTier, hotUntil, isFreeOffense, mayRoll, rollChance, rollMultiplier, trailLostHeat } from "../src/warden-math.ts";
+import { awakeWindow } from "../src/awake-hours.ts";
+import { EASTERN_CLOCK } from "../src/eastern-time.ts";
 
-// ---- The proposal, to tune ----
+// ---- What isn't agreed, to tune ----
 const PROPOSAL = {
-  // How rest works (pick one with --rest=outing|stamina):
-  //   outing:  rest = days since the last outing, minus REST_DEBT_PER_CAST for each cast past the 2nd in it.
-  //   stamina: the spot holds stamina, +1 a day up to STAMINA_CAP, and every cast spends STAMINA_COST (never below
-  //            STAMINA_FLOOR). A cast's rest is the stamina it's cast at. With a cost over 1, one cast a day comes out
-  //            exactly like today's wait factor (0.5), and the chat can only land about 7 / STAMINA_COST good casts a
-  //            week each, however they bunch them: a license only lets you spend saved-up stamina in one outing.
-  REST_MODEL: "stamina",
-  // By rest: 1, 2, 3, 4+ days (today's WAIT_FACTOR is 0.5 / 0.7 / 0.88 / 1.0).
-  WAIT_FACTOR: [0.5, 0.7, 0.88, 1.0],
-  // A cast with under 1 day of rest is "exhausted": this factor, and junk at least this often.
-  EXHAUSTED_FACTOR: 0.3,
-  EXHAUSTED_JUNK: 0.95,
-  REST_DEBT_PER_CAST: 0.5,
+  // How rest works (pick one with --rest=outing|stamina). outing is agreed (FISHING_CONFIG's rest debt; see outingRest).
+  //   stamina (an experiment, not agreed): the spot holds stamina, +1 a day up to STAMINA_CAP, and every legal cast
+  //            spends STAMINA_COST (never below STAMINA_FLOOR). A cast's rest is the stamina it's cast at. A cast with
+  //            under 1 stamina is "exhausted": EXHAUSTED_FACTOR in place of the wait factor, and junk at least
+  //            EXHAUSTED_JUNK. With POACH_FRESH, poached casts are in protected water nobody fishes: cast fully rested,
+  //            spending no stamina. The chat can then only land about 7 / STAMINA_COST good legal casts a week each,
+  //            however they bunch them.
+  REST_MODEL: "outing",
   STAMINA_CAP: 8,
   STAMINA_COST: 2,
   STAMINA_FLOOR: 0,
-  // Poached casts are in protected water nobody fishes: they're cast fully rested and don't spend the spot's stamina.
+  EXHAUSTED_FACTOR: 0.3,
+  EXHAUSTED_JUNK: 0.95,
   POACH_FRESH: true,
-  // depth[k] for the k-th cast of an outing, k >= 2 (index 0 is the 2nd cast). The last value repeats.
-  DEPTH: [1.0, 1.2, 1.45, 1.75, 2.1],
-  // Heat from one poached cast: HEAT_PER_CAST x (1 + HEAT_DEPTH_STEP x poached casts before it today) x the lake's
-  // witness multiplier at the time.
-  HEAT_PER_CAST: 1,
-  HEAT_DEPTH_STEP: 1,
-  WITNESSES: { fresh: 0.6, calm: 0.8, busy: 1.0, crowded: 1.3, fished_out: 1.6 },
-  HEAT_HALF_LIFE_DAYS: 2,
-  // A warden check busts with chance 1 - exp(-BUST_K x heat at the moment it fires).
-  BUST_K: 0.0015,
-  // Tip-off: one check per poached cast, log-normal delay (median hours, sigma).
-  TIPOFF_MEDIAN_H: 4,
-  TIPOFF_SIGMA: 1.0,
-  // Patrol: while heat >= PATROL_MIN_HEAT, exponential gaps with mean PATROL_MEAN_H x PATROL_MIN_HEAT / heat, never
-  // under PATROL_FLOOR_H.
-  PATROL_MIN_HEAT: 1,
-  PATROL_MEAN_H: 72,
-  PATROL_FLOOR_H: 12,
-  // Bust (Pay): fine = FINE_MULT x beans from poached fish since the last bust. Suspension: SUSPEND_DAYS[priors].
-  // Balances never go negative: whatever the wallet can't cover is "owed", and with GARNISH it comes out of future sales
-  // first (the warden takes the money as you sell); without, it's forgiven.
-  FINE_MULT: 1,
-  GARNISH: true,
-  SUSPEND_DAYS: [3, 6, 12, 21],
-  PRIORS_HALF_LIFE_DAYS: 45,
+  // How often a talker posts in the chat, per awake hour. The export has no messages, so this is a guess. Only messages
+  // while watched matter, and each is an ordinary "message" trigger.
+  MSG_PER_AWAKE_HOUR: 1.5,
+  // Nobody is told when the hot window ends: a poacher waiting to fence learns the trail's lost from the page's notice,
+  // and gets round to the fence this many awake hours later. A bust in between seizes the lot.
+  COLD_FENCE_DELAY_AWAKE_HOURS: 4,
+  // Tips (flat, see WARDEN.TIP): the chance that somebody in the chat tips on the focal angler during a hot window, at a
+  // random point of it. The tip makes the one "tip" roll, and a correct tip doubles the chat's rolls for the rest of the
+  // window (rollMultiplier). The sim always Pays, so nobody is ever on the run (a tip on one would catch them outright).
+  TIP_CHANCE: 0.25,
 };
 
+const parseValue = (value) => {
+  if (value === "true" || value === "false") return value === "true";
+  if (value.includes(",")) return value.split(",").map(parseValue);
+  return value === "" || Number.isNaN(Number(value)) ? value : Number(value);
+};
+const overrides = [];
 for (const arg of process.argv.slice(2).filter((a) => a.startsWith("--"))) {
-  const [key, value] = arg.slice(2).split("=");
-  const name = key === "rest" ? "REST_MODEL" : key.toUpperCase();
-  if (!(name in PROPOSAL)) throw new Error(`Unknown option ${arg}`);
-  PROPOSAL[name] = value === "true" ? true : value === "false" ? false : Number.isNaN(Number(value)) ? value : Number(value);
+  const [key, value = ""] = arg.slice(2).split("=");
+  const [head, ...path] = key.split(".");
+  const name = head === "rest" ? "REST_MODEL" : head.toUpperCase();
+  const config = [PROPOSAL, WARDEN, FISHING_CONFIG, { WARDEN_TRIGGERS }].find((c) => name in c);
+  if (!config) throw new Error(`Unknown option ${arg}`);
+  let target = config;
+  let field = name;
+  for (const part of path) {
+    target = target[field];
+    field = part;
+    if (target === null || typeof target !== "object" || !(field in target)) throw new Error(`Unknown option ${arg}`);
+  }
+  target[field] = parseValue(value);
+  overrides.push(`${[name, ...path].join(".")}=${value}`);
 }
 
 // ---- The chat, from the export ----
@@ -100,169 +109,342 @@ for (const c of catches) (fishDays[c.user_id] ??= new Set()).add(c.day);
 // Each angler's chance of casting on a given day, counting the casts that came up junk or a bottle.
 const castChance = Object.values(fishDays).map((days) => Math.min(1, days.size / (1 - nonFishShare) / windowDays));
 const spendReserve = pct(wallets.map((w) => +w.balance), 0.5);
+// When in the day people cast (ET hour), from the export: the focal angler goes out at one of these, and so does
+// everyone else, which sets how busy the lake is by then.
+const castHours = load("catches").map((c) => (new Date(c.caught_at.replace(" ", "T") + "Z").getUTCHours() + 19) % 24);
+
+// ---- Time ----
+// The awake window on a clock that remembers what it's worked out: Intl is slow, and a year of rolls asks a lot. Eastern
+// offsets are whole hours, so the Eastern hour is the same all through a UTC hour.
+const partsCache = new Map();
+const utcCache = new Map();
+const CLOCK = {
+  parts(date) {
+    const key = Math.floor(date.getTime() / 3_600_000);
+    let parts = partsCache.get(key);
+    if (!parts) partsCache.set(key, (parts = EASTERN_CLOCK.parts(date)));
+    return parts;
+  },
+  toUtc(year, month, day, hour) {
+    const key = `${year}-${month}-${day}-${hour}`;
+    let date = utcCache.get(key);
+    if (!date) utcCache.set(key, (date = EASTERN_CLOCK.toUtc(year, month, day, hour)));
+    return date;
+  },
+};
+const AWAKE = awakeWindow(CLOCK);
+const DAYS = 365;
+const sec = (year, month, day, hour) => CLOCK.toUtc(year, month, day, hour).getTime() / 1000;
+// Fishing day d of the year starts at DAY_STARTS_HOUR_ET on Jan 1 + d (the sunrise fallback: close enough here).
+const dayStarts = Array.from({ length: DAYS + 2 }, (_, d) => sec(2026, 1, 1 + d, FISHING_CONFIG.DAY_STARTS_HOUR_ET));
+const dayOf = (t) => {
+  let d = Math.max(0, Math.min(DAYS, Math.floor((t - dayStarts[0]) / 86400)));
+  while (d > 0 && dayStarts[d] > t) d--;
+  while (dayStarts[d + 1] <= t) d++;
+  return d;
+};
+// Hours before the day starts belong to the day before, so they're tomorrow's date.
+const order = (hour) => (hour - FISHING_CONFIG.DAY_STARTS_HOUR_ET + 24) % 24;
+const castTime = (day, hour) => sec(2026, 1, 1 + day + (hour < FISHING_CONFIG.DAY_STARTS_HOUR_ET ? 1 : 0), hour);
 
 // ---- The sim ----
 const normal = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
-const waitFactor = (rest) => (rest < 1 ? PROPOSAL.EXHAUSTED_FACTOR : PROPOSAL.WAIT_FACTOR[Math.min(PROPOSAL.WAIT_FACTOR.length, Math.floor(rest)) - 1]);
-const depth = (k) => PROPOSAL.DEPTH[Math.min(PROPOSAL.DEPTH.length, k - 1) - 1];
-const decay = (heat, hours, halfLifeDays) => heat * 0.5 ** (hours / 24 / halfLifeDays);
-// When in the day people cast (ET hour), from the export: the focal angler goes out at one of these.
-const castHours = load("catches").map((c) => (new Date(c.caught_at.replace(" ", "T") + "Z").getUTCHours() + 19) % 24);
+const MODS = (tipped) => ({ correctTips: tipped ? 1 : 0, onTheRun: false }); // the sim always Pays, so never on the run
+const CAST_GAP_SECONDS = 60; // between the casts of an outing
+const TRIGGERS = ["message", "at_the_lake", "fence", "tip"];
 
-// strategy: { every, casts, license, careful }. every: days between outings. casts: casts per outing. license: legal
-// casts a day. careful: skip poaching while suspended or while heat is above PATROL_MIN_HEAT (lay low).
+// strategy: { every, casts, license, careful, silent, fence, hour }. every: days between outings. casts: casts per
+// outing. license: legal casts a day. careful: no poaching while suspended or while heat is above clean (lay low).
+// silent: no chat messages at all (the /fish commands still count). fence: "outing" (the default) visits the fence
+// with the poached fish one at a time after the outing's last cast, "cold" holds them until the trail's lost and goes then. hour: the outing's ET hour; otherwise one from the export.
 // wallet: "saver" keeps every bean; "spender" spends down to the chat's median balance after each outing.
 function year(strategy, wallet) {
   const secret = String(Math.random());
   const priceWindow = Array.from({ length: STORE_CONFIG.PRICE_WINDOW_DAYS }, normal);
+  let perLb = 0;
+  let demand = null;
   let lastOuting = -FISHING_CONFIG.FIRST_CAST_WAIT_DAYS;
   let lastOutingCasts = 1;
   let stamina = PROPOSAL.STAMINA_CAP;
-  let owed = 0;
+  let balance = 0;
+  // The warden's row for this angler (see the Fishing DO's warden table).
+  let offenses = 0;
   let heat = 0;
-  let heatAt = 0; // hour heat was last brought up to date
+  let heatAt = 0;
+  let hotEnd = null;
+  let graceUntil = null;
+  let lastRollAt = null;
+  let tipDue = null; // a tip that will land during the hot window
+  let tipped = false; // a correct tip is on them until the window ends
+  let coldFenceAt = null; // a waiting poacher's trip to the fence, once they've seen the trail's lost
+  let nextMessage = null;
   let priors = 0;
   let priorsAt = 0;
-  let suspendedUntil = -1; // day
-  let checks = []; // due hours
-  let nextPatrol = Infinity;
-  let balance = 0;
-  let poachedSinceBust = 0;
-  const out = { beans: 0, fish: 0, best: 0, busts: 0, fined: 0, unpaid: 0, suspendedDays: 0, poached: 0 };
-  const collect = (amount) => {
-    const taken = Math.min(amount, owed);
-    owed -= taken;
-    out.fined += taken;
-    return amount - taken;
-  };
+  let suspendedUntil = -1; // fishing day, exclusive
+  let fencedSinceBust = 0;
+  let fencedToday = 0;
+  let fencedDay = -1;
+  let held = []; // poached fish not fenced yet
+  const out = { beans: 0, fenced: 0, fish: 0, best: 0, busts: 0, assessed: 0, fined: 0, forgiven: 0, suspendedDays: 0, poached: 0, seized: 0, trails: 0, by: {} };
+  for (const trigger of TRIGGERS) out.by[trigger] = 0;
 
-  const heatNow = (hour) => {
-    heat = decay(heat, hour - heatAt, PROPOSAL.HEAT_HALF_LIFE_DAYS);
-    heatAt = hour;
+  const heatNow = (t) => {
+    heat = decayHeat(heat, t - heatAt);
+    heatAt = t;
     return heat;
   };
-  const schedulePatrol = (hour) => {
-    if (heat < PROPOSAL.PATROL_MIN_HEAT) return (nextPatrol = Infinity);
-    const meanGap = Math.max(PROPOSAL.PATROL_FLOOR_H, (PROPOSAL.PATROL_MEAN_H * PROPOSAL.PATROL_MIN_HEAT) / heat);
-    nextPatrol = hour - meanGap * Math.log(1 - Math.random());
+  const watched = (t) => hotEnd !== null && t < hotEnd;
+  const messageAfter = (t) => (strategy.silent || PROPOSAL.MSG_PER_AWAKE_HOUR <= 0 ? null : AWAKE.deadline(t, -Math.log(1 - Math.random()) / PROPOSAL.MSG_PER_AWAKE_HOUR));
+  const sell = (beans) => {
+    balance += beans;
+    out.beans += beans;
   };
-  const runChecksUntil = (hour) => {
+
+  // Pay: seize what's held, fine (the wallet only, down to 0: what it can't cover is forgiven), suspend, and start over at
+  // BUST_HEAT.
+  const bust = (t, trigger) => {
+    priors = decayPriors(priors, t - priorsAt);
+    priorsAt = t;
+    const charge = chargeFine({ base: OFFENSES.poaching.penalty.fine(priors), fenced: fencedSinceBust, balance });
+    balance -= charge.paid;
+    out.fined += charge.paid;
+    out.assessed += charge.amount;
+    out.forgiven += charge.forgiven;
+    const today = dayOf(t);
+    const until = Math.max(suspendedUntil, today + 1 + OFFENSES.poaching.penalty.suspendDays(priors));
+    out.suspendedDays += Math.max(0, until - Math.max(suspendedUntil, today + 1));
+    suspendedUntil = until;
+    priors += 1;
+    heat = WARDEN.BUST_HEAT;
+    heatAt = t;
+    hotEnd = null;
+    nextMessage = null;
+    tipDue = null;
+    tipped = false;
+    out.seized += held.length;
+    held = [];
+    fencedSinceBust = 0;
+    out.busts++;
+    out.by[trigger]++;
+  };
+
+  // The chat hook and the fence: a trigger rolls only while watched, and a chat one only outside grace and burst.
+  // True on an arrest.
+  const hear = (trigger, t) => {
+    if (!watched(t)) return false;
+    if (WARDEN_TRIGGERS[trigger].chat) {
+      if (!mayRoll({ trigger, now: t, graceUntil, lastRollAt })) return false;
+      lastRollAt = t;
+    }
+    if (Math.random() >= rollChance(heatNow(t), rollMultiplier(trigger, MODS(tipped)))) return false;
+    bust(t, trigger);
+    return true;
+  };
+
+  // A trip to the fence with the held fish, one visit each in the order caught: priced at today's store price, one roll a
+  // visit while watched. An arrest ends the trip (the bust seizes what's left). True on an arrest.
+  const fence = (t) => {
+    while (held.length > 0) {
+      const day = dayOf(t);
+      if (day !== fencedDay) {
+        fencedDay = day;
+        fencedToday = 0;
+      }
+      const fish = held.shift();
+      const price = fencePrice(fishSalePrice(fish.weight, speciesTier(fish.species), perLb, fish.species === demand), heatNow(t), fencedToday);
+      fencedToday++;
+      fencedSinceBust += price;
+      out.fenced += price;
+      sell(price);
+      if (hear("fence", t)) return true;
+    }
+    return false;
+  };
+
+  const commitOffense = (t, priorToday, lake) => {
+    out.poached++;
+    if (isFreeOffense(offenses++)) return;
+    heat = heatNow(t) + OFFENSES.poaching.heat({ priorToday, lake });
+    heatAt = t;
+    if (!watched(t)) {
+      nextMessage = messageAfter(t);
+      // A new window may draw a tip, somewhere in its awake hours.
+      tipDue = Math.random() < PROPOSAL.TIP_CHANCE ? AWAKE.deadline(t, Math.random() * WARDEN.HOT_AWAKE_HOURS) : null;
+    }
+    hotEnd = hotUntil(t, AWAKE);
+    graceUntil = t + WARDEN.GRACE_SECONDS;
+  };
+
+  // Everything the warden does between the angler's casts, in order, up to time `until`.
+  const advance = (until) => {
     for (;;) {
-      const due = Math.min(nextPatrol, ...checks);
-      if (due > hour) return;
-      const isPatrol = due === nextPatrol;
-      if (isPatrol) nextPatrol = Infinity;
-      else checks.splice(checks.indexOf(due), 1);
-      const day = Math.floor(due / 24);
-      if (Math.random() < 1 - Math.exp(-PROPOSAL.BUST_K * heatNow(due))) {
-        // Bust, and the angler Pays.
-        priors = decay(priors, due - priorsAt, PROPOSAL.PRIORS_HALF_LIFE_DAYS);
-        priorsAt = due;
-        const fine = Math.round(PROPOSAL.FINE_MULT * poachedSinceBust);
-        const paid = Math.min(balance, fine);
-        balance -= paid;
-        out.fined += paid;
-        if (PROPOSAL.GARNISH) owed += fine - paid;
-        else out.unpaid += fine - paid;
-        const days = PROPOSAL.SUSPEND_DAYS[Math.min(PROPOSAL.SUSPEND_DAYS.length - 1, Math.round(priors))];
-        const until = Math.max(suspendedUntil, day + 1 + days);
-        out.suspendedDays += until - Math.max(suspendedUntil, day + 1);
-        suspendedUntil = until;
-        priors += 1;
-        out.busts++;
-        poachedSinceBust = 0;
-        heat = 0;
-        checks = [];
-        nextPatrol = Infinity;
-      } else if (isPatrol) {
-        schedulePatrol(due);
+      const due = Math.min(nextMessage ?? Infinity, hotEnd ?? Infinity, tipDue ?? Infinity, coldFenceAt ?? Infinity);
+      if (due > until) return;
+      if (due === hotEnd) {
+        // The trail's lost: heat drops on top of decay. A poacher waiting to fence goes once they've seen the notice.
+        heat = trailLostHeat(heatNow(due));
+        hotEnd = null;
+        nextMessage = null;
+        tipDue = null;
+        tipped = false;
+        out.trails++;
+        if (strategy.fence === "cold" && held.length > 0) coldFenceAt = AWAKE.deadline(due, PROPOSAL.COLD_FENCE_DELAY_AWAKE_HOURS);
+      } else if (due === coldFenceAt) {
+        // Hot again since (another poach): keep waiting for the next window to end.
+        coldFenceAt = null;
+        if (!watched(due)) fence(due);
+      } else if (due === tipDue) {
+        // A correct tip: the one tip roll, then the chat's rolls are doubled for the rest of the window.
+        tipDue = null;
+        if (!hear("tip", due)) tipped = true;
+      } else {
+        nextMessage = messageAfter(due);
+        hear("message", due);
       }
     }
   };
 
-  for (let day = 0; day < 365; day++) {
+  for (let day = 0; day < DAYS; day++) {
+    advance(dayStarts[day]);
     priceWindow.shift();
     priceWindow.push(normal());
-    const perLb = fishPricePerLb(fishPriceIndex(priceWindow));
-    const demand = speciesOfTheDay(Math.random()).species;
-    const tide = tideMultiplier(tideFor(secret, 1, day));
-    const hour = day * 24 + castHours[Math.floor(Math.random() * castHours.length)];
+    perLb = fishPricePerLb(fishPriceIndex(priceWindow));
+    demand = speciesOfTheDay(Math.random()).species;
+    const tide = tideFor(secret, 1, day);
     if (day > 0) stamina = Math.min(PROPOSAL.STAMINA_CAP, stamina + 1);
-    runChecksUntil(hour);
+    if (day - lastOuting < strategy.every) continue;
 
-    if (day - lastOuting >= strategy.every) {
-      const others = castChance.reduce((n, p) => n + (Math.random() < p ? 1 : 0), 0);
-      const castsBefore = Math.floor(Math.random() * (others + 1));
-      const rest = day - lastOuting - PROPOSAL.REST_DEBT_PER_CAST * Math.max(0, lastOutingCasts - 2);
-      const suspended = day < suspendedUntil;
-      const legal = suspended ? 1 : strategy.license;
-      const layLow = strategy.careful && (suspended || heatNow(hour) >= PROPOSAL.PATROL_MIN_HEAT);
-      const casts = layLow ? Math.min(legal, strategy.casts) : strategy.casts;
-      const witnesses = PROPOSAL.WITNESSES[lakeTier(castsBefore)];
-      let poachedToday = 0;
-      for (let k = 1; k <= casts; k++) {
-        const fresh = PROPOSAL.POACH_FRESH && k > legal;
-        const castRest = fresh ? FISHING_CONFIG.FIRST_CAST_WAIT_DAYS : PROPOSAL.REST_MODEL === "stamina" ? stamina : rest;
-        if (PROPOSAL.REST_MODEL === "stamina" && !fresh) stamina = Math.max(PROPOSAL.STAMINA_FLOOR, stamina - PROPOSAL.STAMINA_COST);
-        const base = waitFactor(castRest) * tide;
-        const quality = Math.max(FISHING_CONFIG.Q_FLOOR, k === 1 ? base * lakeFactor(castsBefore) : base * depth(k));
-        const junk = castRest < 1 ? Math.max(PROPOSAL.EXHAUSTED_JUNK, junkChance(quality)) : junkChance(quality);
-        const poached = k > legal;
-        if (poached) {
-          heatNow(hour);
-          heat += PROPOSAL.HEAT_PER_CAST * (1 + PROPOSAL.HEAT_DEPTH_STEP * poachedToday) * witnesses;
-          poachedToday++;
-          out.poached++;
-          const delay = PROPOSAL.TIPOFF_MEDIAN_H * Math.exp(PROPOSAL.TIPOFF_SIGMA * normal());
-          checks.push(hour + delay);
-        }
-        if (Math.random() < junk) continue;
-        const weight = rollCatch(quality);
-        const { species } = speciesForWeight(weight);
-        const beans = fishSalePrice(weight, speciesTier(species), perLb, species === demand);
-        balance += collect(beans);
-        out.beans += beans;
-        out.fish++;
-        out.best = Math.max(out.best, weight);
-        if (poached) poachedSinceBust += beans;
-      }
-      if (poachedToday > 0 && nextPatrol === Infinity) schedulePatrol(hour);
-      if (wallet === "spender") balance = Math.min(balance, spendReserve);
-      lastOuting = day;
-      lastOutingCasts = casts;
+    const hour = strategy.hour ?? castHours[Math.floor(Math.random() * castHours.length)];
+    const start = castTime(day, hour) + (strategy.hour === undefined ? Math.floor(Math.random() * 3600) : 0);
+    // The others who fish today, each at an hour from the export: the ones before the focal angler are the lake.
+    let castsBefore = 0;
+    for (const p of castChance) {
+      if (Math.random() >= p) continue;
+      const theirs = order(castHours[Math.floor(Math.random() * castHours.length)]);
+      if (theirs < order(hour) || (theirs === order(hour) && Math.random() < 0.5)) castsBefore++;
     }
+    const rest = outingRest(day - lastOuting, lastOutingCasts);
+    const suspended = () => day < suspendedUntil;
+    advance(start);
+    const layLow = strategy.careful && (suspended() || heatTier(heatNow(start)) !== "clean");
+    const planned = layLow ? Math.min(suspended() ? 1 : strategy.license, strategy.casts) : strategy.casts;
+    let poachedToday = 0;
+    let casts = 0;
+    for (let k = 1; k <= planned; k++) {
+      const t = start + CAST_GAP_SECONDS * (k - 1);
+      advance(t);
+      if (hear("at_the_lake", t)) break; // the /fish command itself, before the cast: an arrest ends the outing
+      const legality = castLegality(k, strategy.license, true, suspended());
+      if (legality === "refused") break;
+      casts = k;
+      const poached = legality === "poached";
+
+      let castRest = rest;
+      let exhausted = false;
+      if (PROPOSAL.REST_MODEL === "stamina") {
+        const fresh = PROPOSAL.POACH_FRESH && poached;
+        castRest = fresh ? FISHING_CONFIG.FIRST_CAST_WAIT_DAYS : stamina;
+        exhausted = castRest < 1;
+        if (!fresh) stamina = Math.max(PROPOSAL.STAMINA_FLOOR, stamina - PROPOSAL.STAMINA_COST);
+      }
+      const factors = castFactors({ daysWaited: castRest, tide, castsToday: castsBefore, castNumber: k, poached });
+      const quality = exhausted ? Math.max(FISHING_CONFIG.Q_FLOOR, (factors.quality / factors.wait) * PROPOSAL.EXHAUSTED_FACTOR) : factors.quality;
+      const junk = exhausted ? Math.max(PROPOSAL.EXHAUSTED_JUNK, junkChance(quality)) : junkChance(factors);
+
+      if (poached) {
+        // The outing's own first cast is already in the lake count.
+        commitOffense(t, poachedToday, lakeTier(castsBefore + 1));
+        poachedToday++;
+      }
+      if (Math.random() < junk) continue;
+      const weight = rollCatch(quality);
+      const { species } = speciesForWeight(weight);
+      out.fish++;
+      out.best = Math.max(out.best, weight);
+      if (!poached) {
+        sell(fishSalePrice(weight, speciesTier(species), perLb, species === demand));
+        continue;
+      }
+      held.push({ weight, species });
+    }
+    // A cold fence waits for the trail to go cold; with no window open (the free first poach) there's nothing to wait for.
+    if ((strategy.fence ?? "outing") === "outing" || !watched(start + CAST_GAP_SECONDS * casts)) fence(start + CAST_GAP_SECONDS * casts);
+    if (wallet === "spender") balance = Math.min(balance, spendReserve);
+    lastOuting = day;
+    lastOutingCasts = Math.max(1, casts);
   }
-  runChecksUntil(365 * 24);
-  out.unpaid += owed;
+  advance(dayStarts[DAYS]);
+  fence(dayStarts[DAYS]);
   return out;
 }
 
+// A poaching strategy's legal counterpart is the same license and rhythm without the poaching (the "vs legal" column).
 const STRATEGIES = [
   ["1 cast every day (today)", { every: 1, casts: 1, license: 1 }],
   ["1 cast every 3 days", { every: 3, casts: 1, license: 1 }],
   ["license 2, every day", { every: 1, casts: 2, license: 2 }],
-  ["license 2, every 3 days", { every: 3, casts: 2, license: 2 }],
+  ["license 3, every day", { every: 1, casts: 3, license: 3 }],
   ["license 4, every day", { every: 1, casts: 4, license: 4 }],
+  ["license 2, every 4 days", { every: 4, casts: 2, license: 2 }],
   ["license 4, every 3 days", { every: 3, casts: 4, license: 4 }],
-  ["lic 2, poach to 4, every 2 days, careful", { every: 2, casts: 4, license: 2, careful: true }],
-  ["lic 2, poach to 6, every 4 days, careful", { every: 4, casts: 6, license: 2, careful: true }],
-  ["lic 2, poach to 6, every 4 days, reckless", { every: 4, casts: 6, license: 2 }],
-  ["lic 2, poach to 6, every day, reckless", { every: 1, casts: 6, license: 2 }],
-  ["lic 4, poach to 6, every 3 days, careful", { every: 3, casts: 6, license: 4, careful: true }],
+  ["lic 2 to 4, every 4 days, then talk", { every: 4, casts: 4, license: 2 }],
+  ["lic 2 to 4, every 4 days, silent", { every: 4, casts: 4, license: 2, silent: true }],
+  ["lic 2 to 4, every 4 days, silent, wait to fence", { every: 4, casts: 4, license: 2, silent: true, fence: "cold" }],
+  ["lic 2 to 4, every 4 days, careful, silent", { every: 4, casts: 4, license: 2, careful: true, silent: true }],
+  ["lic 2 to 4, every 4 days at 10pm, then talk", { every: 4, casts: 4, license: 2, hour: 22 }],
+  ["lic 2 to 4, every 4 days at 10pm, silent", { every: 4, casts: 4, license: 2, hour: 22, silent: true }],
+  ["lic 1 to 4, every 3 days, careful, silent", { every: 3, casts: 4, license: 1, careful: true, silent: true }],
+  ["lic 1 to 4, every 3 days, careful, silent, wait", { every: 3, casts: 4, license: 1, careful: true, silent: true, fence: "cold" }],
+  ["lic 1 to 4, every day, talk", { every: 1, casts: 4, license: 1 }],
+  ["lic 1 to 4, every day, silent", { every: 1, casts: 4, license: 1, silent: true }],
+  ["lic 1 to 4, every day, silent, wait to fence", { every: 1, casts: 4, license: 1, silent: true, fence: "cold" }],
+  ["lic 2 to 4, every day, talk", { every: 1, casts: 4, license: 2 }],
+  ["lic 2 to 4, every day, silent", { every: 1, casts: 4, license: 2, silent: true }],
+  ["lic 2 to 4, every day, silent, wait to fence", { every: 1, casts: 4, license: 2, silent: true, fence: "cold" }],
+  ["lic 2 to 3, every day, silent", { every: 1, casts: 3, license: 2, silent: true }],
+  ["lic 3 to 4, every day, silent", { every: 1, casts: 4, license: 3, silent: true }],
 ];
-const RUNS = 1000;
+// For quick tuning: RUNS=100 for fewer years a row, ONLY=<regex> for just the poaching rows it matches (the legal rows
+// always run), WALLETS=spender for one wallet.
+const RUNS = Number(process.env.RUNS ?? 400);
+const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
+const WALLETS = (process.env.WALLETS ?? "saver,spender").split(",");
 
 console.log(`Chat from ${dir}: ${castChance.length} anglers over ${windowDays} days, ${realCastsPerDay.toFixed(1)} casts a day (sim: ${castChance.reduce((a, b) => a + b, 0).toFixed(1)}), ${(nonFishShare * 100).toFixed(0)}% junk or bottles, median wallet ${spendReserve}`);
-const restLine = PROPOSAL.REST_MODEL === "stamina" ? `stamina (cap ${PROPOSAL.STAMINA_CAP}, cost ${PROPOSAL.STAMINA_COST}/cast)` : `outing (rest debt ${PROPOSAL.REST_DEBT_PER_CAST} day/cast past the 2nd)`;
-console.log(`Rest: ${restLine}; wait ${PROPOSAL.WAIT_FACTOR.join(" / ")}, exhausted ${PROPOSAL.EXHAUSTED_FACTOR} with ${PROPOSAL.EXHAUSTED_JUNK * 100}% junk; depth ${PROPOSAL.DEPTH.join(" / ")}; fines ${PROPOSAL.GARNISH ? "garnished from later sales" : "capped at the wallet"}${PROPOSAL.POACH_FRESH ? "; poached water is always fresh" : ""}\n`);
-console.log("Strategy (a year, selling everything)       beans/day  10%-90%     fish/day  best lb  busts  fined  unpaid  susp.days");
+const restLine =
+  PROPOSAL.REST_MODEL === "stamina"
+    ? `stamina (cap ${PROPOSAL.STAMINA_CAP}, cost ${PROPOSAL.STAMINA_COST}/cast, exhausted ${PROPOSAL.EXHAUSTED_FACTOR} with ${PROPOSAL.EXHAUSTED_JUNK * 100}% junk${PROPOSAL.POACH_FRESH ? ", poached water fresh" : ""})`
+    : `outing (rest debt ${FISHING_CONFIG.REST_DEBT_PER_CAST} day/cast past the first ${FISHING_CONFIG.REST_DEBT_FREE_CASTS})`;
+console.log(
+  `Rest: ${restLine}; wait ${FISHING_CONFIG.WAIT_FACTOR.join(" / ")}; poached depth ${FISHING_CONFIG.DEPTH.join(" / ")}; ` +
+    `legal depth ${FISHING_CONFIG.LEGAL_DEPTH.join(" / ")} with ${FISHING_CONFIG.LEGAL_JUNK.map((j) => `${j * 100}%`).join(" / ")} junk`
+);
+console.log(
+  `Warden: K_MSG ${WARDEN.K_MSG}, heat ${WARDEN.HEAT_PER_CAST} x (1 + ${WARDEN.HEAT_DEPTH_STEP} x earlier poaches), tiers ${WARDEN.TIERS.slice(1).map((t) => t.atLeast).join("/")}, ` +
+    `hot ${WARDEN.HOT_AWAKE_HOURS} awake h, grace ${WARDEN.GRACE_SECONDS}s, burst ${WARDEN.BURST_SECONDS}s, ${PROPOSAL.MSG_PER_AWAKE_HOUR} msgs/awake h for talkers, ` +
+    `no patrols, heat half-life ${WARDEN.HEAT_HALF_LIFE_DAYS}d, tips ${PROPOSAL.TIP_CHANCE * 100}% a window (flat), ` +
+    `trail lost x${WARDEN.TRAIL_LOST_FACTOR}, suspend ${WARDEN.SUSPEND_DAYS.join("/")} (priors cap ${WARDEN.PRIORS_CAP}), fine = fenced + 🫘${WARDEN.FINE_PENALTY} x (priors + 1) from the wallet only, no debt; always Pay; ${RUNS} years a row`
+);
+if (overrides.length) console.log(`Overrides: ${overrides.join(" ")}`);
+console.log(
+  "\nStrategy (a year, selling everything)                       beans/day  10%-90%      vs legal  fish/day  best lb  busts  fined  forgiven  susp.days  seized  caught by msg/lake/fence/tip"
+);
+// The legal strategy with the same license and rhythm, by its beans a day (legal rows come first in STRATEGIES).
+const legalBeans = new Map();
 for (const [label, strategy] of STRATEGIES) {
-  for (const wallet of strategy.license < strategy.casts ? ["saver", "spender"] : ["saver"]) {
+  const poacher = strategy.license < strategy.casts;
+  if (poacher && ONLY && !ONLY.test(label)) continue;
+  for (const wallet of poacher ? WALLETS : ["saver"]) {
     const runs = Array.from({ length: RUNS }, () => year(strategy, wallet));
-    const net = runs.map((r) => (r.beans - r.fined) / 365);
-    const name = strategy.license < strategy.casts ? `${label} (${wallet})` : label;
+    const net = runs.map((r) => (r.beans - r.fined) / DAYS);
+    const name = poacher ? `${label} (${wallet})` : label;
+    const busts = runs.reduce((n, r) => n + r.busts, 0);
+    const by = busts === 0 ? "-" : TRIGGERS.map((k) => `${Math.round((100 * runs.reduce((n, r) => n + r.by[k], 0)) / busts)}`).join("/") + "%";
+    const key = `${strategy.license}/${strategy.every}`;
+    if (!poacher) legalBeans.set(key, mean(net));
+    const vs = poacher && legalBeans.has(key) ? `${((mean(net) / legalBeans.get(key) - 1) * 100).toFixed(0)}%` : "";
     console.log(
-      `  ${name.padEnd(52)} ${mean(net).toFixed(1).padStart(5)}  ${pct(net, 0.1).toFixed(1).padStart(5)}-${pct(net, 0.9).toFixed(1).padEnd(5)}  ${(mean(runs.map((r) => r.fish)) / 365).toFixed(2).padStart(6)}  ${pct(runs.map((r) => r.best), 0.5).toFixed(0).padStart(6)}  ${mean(runs.map((r) => r.busts)).toFixed(1).padStart(5)}  ${mean(runs.map((r) => r.fined)).toFixed(0).padStart(5)}  ${mean(runs.map((r) => r.unpaid)).toFixed(0).padStart(6)}  ${mean(runs.map((r) => r.suspendedDays)).toFixed(0).padStart(6)}`
+      `  ${name.padEnd(58)} ${mean(net).toFixed(1).padStart(5)}  ${pct(net, 0.1).toFixed(1).padStart(5)}-${pct(net, 0.9).toFixed(1).padEnd(5)}  ${vs.padStart(8)}  ${(mean(runs.map((r) => r.fish)) / DAYS).toFixed(2).padStart(8)}  ${pct(runs.map((r) => r.best), 0.5).toFixed(0).padStart(7)}  ${mean(runs.map((r) => r.busts)).toFixed(1).padStart(5)}  ${mean(runs.map((r) => r.fined)).toFixed(0).padStart(5)}  ${mean(runs.map((r) => r.forgiven)).toFixed(0).padStart(8)}  ${mean(runs.map((r) => r.suspendedDays)).toFixed(0).padStart(9)}  ${mean(runs.map((r) => r.seized)).toFixed(1).padStart(6)}  ${by}`
     );
   }
 }

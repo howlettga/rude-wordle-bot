@@ -20,37 +20,63 @@
 // changing a rule, bump AWARDS_VERSION: each chat's museum then re-checks everyone once, silently, so a new trophy over
 // existing counters is granted retroactively.
 import type { CatalogueEntry, Tide } from "./fishing-math.js";
+import type { ArrestLineKey, OffenseId } from "./warden-math.js";
 
-export const AWARDS_VERSION = 1;
+export const AWARDS_VERSION = 2;
 
 export const BACKFILL_SETS = ["fishing:1", "bottles:1", "store:1", "pet:1"] as const;
 export type BackfillSet = (typeof BACKFILL_SETS)[number];
 
 // Every event says who it's about. firstName is kept current on the person's museum rows (plaques, titles).
+// A cast's castNumber is its number in the angler's outing today (1 for the first; a license allows more). cleanDays:
+// fishing days since the later of the angler's last bust and last offense, null if never busted (for Reformed).
+//
+// The lawless events (poach through evidence_fed) only ever come from the warden's side of the game, and every counter
+// they move is forward-only. A poached cast reports BOTH the normal cast event (records are records: the catch counts for
+// the legal trophies like any other) and a poach event, which moves only lawless counters, so nothing counts twice.
 type Who = { userId: number; firstName: string };
+type Cast = { kind: "cast"; daysWaited: number; castNumber: number; cleanDays?: number | null };
 export type MuseumEvent = Who &
   (
-    | {
-        kind: "cast";
+    | (Cast & {
         outcome: "fish";
         species: string;
         weight: number;
         tide: Tide;
-        daysWaited: number;
         lakeCasts: number; // casts the chat made today before this one
         chatRecord: boolean;
-      }
-    | { kind: "cast"; outcome: "junk"; item: string; daysWaited: number }
-    | { kind: "cast"; outcome: "bottle"; distance: string; daysWaited: number }
+      })
+    | (Cast & { outcome: "junk"; item: string })
+    | (Cast & { outcome: "bottle"; distance: string })
     | { kind: "sale"; amount: number; random: boolean } // random: the /store card's Sell a fish
-    | { kind: "buy"; item: "rod" | "boat" | "worms" | "chart"; onSale: boolean; rod: number; boat: number } // tiers after
+    // rod and boat: the tiers after. A license moves no counter.
+    | { kind: "buy"; item: "rod" | "boat" | "license" | "worms" | "chart"; onSale: boolean; rod: number; boat: number }
     | { kind: "bottle_thrown" }
     | { kind: "fund"; amount: number }
     | { kind: "fund_top" } // the top donor toward a pet slot that just unlocked
     | { kind: "feed" }
     | { kind: "adopt" }
     | { kind: "pet_crash" } // a pet died in a car crash while playing with this person
+    | { kind: "poach"; species: string | null; weight: number | null } // a poached cast (reported after its cast event); species null for junk or a bottle
+    | { kind: "fence"; amount: number; hot: boolean } // a visit to the fence; hot: while watched
+    // trigger: what gave them away (or on_the_run). minutesSinceHot: since the latest offense opened the window, null if unknown.
+    | { kind: "arrest"; offense: OffenseId; trigger: ArrestLineKey; minutesSinceHot: number | null }
+    | { kind: "bust_choice"; choice: "pay" | "default" | "run_ok" | "run_fail" }
+    | { kind: "trail_lost"; messages: number; fencedHot: boolean } // a hot window ended with no arrest
+    | { kind: "fine_cleared" } // a bust where the wallet covered the whole fine
+    | { kind: "tip_hit" } // a tip of theirs was on someone when they got busted
+    | { kind: "false_report" } // a tip of theirs expired wrong and was fined
+    | { kind: "evidence_fed" } // fed a poached fish to a pet
   );
+
+// The detail a chat-first honor is announced and kept with, from the event that earned it: the catch for a fish
+// ("287.3 lb megalodon"), nothing otherwise.
+export function honorDetail(event: MuseumEvent): string | null {
+  if (event.kind === "cast" && event.outcome === "fish") {
+    return `${event.weight.toFixed(1)} lb ${event.species}`;
+  }
+  return null;
+}
 
 export type StatOp = "add" | "max" | "set";
 export interface StatUpdate {
@@ -59,6 +85,9 @@ export interface StatUpdate {
   value: number;
   set?: BackfillSet;
 }
+
+// Couldn't Help It: arrested within this many minutes of poaching.
+const QUICK_ARREST_MINUTES = 10;
 
 // The counters an event moves. get reads the person's current value (0 if never set), for the streaks. month is the
 // Eastern month the event happened in ("2026-11"), for counters kept per month.
@@ -70,10 +99,15 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
 
   switch (event.kind) {
     case "cast": {
-      // On a Roll: consecutive fishing days with a cast (one day since the last), whatever came up.
-      const streak = event.daysWaited === 1 ? get("streak") + 1 : 1;
-      forward("streak", "set", streak);
-      forward("best_streak", "max", streak);
+      // Only an outing's first cast is a new fishing day (the streak), a wait (longest_wait), or a turn at the lake
+      // (first_casts, bottom_feeder): later casts the same day skip the lake, so they leave all of those alone.
+      const first = event.castNumber === 1;
+      if (first) {
+        // On a Roll: consecutive fishing days with a cast (one day since the last), whatever came up.
+        const streak = event.daysWaited === 1 ? get("streak") + 1 : 1;
+        forward("streak", "set", streak);
+        forward("best_streak", "max", streak);
+      }
       if (event.outcome === "fish") {
         const { species, weight, tide, daysWaited, lakeCasts } = event;
         fishing("fish", "add");
@@ -82,9 +116,11 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
         if (weight < 0.5) fishing("tiny", "set");
         if (tide === "king") fishing("king_tide", "set");
         if (tide === "low" && weight >= 40) fishing("low_tide_40", "set");
-        fishing("longest_wait", "max", daysWaited);
-        if (lakeCasts === 0) fishing("first_casts", "add");
-        if (lakeCasts >= 9 && weight >= 40) fishing("bottom_feeder", "set");
+        if (first) {
+          fishing("longest_wait", "max", daysWaited);
+          if (lakeCasts === 0) fishing("first_casts", "add");
+          if (lakeCasts >= 9 && weight >= 40) fishing("bottom_feeder", "set");
+        }
         if (event.chatRecord) fishing("record", "set");
         forward("junk_streak", "set", 0);
       } else if (event.outcome === "junk") {
@@ -99,6 +135,7 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
         if (event.distance === "sea") bottles("bottle_sea", "set");
         forward("junk_streak", "set", 0);
       }
+      if (event.cleanDays !== undefined && event.cleanDays !== null) forward("clean_days", "max", event.cleanDays);
       break;
     }
     case "sale": {
@@ -136,6 +173,42 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
     case "pet_crash":
       from("pet:1")("crashed", "set");
       break;
+
+    // Lawless, all forward-only
+    case "poach":
+      forward("poached", "add");
+      if (event.weight !== null) forward("heaviest_poached", "max", event.weight);
+      break;
+    case "fence":
+      forward("fenced", "add");
+      break;
+    case "arrest":
+      forward("arrests", "add");
+      if (event.trigger === "loose_lips") forward("arrest_loose_lips", "set");
+      if (event.trigger === "on_the_run") forward("fugitive", "set");
+      if (event.minutesSinceHot !== null && event.minutesSinceHot <= QUICK_ARREST_MINUTES) forward("quick_arrest", "set");
+      break;
+    case "bust_choice":
+      forward(event.choice === "run_ok" ? "getaways" : "busts", "add");
+      break;
+    case "trail_lost":
+      forward("trails_lost", "add");
+      if (event.messages === 0) forward("quiet_trails", "add");
+      forward("best_hot_chatter", "max", event.messages);
+      if (event.fencedHot) forward("hot_goods", "set");
+      break;
+    case "fine_cleared":
+      forward("fine_cleared", "set");
+      break;
+    case "tip_hit":
+      forward("tips_hit", "add");
+      break;
+    case "false_report":
+      forward("false_reports", "add");
+      break;
+    case "evidence_fed":
+      forward("evidence_fed", "add");
+      break;
   }
   return updates;
 }
@@ -147,8 +220,11 @@ export const MUSEUM_STATS = {
   KEYS: "keys", // top donor of a completed collection
 } as const;
 
-export type AwardGroup = "fishing" | "store" | "bottles" | "pet" | "junk" | "museum";
+// lawless: the poaching trophies. The whole group is shown only to someone who's unlocked the black market.
+export type AwardGroup = "fishing" | "store" | "bottles" | "pet" | "junk" | "museum" | "lawless";
 
+// What earned a chat-first: the chat's first catch of a species, or its first fish of at least minLb. It can be found in
+// history, so the backfill finds it (see Fishing.firstCatches).
 export type FirstCatch = { species: string } | { minLb: number };
 
 export interface AwardDef {
@@ -158,9 +234,11 @@ export interface AwardDef {
   blurb: string; // how to earn it
   group: AwardGroup;
   secret?: true; // shown as ??? until earned
-  // A chat-first: only one person ever gets it, and it's announced to the chat. announce gets the winner's name and,
-  // for one earned by a catch, the catch ("287.3 lb megalodon"). first says which catch in history earned it, for the
-  // backfill (see Fishing.firstCatches): the chat's first of a species, or its first fish of at least minLb.
+  // Only its owner ever sees it: not on anyone else's /trophies, never posted, never counted toward 👑. For awards that
+  // would give away something anonymous (who tipped). Lawless only, and never an honor or secret.
+  private?: true;
+  // A chat-first: only one person ever gets it, and it's announced to the chat. announce gets the winner's name and the
+  // detail of what earned it (see honorDetail: "287.3 lb megalodon"). first says what earned it.
   honor?: { announce: (name: string, detail: string | null) => string; first: FirstCatch };
   rule: (s: (key: string) => number) => boolean;
 }
@@ -181,6 +259,22 @@ export function awardsFor(species: CatalogueEntry[]): AwardDef[] {
   });
   const honorLine = (what: string) => (name: string, detail: string | null) =>
     `🏛️ The chat's first ${what}: ${name}${detail ? `, ${detail}` : ""}. The museum has commissioned a plaque.`;
+  const lawless = (
+    id: string,
+    emoji: string,
+    name: string,
+    blurb: string,
+    rule: AwardDef["rule"],
+    flag?: "secret" | "private"
+  ): AwardDef => ({
+    id,
+    emoji,
+    name,
+    blurb,
+    group: "lawless",
+    ...(flag === "secret" ? { secret: true } : flag === "private" ? { private: true } : {}),
+    rule,
+  });
 
   return [
     // Fishing
@@ -287,6 +381,26 @@ export function awardsFor(species: CatalogueEntry[]): AwardDef[] {
     { id: "patron_of_the_arts", emoji: "🎟️", name: "Patron of the Arts", blurb: "Donate to the museum", group: "museum", rule: (s) => s(MUSEUM_STATS.DONATIONS) >= 1 },
     { id: "curator", emoji: "🖼️", name: "Curator", blurb: "Fill or upgrade 10 museum cases", group: "museum", rule: (s) => s(MUSEUM_STATS.CASES) >= 10 },
     { id: "keys_to_the_museum", emoji: "🔑", name: "Keys to the Museum", blurb: "Be the top donor to a finished collection", group: "museum", rule: (s) => s(MUSEUM_STATS.KEYS) > 0 },
+
+    // Lawless (forward-only: nothing was poached before the warden)
+    lawless("moonlighter", "🌙", "Moonlighter", "Fish past your license", (s) => s("poached") >= 1),
+    lawless("lying_low", "🤫", "Lying Low", "Poach and stay quiet until the warden loses your trail", (s) => s("quiet_trails") >= 1),
+    lawless("ghost", "🫥", "Ghost", "Lose the warden's trail 10 times", (s) => s("trails_lost") >= 10),
+    lawless("plain_sight", "🕶️", "Hiding in Plain Sight", "Send 20 messages while hot and never get caught", (s) => s("best_hot_chatter") >= 20),
+    lawless("contraband", "🐟", "Contraband", "Poach a fish of 100 lb or more", (s) => s("heaviest_poached") >= 100),
+    lawless("hot_goods", "🧥", "Hot Goods", "Fence a fish while hot and get away with it", (s) => s("hot_goods") > 0),
+    lawless("destroy_evidence", "🍽️", "Destroy the Evidence", "Feed a poached fish to a pet", (s) => s("evidence_fed") >= 1),
+    lawless("loose_lips", "🗣️", "Loose Lips", "Get arrested for talking about fish", (s) => s("arrest_loose_lips") > 0, "secret"),
+    lawless("couldnt_help_it", "💬", "Couldn't Help It", "Get arrested within 10 minutes of poaching", (s) => s("quick_arrest") > 0, "secret"),
+    lawless("clean_getaway", "🏃", "Clean Getaway", "Run from the warden and make it", (s) => s("getaways") >= 1),
+    lawless("fugitive", "🚨", "Fugitive", "Get caught again while on the run", (s) => s("fugitive") > 0, "secret"),
+    lawless("paid_in_full", "🧾", "Paid in Full", "Pay a fine in full", (s) => s("fine_cleared") > 0),
+    lawless("usual_suspect", "🚔", "Usual Suspect", "Get busted 3 times", (s) => s("busts") >= 3),
+    lawless("rap_sheet", "📇", "Rap Sheet", "Get busted 10 times", (s) => s("busts") >= 10),
+    lawless("reformed", "😇", "Reformed", "Go 30 fishing days clean after a bust", (s) => s("clean_days") >= 30),
+    lawless("snitch", "🐀", "Snitch", "A tip of yours led to an arrest", (s) => s("tips_hit") >= 1, "private"),
+    lawless("prank_caller", "📟", "Prank Caller", "File 3 false reports", (s) => s("false_reports") >= 3, "private"),
+    lawless("long_arm", "⚖️", "The Long Arm of the Law", "Get busted for the first time", (s) => s("busts") >= 1),
   ];
 }
 
@@ -310,12 +424,45 @@ export const TITLES: TitleDef[] = [
   { id: "title:most_decorated", emoji: "👑", name: "Most Decorated", blurb: "Have more trophies than anyone in the chat. Yours only while you lead" },
   { id: "title:head_curator", emoji: "🏛️", name: "Head Curator", blurb: "Have the most museum cases credited to you. Yours only while you lead" },
   { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead" },
+  // Held by whoever the Fishing DO says has the highest heat (a live title: see Museum.state's view.live).
+  { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts" },
 ];
 
-// Monthly champion ribbons (see Museum.grantChampion) are awards rows too, with ids like "champion:2026-11", so they
-// need no table of their own. They aren't in AWARDS: there's a new one every month.
-export const CHAMPION_PREFIX = "champion:";
-export const CHAMPION_EMOJI = "🎖️";
+// Monthly awards: granted lazily by the Museum DO once a month is over (see Museum.grantMonthly), all through one
+// catch-up, and kept as awards rows with ids like "champion:2026-11", so they need no table of their own. They aren't in
+// AWARDS: there's a new one every month. Each entry says how its id starts, how it looks, which group it's in (a lawless
+// one is private to its holder and can't be pinned, like any lawless trophy), whether the chat is told, and which source
+// picks the winner (the museum-events.ts adapter for it asks the Fishing DO).
+//   biggest_catch: the month's biggest catch (poached ones count).
+//   most_crimes:   the most crimes (poaches and thefts); ties go to the higher peak heat, then to whoever got there first.
+export type MonthlySource = "biggest_catch" | "most_crimes";
+export interface MonthlyAwardDef {
+  prefix: string; // the id is prefix + "2026-11"
+  emoji: string;
+  title: string; // "{Month Year} {title}"
+  blurb: string;
+  group: "champion" | "lawless";
+  announced: boolean; // posted to the chat when granted
+  source: MonthlySource;
+}
+export const MONTHLY_AWARDS: MonthlyAwardDef[] = [
+  { prefix: "champion:", emoji: "🎖️", title: "Champion", blurb: "The month's biggest catch", group: "champion", announced: true, source: "biggest_catch" },
+  {
+    prefix: "enemy:",
+    emoji: "🦹",
+    title: "Public Enemy",
+    blurb: "Committed the most crimes in a month",
+    group: "lawless",
+    announced: false,
+    source: "most_crimes",
+  },
+];
+
+// The monthly award an id is, and its month ("enemy:2026-10" -> Public Enemy, "2026-10"), or null for any other id.
+export function monthlyAwardOf(id: string): { def: MonthlyAwardDef; month: string } | null {
+  const def = MONTHLY_AWARDS.find((award) => id.startsWith(award.prefix));
+  return def ? { def, month: id.slice(def.prefix.length) } : null;
+}
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -323,4 +470,10 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 export function monthLabel(month: string): string {
   const [year, m] = month.split("-");
   return `${MONTHS[Number(m) - 1] ?? month} ${year}`;
+}
+
+// "2026-11" -> "November".
+export function monthName(month: string): string {
+  const m = month.split("-")[1];
+  return MONTHS[Number(m) - 1] ?? month;
 }

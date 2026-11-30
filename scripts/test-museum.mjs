@@ -2,7 +2,7 @@
 // src/fishing-math.ts, the trophies in src/awards.ts, and the collections in src/collections.ts. Run after adding a
 // species, junk, a trophy, or a collection: `npm run test:museum`. Exits non-zero if anything fails.
 import { CATALOGUE, JUNK_CATALOGUE, SPECIES_CATALOGUE, weightRangeLabel } from "../src/fishing-math.ts";
-import { AWARDS_VERSION, BACKFILL_SETS, awardsFor, monthLabel, statUpdates } from "../src/awards.ts";
+import { AWARDS_VERSION, BACKFILL_SETS, MONTHLY_AWARDS, TITLES, awardsFor, honorDetail, monthLabel, monthName, monthlyAwardOf, statUpdates } from "../src/awards.ts";
 import { COLLECTIONS, collectionItems, collectionOf } from "../src/collections.ts";
 
 const failures = [];
@@ -38,7 +38,7 @@ check(collectionOf(megalodon)?.id === "legends", "the megalodon is a Legend");
 console.log("\nTrophies");
 check(new Set(AWARDS.map((a) => a.id)).size === AWARDS.length, `trophy ids are unique (${AWARDS.length})`);
 check(AWARDS.every((a) => !a.id.includes(":")), "no registry id uses ':' (kept for ribbons and badges)");
-check(AWARDS.filter((a) => a.honor).every((a) => a.honor.first), "every chat-first says which catch earned it, for the backfill");
+check(AWARDS.filter((a) => a.honor).every((a) => a.honor.first), "every chat-first says which catch earned it");
 const speciesKeys = AWARDS.flatMap((a) => {
   const seen = [];
   a.rule((key) => {
@@ -51,7 +51,11 @@ const unknownSpecies = speciesKeys.filter((k) => k.startsWith("species:") && !SP
 check(unknownSpecies.length === 0, `trophies only name real species${unknownSpecies.length ? `: not ${unknownSpecies.join(", ")}` : ""}`);
 const unknownJunk = speciesKeys.filter((k) => k.startsWith("junk:") && !JUNK_CATALOGUE.some((e) => `junk:${e.id}` === k));
 check(unknownJunk.length === 0, `trophies only name real junk${unknownJunk.length ? `: not ${unknownJunk.join(", ")}` : ""}`);
-check(AWARDS_VERSION >= 1 && BACKFILL_SETS.length === 4, `version ${AWARDS_VERSION}, ${BACKFILL_SETS.length} backfill sets`);
+check(AWARDS_VERSION >= 2, `version ${AWARDS_VERSION}: the lawless trophies re-check everyone once`);
+check(
+  BACKFILL_SETS.join(",") === "fishing:1,bottles:1,store:1,pet:1",
+  `the backfill sets are unchanged: ${BACKFILL_SETS.join(", ")} (lawless counters are forward-only)`
+);
 check(monthLabel("2026-11") === "November 2026", `month labels: ${monthLabel("2026-11")}`);
 
 // A tiny stand-in for the Museum DO: apply every update (as if every backfill had run) and grant what's true.
@@ -81,6 +85,7 @@ const fish = (species, weight, extra = {}) => ({
   weight,
   tide: "normal",
   daysWaited: 4,
+  castNumber: 1,
   lakeCasts: 3,
   chatRecord: false,
   ...extra,
@@ -98,13 +103,23 @@ check(collector.earned.has("field_guide") && collector.earned.has("full_spread")
 check(!collector.earned.has("crumb") && !collector.earned.has("patience"), "...and not the trophies it didn't do");
 
 const streaker = person();
-for (let day = 0; day < 6; day++) streaker.event({ kind: "cast", outcome: "junk", item: "a soggy sock", daysWaited: 1 });
+for (let day = 0; day < 6; day++) streaker.event({ kind: "cast", outcome: "junk", item: "a soggy sock", daysWaited: 1, castNumber: 1 });
 check(!streaker.earned.has("on_a_roll") && streaker.stats.get("streak") === 6, "6 days in a row isn't On a Roll yet");
+// A license's second cast the same day (daysWaited 0) neither resets the streak nor counts as another day.
+streaker.event(fish("perch", 3, { daysWaited: 0, castNumber: 2 }));
+check(streaker.stats.get("streak") === 6 && streaker.stats.get("best_streak") === 6, "a second cast the same day leaves the streak alone");
+check(streaker.stats.get("junk_streak") === 0 && streaker.stats.get("fish") === 1, "...but it's still a catch, and it ends the junk streak");
 streaker.event(fish("perch", 0.4, { daysWaited: 1 }));
 check(streaker.earned.has("on_a_roll") && streaker.earned.has("crumb"), "the 7th day in a row is, and a 0.4 lb perch is a crumb");
 check(streaker.earned.has("cursed") && streaker.stats.get("junk_streak") === 0, "6 junk in a row is Cursed, and a fish resets the junk streak");
 streaker.event(fish("perch", 2, { daysWaited: 3 }));
 check(streaker.stats.get("streak") === 1 && streaker.stats.get("best_streak") === 7, "a gap restarts the streak but keeps the best");
+
+const later = person().event(fish("muskie", 60, { daysWaited: 0, castNumber: 2, lakeCasts: 0 })).event(fish("muskie", 45, { daysWaited: 0, castNumber: 3, lakeCasts: 12 }));
+check(
+  !later.stats.has("first_casts") && !later.stats.has("longest_wait") && !later.earned.has("bottom_feeder") && later.stats.get("fish") === 2,
+  "an outing's later casts don't count toward the lake trophies or the longest wait"
+);
 
 const saver = person().event({ kind: "sale", amount: 300, random: true }).event({ kind: "sale", amount: 800, random: false });
 check(saver.earned.has("big_score") && saver.earned.has("bean_counter") && !saver.earned.has("gambler"), "sales: Big Score and Bean Counter, not yet Gambler");
@@ -119,6 +134,176 @@ check(
 check(updates.filter((u) => u.key.includes("streak")).every((u) => u.set === undefined), "streaks are forward-only");
 const feed = statUpdates({ userId: 1, firstName: "Kyle", kind: "feed" }, () => 0, "2026-11");
 check(feed.some((u) => u.key === "feeds:2026-11" && !u.set) && feed.some((u) => u.key === "feeds" && u.set === "pet:1"), "feeds count all-time and per month");
+
+console.log("\nLawless");
+const LAWLESS = AWARDS.filter((a) => a.group === "lawless");
+const byId = (id) => AWARDS.find((a) => a.id === id);
+const EXPECTED_LAWLESS = [
+  ["moonlighter", ""], ["lying_low", ""], ["ghost", ""], ["plain_sight", ""], ["contraband", ""], ["hot_goods", ""],
+  ["destroy_evidence", ""], ["loose_lips", "secret"], ["couldnt_help_it", "secret"], ["clean_getaway", ""], ["fugitive", "secret"],
+  ["paid_in_full", ""], ["usual_suspect", ""], ["rap_sheet", ""], ["reformed", ""], ["snitch", "private"], ["prank_caller", "private"],
+  ["long_arm", ""],
+];
+check(
+  LAWLESS.map((a) => a.id).join(",") === EXPECTED_LAWLESS.map(([id]) => id).join(","),
+  `the lawless group is the brief's ${EXPECTED_LAWLESS.length} trophies: ${LAWLESS.map((a) => a.id).join(", ")}`
+);
+const flagsOf = (a) => [a.secret && "secret", a.private && "private", a.honor && "honor"].filter(Boolean).join("+");
+const wrongFlags = EXPECTED_LAWLESS.filter(([id, flags]) => !byId(id) || flagsOf(byId(id)) !== flags).map(([id]) => id);
+check(wrongFlags.length === 0, `each lawless trophy has exactly its flags${wrongFlags.length ? `: not ${wrongFlags.join(", ")}` : ""}`);
+check(AWARDS.filter((a) => a.private).every((a) => a.group === "lawless"), "private awards are lawless only");
+check(AWARDS.filter((a) => a.private).every((a) => !a.honor && !a.secret), "no private award is an honor or secret");
+const longArm = byId("long_arm");
+check(longArm?.group === "lawless" && !longArm.honor && !longArm.secret && !longArm.private && longArm.emoji !== "🥇", "long_arm is an ordinary lawless trophy, not an honor");
+check(
+  AWARDS.filter((a) => a.honor).every((a) => "species" in a.honor.first || "minLb" in a.honor.first),
+  "every chat-first is a catch, for the backfill"
+);
+const mostWanted = TITLES.find((t) => t.id === "title:most_wanted");
+check(mostWanted?.emoji === "🦹" && mostWanted.name === "Most Wanted", "the 🦹 Most Wanted title");
+
+const arrest = (trigger, minutesSinceHot = 60) => ({ kind: "arrest", offense: "poaching", trigger, minutesSinceHot });
+const megalodonLine = byId("first_megalodon").honor.announce("Kyle", honorDetail({ userId: 1, firstName: "Kyle", ...fish("megalodon", 287.3) }));
+check(
+  megalodonLine === "🏛️ The chat's first megalodon: Kyle, 287.3 lb megalodon. The museum has commissioned a plaque.",
+  `a catch honor still reads the same: ${megalodonLine}`
+);
+check(honorDetail({ userId: 1, firstName: "Kyle", kind: "feed" }) === null, "an event with nothing to say has no honor detail");
+
+// Exactly what each lawless event moves, all forward-only.
+const moves = (event, get = () => 0) => statUpdates({ userId: 1, firstName: "Kyle", ...event }, get, "2026-11");
+const show = (updates) => updates.map((u) => `${u.key} ${u.op} ${u.value}${u.set ? ` [${u.set}]` : ""}`).join(", ");
+const LAWLESS_EVENTS = [
+  [{ kind: "poach", species: "tuna", weight: 141.6 }, "poached add 1, heaviest_poached max 141.6"],
+  [{ kind: "poach", species: null, weight: null }, "poached add 1"],
+  [{ kind: "fence", amount: 410, hot: true }, "fenced add 1"],
+  [arrest("message"), "arrests add 1"],
+  [arrest("loose_lips"), "arrests add 1, arrest_loose_lips set 1"],
+  [arrest("on_the_run"), "arrests add 1, fugitive set 1"],
+  [arrest("fence", 10), "arrests add 1, quick_arrest set 1"],
+  [arrest("tip_on_the_run", null), "arrests add 1"],
+  [arrest("message", 11), "arrests add 1"],
+  [arrest("tip", null), "arrests add 1"],
+  [{ kind: "bust_choice", choice: "pay" }, "busts add 1"],
+  [{ kind: "bust_choice", choice: "default" }, "busts add 1"],
+  [{ kind: "bust_choice", choice: "run_fail" }, "busts add 1"],
+  [{ kind: "bust_choice", choice: "run_ok" }, "getaways add 1"],
+  [{ kind: "trail_lost", messages: 0, fencedHot: false }, "trails_lost add 1, quiet_trails add 1, best_hot_chatter max 0"],
+  [{ kind: "trail_lost", messages: 23, fencedHot: true }, "trails_lost add 1, best_hot_chatter max 23, hot_goods set 1"],
+  [{ kind: "fine_cleared" }, "fine_cleared set 1"],
+  [{ kind: "tip_hit" }, "tips_hit add 1"],
+  [{ kind: "false_report" }, "false_reports add 1"],
+  [{ kind: "evidence_fed" }, "evidence_fed add 1"],
+];
+for (const [event, expected] of LAWLESS_EVENTS) {
+  const got = show(moves(event));
+  check(got === expected, `${event.kind}${event.trigger ? ` (${event.trigger}, ${event.minutesSinceHot ?? "?"} min)` : ""}${event.choice ? ` (${event.choice})` : ""}: ${got}`);
+}
+check(
+  LAWLESS_EVENTS.every(([event]) => moves(event).every((u) => u.set === undefined)),
+  "every lawless counter is forward-only"
+);
+const LEGAL_KEYS = new Set(
+  AWARDS.filter((a) => a.group !== "lawless").flatMap((a) => {
+    const seen = [];
+    a.rule((key) => (seen.push(key), 0));
+    return seen;
+  })
+);
+const legalMoved = LAWLESS_EVENTS.flatMap(([event]) => moves(event).map((u) => u.key)).filter((k) => LEGAL_KEYS.has(k) || k.includes("streak"));
+check(legalMoved.length === 0, `no lawless event, a poach included, moves a legal counter or a streak${legalMoved.length ? `: ${legalMoved.join(", ")}` : ""}`);
+
+// cleanDays on a cast: Reformed's counter, kept at its best, and only when there's been a bust.
+check(show(moves(fish("perch", 3, { cleanDays: 12 }))).endsWith("clean_days max 12"), "a cast with cleanDays raises clean_days");
+check(
+  !moves(fish("perch", 3, { cleanDays: null })).some((u) => u.key === "clean_days") && !moves(fish("perch", 3)).some((u) => u.key === "clean_days"),
+  "a cast with no bust behind it (null, or not given) leaves clean_days alone"
+);
+check(
+  moves({ kind: "cast", outcome: "junk", item: "a soggy sock", daysWaited: 0, castNumber: 2, cleanDays: 31 }).some((u) => u.key === "clean_days" && u.op === "max" && !u.set),
+  "...on any cast, junk and later casts included, forward-only"
+);
+
+// Every lawless trophy is earnable from its events.
+const LAWLESS_RUNS = {
+  moonlighter: [{ kind: "poach", species: null, weight: null }],
+  lying_low: [{ kind: "trail_lost", messages: 0, fencedHot: false }],
+  ghost: Array(10).fill({ kind: "trail_lost", messages: 4, fencedHot: false }),
+  plain_sight: [{ kind: "trail_lost", messages: 20, fencedHot: false }],
+  contraband: [{ kind: "poach", species: "tuna", weight: 100 }],
+  hot_goods: [{ kind: "trail_lost", messages: 2, fencedHot: true }],
+  destroy_evidence: [{ kind: "evidence_fed" }],
+  loose_lips: [arrest("loose_lips")],
+  couldnt_help_it: [arrest("message", 4)],
+  clean_getaway: [{ kind: "bust_choice", choice: "run_ok" }],
+  fugitive: [arrest("on_the_run")],
+  paid_in_full: [{ kind: "fine_cleared" }],
+  usual_suspect: Array(3).fill({ kind: "bust_choice", choice: "pay" }),
+  rap_sheet: Array(10).fill({ kind: "bust_choice", choice: "default" }),
+  reformed: [fish("perch", 3, { cleanDays: 30 })],
+  snitch: [{ kind: "tip_hit" }],
+  prank_caller: Array(3).fill({ kind: "false_report" }),
+  long_arm: [{ kind: "bust_choice", choice: "pay" }],
+};
+check(LAWLESS.every((a) => LAWLESS_RUNS[a.id]), "every lawless trophy has a run below");
+for (const award of LAWLESS) {
+  const run = LAWLESS_RUNS[award.id] ?? [];
+  const p = person();
+  for (const event of run.slice(0, -1)) p.event(event);
+  const before = p.earned.has(award.id);
+  p.event(run[run.length - 1] ?? { kind: "feed" });
+  check(!before && p.earned.has(award.id), `${award.emoji} ${award.id} is earned ${run.length > 1 ? `after ${run.length} events` : "by its event"}, not before`);
+}
+const nearly = person()
+  .event({ kind: "trail_lost", messages: 19, fencedHot: false })
+  .event({ kind: "poach", species: "tuna", weight: 99.9 })
+  .event(arrest("message", 10.5))
+  .event(fish("perch", 3, { cleanDays: 29 }));
+const nearMisses = ["lying_low", "plain_sight", "contraband", "couldnt_help_it", "reformed", "hot_goods", "loose_lips", "fugitive"].filter((id) =>
+  nearly.earned.has(id)
+);
+check(nearMisses.length === 0, `just short earns nothing: 19 messages, 99.9 lb, 10.5 minutes, 29 clean days${nearMisses.length ? `: ${nearMisses.join(", ")}` : ""}`);
+const firstBust = (event) => person().event(arrest("message")).event(event).earned.has("long_arm");
+check(!person().event(arrest("message")).earned.has("long_arm"), "an arrest alone doesn't earn The Long Arm of the Law");
+check(!firstBust({ kind: "bust_choice", choice: "run_ok" }), "running and getting away doesn't earn it");
+check(
+  ["pay", "default", "run_fail"].every((choice) => firstBust({ kind: "bust_choice", choice })),
+  "the first bust earns it: pay, default and run_fail"
+);
+// Records are records: a poached cast reports the normal cast event AND a poach event.
+const poachEvent = { kind: "poach", species: "megalodon", weight: 287.3 };
+const poachAlone = person().event(poachEvent);
+check(
+  [...poachAlone.earned].every((id) => byId(id).group === "lawless") && !poachAlone.stats.has("heaviest") && !poachAlone.stats.has("species:megalodon"),
+  `the poach event alone earns only lawless trophies, no legal trophy or record (${[...poachAlone.earned].join(", ")})`
+);
+const megaCast = fish("megalodon", 287.3, { chatRecord: true });
+const poacher = person().event(megaCast).event(poachEvent);
+const legalTwin = person().event(megaCast);
+check(
+  poacher.earned.has("moonlighter") && poacher.earned.has("contraband") && poacher.stats.get("species:megalodon") === 1 && poacher.stats.get("heaviest") === 287.3,
+  `a poached megalodon (cast + poach) counts for the legal trophies and earns the lawless ones (${[...poacher.earned].join(", ")})`
+);
+check(
+  [...legalTwin.earned].every((id) => poacher.earned.has(id)) && poacher.earned.has("record_breaker") === legalTwin.earned.has("record_breaker"),
+  "everything a legal megalodon earns, the poached one earns too"
+);
+const castKeys = moves(megaCast).map((u) => u.key);
+const poachKeys = moves(poachEvent).map((u) => u.key);
+check(castKeys.every((k) => !poachKeys.includes(k)) && new Set(poachKeys).size === poachKeys.length, "the cast and poach events move disjoint counters: nothing counts twice");
+check(poacher.stats.get("fish") === 1 && poacher.stats.get("poached") === 1, "one poached fish is one fish and one poach");
+
+console.log("\nMonthly awards");
+check(MONTHLY_AWARDS.map((a) => a.prefix).join(" ") === "champion: enemy:", "the registry: champion and public enemy");
+const champion = MONTHLY_AWARDS.find((a) => a.prefix === "champion:");
+const enemy = MONTHLY_AWARDS.find((a) => a.prefix === "enemy:");
+check(champion.emoji === "🎖️" && champion.group === "champion" && champion.announced && champion.source === "biggest_catch", "🎖️ Champion: the biggest catch, announced");
+check(enemy.emoji === "🦹" && enemy.title === "Public Enemy" && enemy.group === "lawless" && !enemy.announced && enemy.source === "most_crimes", "🦹 Public Enemy: lawless, never announced, most crimes");
+check(monthlyAwardOf("enemy:2026-10")?.def === enemy && monthlyAwardOf("enemy:2026-10").month === "2026-10", "an enemy id is a Public Enemy and its month");
+check(monthlyAwardOf("champion:2026-11")?.def === champion && monthlyAwardOf("moonlighter") === null && monthlyAwardOf("title:most_wanted") === null, "a champion id is a Champion; trophy and title ids are not monthly");
+check(`${monthLabel("2026-10")} ${enemy.title}` === "October 2026 Public Enemy" && monthName("2026-10") === "October", "the name is {Month Year} Public Enemy");
+check(AWARDS.every((a) => MONTHLY_AWARDS.every((m) => !a.id.startsWith(m.prefix))), "no registry trophy id starts like a monthly award");
+check(new Set(MONTHLY_AWARDS.map((a) => a.prefix)).size === MONTHLY_AWARDS.length && MONTHLY_AWARDS.every((a) => a.prefix.endsWith(":")), "monthly prefixes are unique and end in ':'");
 
 if (failures.length > 0) {
   console.log(`\n${failures.length} failed`);

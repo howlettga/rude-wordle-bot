@@ -37,11 +37,8 @@ export const PET_CONFIG = {
   STARVE_AFTER_EMPTY_HOURS: 24,
   RUN_AWAY_AFTER_MISERABLE_HOURS: 48,
 
-  // The hourly check's one warning ("it's dying": food at 0) only posts in this Eastern window (one due
-  // overnight waits until morning). Hunger and loneliness aren't posted on their own; the pet begs in
-  // people's /fish replies instead, below these levels (see petDesireLine in pet.ts).
-  WARN_FROM_HOUR_ET: 9,
-  WARN_UNTIL_HOUR_ET: 22,
+  // Nothing is posted about hunger or loneliness on its own; the pet begs in people's /fish replies
+  // instead, below these levels (see petDesireLine in pet.ts).
   HUNGRY_WARNING_AT: 25,
   STARVING_WARNING_AT: 10,
   MISERABLE_WARNING_AT: 15,

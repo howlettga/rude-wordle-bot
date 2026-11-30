@@ -1,13 +1,16 @@
 // What the General Store sells (see store.ts and the Store DO), and what each piece does to a cast (see
 // CastGear in fishing-math.ts). Pure data, no runtime imports, so scripts/sim-fishing.mjs can load it.
 //
-// Two upgrade lines, bought one tier at a time and kept forever, plus worms, which are used up:
+// Three upgrade lines, bought one tier at a time and kept forever, plus worms, which are used up:
 //   🎣 Rod  - bigger fish: each catch's weight is rolled more than once and the biggest kept (see rollCatch).
 //             Fiberglass rolls twice half the time, Carbon twice, Legendary three times. That's a big lift to
 //             everyday catches (a Legendary rod's typical fish is about 1.85x) and a smaller one to trophies, so
 //             the leaderboard stays about fishing more than shopping (the sim checks records don't run away).
 //   🚣 Boat - fish away from the crowd: the lake counts only part of today's earlier casts against you.
 //             It never makes the lake better than empty, so early casters aren't beaten, only matched.
+//   📜 License - more legal casts a day (see castLegality in fishing-math.ts). Not cast gear: the cast gets it as its own
+//             input (licenseCasts). A later legal cast fishes the same spot again, a little worse and mostly junk, so a
+//             license is a modest raise, not a multiplier (the sim checks it). Bought only on the store page.
 //   🪱 Worms - one per cast, used automatically on your next /fish: half the junk. Cheap, so one tap buys
 //             one (rods and boats take a confirming second tap).
 // Tier 0 is what everyone starts with, free. Prices are in beans, set by how long they take a player to earn: about
@@ -16,12 +19,13 @@
 // months), since a boat is the bigger help: late in a busy day, a yacht turns a fished-out lake back into a good one.
 // Feeding the pet some of your fish stretches all of these. Tier names are stored as ledger labels, but tiers are
 // stored by number, so names can change freely; never reorder them.
-export type GearLine = "rod" | "boat";
+export type GearLine = "rod" | "boat" | "license";
 
 export interface GearTier {
   name: string;
   price: number;
-  effect: number; // rod: weight rolls per catch, keeping the biggest (see rollCatch); boat: lake relief (0-1)
+  effect: number; // rod: weight rolls per catch, keeping the biggest (see rollCatch); boat: lake relief (0-1); license: legal casts a day
+  pitch?: string; // what this tier does, when it says more than the line's pitch (the license's casts)
 }
 
 export const GEAR_LINES: Record<GearLine, { emoji: string; pitch: string; tiers: GearTier[] }> = {
@@ -45,6 +49,16 @@ export const GEAR_LINES: Record<GearLine, { emoji: string; pitch: string; tiers:
       { name: "Yacht", price: 2500, effect: 0.75 },
     ],
   },
+  license: {
+    emoji: "📜",
+    pitch: "more casts a day",
+    tiers: [
+      { name: "Basic license", price: 0, effect: 1, pitch: "1 cast a day" },
+      { name: "Fishing license", price: 250, effect: 2, pitch: "2 casts a day" },
+      { name: "Angler's license", price: 1000, effect: 3, pitch: "3 casts a day" },
+      { name: "Master angler's license", price: 3000, effect: 4, pitch: "4 casts a day" },
+    ],
+  },
 };
 
 export const WORMS = {
@@ -63,13 +77,23 @@ export const TIDE_CHART_ITEM = {
   days: 7,
 } as const;
 
+// 🥸 Fake mustache, from the Black Market: the owner's next `messages` chat triggers while watched don't roll. Never on
+// sale. Buying more stacks.
+export const MUSTACHE_ITEM = { emoji: "🥸", name: "Fake mustache", price: 15, messages: 5 } as const;
+
 export interface AnglerGear {
   rod: number; // tier index into GEAR_LINES.rod.tiers
   boat: number;
+  license: number;
   worms: number;
 }
 
-export const STARTER_GEAR: AnglerGear = { rod: 0, boat: 0, worms: 0 };
+export const STARTER_GEAR: AnglerGear = { rod: 0, boat: 0, license: 0, worms: 0 };
+
+// The license's legal casts a day (see castLegality). Suspension is the Fishing DO's business, not the gear's.
+export function licenseCasts(gear: AnglerGear): number {
+  return GEAR_LINES.license.tiers[gear.license]?.effect ?? 1;
+}
 
 // What this gear does to a cast. useWorm: whether this cast gets one of the angler's worms.
 export function castGear(gear: AnglerGear, useWorm: boolean): { rolls: number; lakeRelief: number; junk: number } {

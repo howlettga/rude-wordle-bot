@@ -377,6 +377,10 @@ body {
   color: var(--hint);
 }
 
+.empty.error {
+  color: var(--down);
+}
+
 .row {
   display: flex;
   align-items: center;
@@ -653,6 +657,37 @@ button.row:focus-visible {
   color: var(--hint);
 }
 
+/* The tip line: a dropdown of names (the phone's own picker), or a line saying why the line is closed. */
+.tip-closed {
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.tip-select {
+  display: block;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--hint) 40%, transparent);
+  border-radius: 10px;
+}
+
+.tip-select[hidden] {
+  display: none;
+}
+
+.tip-select:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
+}
+
 /* The confirmation/error toast, above Telegram's bottom button (or the mock stand-in). */
 
 .notice {
@@ -726,6 +761,55 @@ body.mock {
   color: var(--hint);
 }
 
+/* The warden's hot line, in the sunrise line's place. */
+.dawn.hot {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--down);
+}
+
+/* The warden's one-time notices: quiet lines at the top of the store. */
+.warden-notices {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.warden-notice {
+  margin: 4px 2px 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+
+/* An amount like "🫘12", kept on one line. */
+.nowrap {
+  white-space: nowrap;
+}
+
+/* A quiet line that belongs to the row above it (the nudge under the license), indented to the row's text. */
+.row-note {
+  margin-top: -6px;
+  padding: 0 14px 10px 52px;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+
+/* The chips under a selected bucket or Stash fish, tinted like the selected row so they read as part of it. */
+.fish-chips {
+  padding: 0 14px 12px 52px;
+  background: color-mix(in srgb, var(--button) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--button);
+}
+
+.fish-chips .chips {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
 /* The store's species of the day, under the header stats. */
 .demand {
   margin: 10px 2px 0;
@@ -794,6 +878,43 @@ body.mock {
 .place-pill:focus-visible {
   outline: 2px solid var(--button);
   outline-offset: 2px;
+}
+
+/* A place's own tabs (the Museum's three): a small segmented control, quieter than the place pills above it. */
+.subtabs {
+  display: flex;
+  margin-top: 12px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--hint) 15%, transparent);
+}
+
+.subtab {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hint);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.subtab.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.subtab:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
 }
 
 .place-emoji {
@@ -928,12 +1049,14 @@ button.tile:focus-visible {
   opacity: 0.7;
 }
 
-/* Trophy names are the longest labels, so they get four across. */
-#trophies {
+/* Trophy names are the longest labels, so they get four across (the lawless ones too). */
+#trophies,
+#lawless {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-#trophies .tile-label {
+#trophies .tile-label,
+#lawless .tile-label {
   font-size: 10.5px;
   letter-spacing: -0.01em;
 }

@@ -1,21 +1,36 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../main.js";
 import { nowSec, weightArticle } from "../util.js";
-import { easternParts } from "../eastern-time.js";
+import { easternMonth } from "../eastern-time.js";
 import { CATALOGUE } from "../fishing-math.js";
 import {
   AWARDS_VERSION,
   BACKFILL_SETS,
-  CHAMPION_PREFIX,
+  MONTHLY_AWARDS,
+  monthlyAwardOf,
   MUSEUM_STATS,
   TITLES,
   TITLE_PREFIX,
+  honorDetail,
   statUpdates,
+  type AwardDef,
+  type AwardGroup,
   type BackfillSet,
   type MuseumEvent,
 } from "../awards.js";
 import { BADGE_PREFIX, badgeId, collectionOf, type PerkKey } from "../collections.js";
-import { AWARDS, CATALOGUE_BY_ID, COLLECTION_ITEMS, collectionById, describeAward } from "../museum-catalogue.js";
+import { AWARDS, CATALOGUE_BY_ID, COLLECTION_ITEMS, awardDef, collectionById, describeAward } from "../museum-catalogue.js";
+
+// What 👑 Most Decorated never counts: the whole lawless group (private awards are all lawless), the lawless monthly awards
+// (🦹 Public Enemy) included. 👑 is a public title, so earning a lawless trophy must never visibly move it.
+const UNDECORATED_AWARD_IDS = AWARDS.filter((award) => isLawless(award)).map((award) => award.id);
+const UNDECORATED_MONTHLY_PREFIXES = MONTHLY_AWARDS.filter((award) => award.group === "lawless").map((award) => award.prefix);
+
+// Lawless trophies are private to their holder (never on /trophies, never in posts). They can be pinned, as a brag: the
+// pinned emoji next to the holder's name is the one way anyone else sees one.
+function isLawless(award: AwardDef | undefined): boolean {
+  return award?.group === "lawless";
+}
 
 // A trophy just earned, for the /fish reply's line or the store page's toast.
 export interface EarnedAward {
@@ -25,13 +40,13 @@ export interface EarnedAward {
 }
 
 // What recording an event did. honors are chat-first announcements to post. missing lists the backfill summaries this
-// chat's museum hasn't had yet (the caller fetches them and calls backfill). championMonth is a finished month whose
-// champion hasn't been decided (the caller looks up its biggest catch and calls grantChampion).
+// chat's museum hasn't had yet (the caller fetches them and calls backfill). monthDue is a finished month whose monthly
+// awards (MONTHLY_AWARDS) haven't been decided (the caller looks up each one's winner and calls grantMonthly).
 export interface MuseumRecordResult {
   earned: EarnedAward[];
   honors: string[];
   missing: BackfillSet[];
-  championMonth: string | null;
+  monthDue: string | null;
 }
 
 // One counter for one person, from a source DO's awardSummary.
@@ -57,7 +72,7 @@ export interface BackfillPart {
   honors: HonorRow[];
 }
 
-// opened: this was the chat's museum opening (its first backfill), so the caller posts the one opening line.
+// opened: this was the chat's museum opening (its first backfill). Nothing is posted for it; it only starts the monthly awards.
 export interface BackfillResult {
   granted: number;
   opened: boolean;
@@ -103,6 +118,16 @@ export interface TrophyEntry {
   secret: boolean;
   takenBy: string | null; // a chat-first someone else already holds, or a title someone else holds right now
   title: boolean; // a title (see TITLES): held for now, not kept
+  group: AwardGroup | "title" | "champion" | "badge";
+}
+
+// Who won a monthly award (see Museum.grantMonthly). detail is kept on the award ("287.3 lb megalodon"); phrase is how a
+// public announcement says it ("a 287.3 lb megalodon").
+export interface MonthlyWinner {
+  userId: number;
+  firstName: string;
+  detail: string;
+  phrase: string;
 }
 
 // A title and who holds it right now.
@@ -114,6 +139,24 @@ export interface MuseumTitle {
   name: string;
 }
 
+// A title another DO knows and the museum doesn't (🦹 Most Wanted, from the Fishing DO's heat; see liveTitles in
+// museum-events.ts). Passed in whenever it's shown, never stored.
+export interface LiveTitle {
+  id: string;
+  userId: number;
+  name: string;
+}
+
+// How a trophy case is being looked at. lawless: show the whole lawless group, private trophies included (the page, for a
+// viewer who has unlocked the Black Market: it's always their own case; see trophyCase). live: the live titles right now.
+export interface MuseumView {
+  lawless: boolean;
+  live: LiveTitle[];
+}
+
+// What /trophies and everyone else's eyes get: no lawless group, no live titles.
+const PUBLIC_VIEW: MuseumView = { lawless: false, live: [] };
+
 // Everything the page's Museum shows that the museum itself knows (the record wall and field guide come
 // from the Fishing DO).
 export interface MuseumState {
@@ -121,15 +164,6 @@ export interface MuseumState {
   pinned: string | null;
   cases: MuseumCase[];
   completed: { id: string; completedAt: number }[];
-}
-
-// For /museum.
-export interface MuseumSummary {
-  filled: number;
-  total: number;
-  completed: number;
-  collections: number;
-  latest: { donorName: string; item: string; weight: number | null } | null;
 }
 
 type StatsMap = Map<string, number>;
@@ -157,7 +191,8 @@ export class Museum extends DurableObject<Env> {
 
     if (version < 1) {
       // awards_version: the AWARDS_VERSION everyone was last checked against. opened_at: the first backfill (NULL until
-      // the museum opens). champion_through: the last month whose champion has been decided ("2026-11").
+      // the museum opens). champion_through: the last month whose monthly awards (champion, public enemy) have been decided
+      // ("2026-11"); it kept its first name.
       sql.exec(`
         CREATE TABLE settings (
           id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -234,7 +269,7 @@ export class Museum extends DurableObject<Env> {
   }
 
   // Counts what an event did (see statUpdates), skipping counters whose backfill hasn't run yet, and grants whatever it
-  // earned. The caller handles missing and championMonth (see museum-events.ts).
+  // earned. The caller handles missing and monthDue (see museum-events.ts).
   async record(event: MuseumEvent): Promise<MuseumRecordResult> {
     this.ensureVersion();
     const now = nowSec();
@@ -251,22 +286,21 @@ export class Museum extends DurableObject<Env> {
       this.setStat(event.userId, update.key, value);
       stats.set(update.key, value);
     }
-    const detail = event.kind === "cast" && event.outcome === "fish" ? `${event.weight.toFixed(1)} lb ${event.species}` : null;
-    const { earned, honors } = this.evaluate(event.userId, event.firstName, stats, detail, true, now);
+    const { earned, honors } = this.evaluate(event.userId, event.firstName, stats, honorDetail(event), true, now);
     return {
       earned,
       honors,
       missing: BACKFILL_SETS.filter((set) => !done.has(set)),
-      championMonth: this.championDue(now),
+      monthDue: this.monthDue(now),
     };
   }
 
   // What's owed without recording anything (the page or a command opening the museum before any event has): missing
-  // backfills and an undecided champion, as in record.
-  async pending(): Promise<{ missing: BackfillSet[]; championMonth: string | null }> {
+  // backfills and an undecided month, as in record.
+  async pending(): Promise<{ missing: BackfillSet[]; monthDue: string | null }> {
     this.ensureVersion();
     const done = this.backfilled();
-    return { missing: BACKFILL_SETS.filter((set) => !done.has(set)), championMonth: this.championDue(nowSec()) };
+    return { missing: BACKFILL_SETS.filter((set) => !done.has(set)), monthDue: this.monthDue(nowSec()) };
   }
 
   // Fills counters from history (each part is one source DO's awardSummary) and grants what they've earned, silently.
@@ -318,32 +352,36 @@ export class Museum extends DurableObject<Env> {
     const settings = this.settings();
     const opened = settings.opened_at === null && done.size > 0;
     if (opened) {
-      // The first champion is the opening month's, decided once it's over.
+      // The first monthly awards are the opening month's, decided once it's over.
       this.ctx.storage.sql.exec(`UPDATE settings SET opened_at = ?, champion_through = ? WHERE id = 1`, now, previousMonth(monthOf(now)));
       granted = this.ctx.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM awards`).one().n;
     }
     return { granted, opened };
   }
 
-  // Decides a finished month's champion (winner: that month's biggest catch, or null if nobody caught anything). Returns
-  // the announcement, or null if the month was already decided or had no catch. One month at a time, oldest first.
-  async grantChampion(
-    month: string,
-    winner: { userId: number; firstName: string; species: string; weight: number } | null
-  ): Promise<string | null> {
+  // Decides a finished month's monthly awards (see MONTHLY_AWARDS), all at once: winners has each award's winner by prefix, or
+  // null/missing if nobody earned it that month (no catch, no crime). Returns the chat announcements (only for the announced
+  // awards), none if the month was already decided. One month at a time, oldest first: the one catch-up for every monthly award.
+  async grantMonthly(month: string, winners: Record<string, MonthlyWinner | null>): Promise<string[]> {
     const through = this.settings().champion_through;
     if (through !== null && month <= through) {
-      return null;
+      return [];
     }
     this.ctx.storage.sql.exec(`UPDATE settings SET champion_through = ? WHERE id = 1`, month);
-    if (!winner) {
-      return null;
+    const posts: string[] = [];
+    for (const def of MONTHLY_AWARDS) {
+      const winner = winners[def.prefix];
+      if (!winner) {
+        continue;
+      }
+      const id = `${def.prefix}${month}`;
+      this.touchPerson(winner.userId, winner.firstName);
+      this.grant(winner.userId, id, nowSec(), winner.detail);
+      if (def.announced) {
+        posts.push(`${def.emoji} ${describeAward(id)!.name}: ${winner.firstName}, with ${winner.phrase}. A ribbon for the trophy case.`);
+      }
     }
-    const detail = `${winner.weight.toFixed(1)} lb ${winner.species}`;
-    this.touchPerson(winner.userId, winner.firstName);
-    this.grant(winner.userId, `${CHAMPION_PREFIX}${month}`, nowSec(), detail);
-    const label = describeAward(`${CHAMPION_PREFIX}${month}`)!.name;
-    return `🎖️ ${label}: ${winner.firstName}, with ${weightArticle(winner.weight.toFixed(1))} ${detail}. A ribbon for the trophy case.`;
+    return posts;
   }
 
   // A donation, already taken from the donor's bucket or junk drawer (the caller puts it back unless this says ok). A
@@ -449,12 +487,12 @@ export class Museum extends DurableObject<Env> {
     return this.perksNow();
   }
 
-  // The page's Museum, for one person.
-  async state(userId: number): Promise<MuseumState> {
+  // The page's Museum, for one person: their own case, seen through view (see MuseumView).
+  async state(userId: number, view: MuseumView): Promise<MuseumState> {
     this.ensureVersion();
-    const titles = this.titles();
+    const titles = this.titles(view.live);
     return {
-      trophies: this.trophyCase(userId, titles),
+      trophies: this.trophyCase(userId, titles, view, true),
       pinned: this.pinnedOf(userId, titles),
       cases: this.allCases(),
       completed: this.ctx.storage.sql
@@ -464,38 +502,30 @@ export class Museum extends DurableObject<Env> {
     };
   }
 
-  // /museum's summary.
-  async summary(): Promise<MuseumSummary> {
-    const latest = this.ctx.storage.sql
-      .exec<{ donor_name: string; item: string; weight: number | null }>(
-        `SELECT donor_name, item, weight FROM cases ORDER BY donated_at DESC, item LIMIT 1`
-      )
-      .toArray()[0];
-    return {
-      filled: this.allCases().length,
-      total: CATALOGUE.length,
-      completed: this.completedIds().size,
-      collections: COLLECTION_ITEMS.length,
-      latest: latest ? { donorName: latest.donor_name, item: latest.item, weight: latest.weight } : null,
-    };
+  // Only what's on display, for the store's "Wanted" marks: a read-only look (no version check, no write) that is the whole
+  // cost of a store page load. state() carries the same list with everything else.
+  async cases(): Promise<MuseumCase[]> {
+    return this.allCases();
   }
 
-  // One person's trophy case, for /trophies.
+  // One person's trophy case, for /trophies. That's public (it answers in the chat, and about anyone), so it's never the
+  // lawless group, private trophies included, and never a live title.
   async trophies(userId: number): Promise<{ firstName: string | null; trophies: TrophyEntry[] }> {
     this.ensureVersion();
     const person = this.ctx.storage.sql.exec<{ first_name: string }>(`SELECT first_name FROM people WHERE user_id = ?`, userId).toArray()[0];
-    return { firstName: person?.first_name ?? null, trophies: this.trophyCase(userId, this.titles()) };
+    return { firstName: person?.first_name ?? null, trophies: this.trophyCase(userId, this.titles(PUBLIC_VIEW.live), PUBLIC_VIEW, false) };
   }
 
-  // Pins one of this person's earned awards, or a title they hold right now, next to their name (null unpins). False if
-  // they haven't earned it or don't hold it.
-  async setFlair(userId: number, awardId: string | null): Promise<boolean> {
+  // Pins one of this person's earned awards, or a title they hold right now (live ones included), next to their name
+  // (null unpins). False if they haven't earned it or don't hold it. Lawless trophies and ribbons can be pinned (the holder's brag).
+  // 🦹 Most Wanted is a title, so it can be pinned, as a dare.
+  async setFlair(userId: number, awardId: string | null, live: LiveTitle[]): Promise<boolean> {
     if (awardId === null) {
       this.ctx.storage.sql.exec(`DELETE FROM flair WHERE user_id = ?`, userId);
       return true;
     }
     const allowed = awardId.startsWith(TITLE_PREFIX)
-      ? this.titles().some((t) => t.id === awardId && t.userId === userId)
+      ? this.titles(live).some((t) => t.id === awardId && t.userId === userId)
       : this.hasAward(userId, awardId);
     if (!allowed || !describeAward(awardId)) {
       return false;
@@ -509,10 +539,10 @@ export class Museum extends DurableObject<Env> {
   }
 
   // The pinned emoji for each of these people who has one (for /fishing). A pinned title someone has since lost shows
-  // nothing until they win it back.
-  async flairFor(userIds: number[]): Promise<Record<number, string>> {
+  // nothing until they win it back. live: the live titles right now (🦹 shows only while its pinner still holds it).
+  async flairFor(userIds: number[], live: LiveTitle[]): Promise<Record<number, string>> {
     const out: Record<number, string> = {};
-    const titles = this.titles();
+    const titles = this.titles(live);
     for (const userId of userIds) {
       const pinned = this.pinnedOf(userId, titles);
       const emoji = pinned ? describeAward(pinned)?.emoji : undefined;
@@ -606,7 +636,13 @@ export class Museum extends DurableObject<Env> {
   // Any titles this person holds right now first (a title is a mystery until you hold it, so the others aren't sent),
   // then the registry's trophies in order, then any champion ribbons and collection badges they have. Secret ones they
   // haven't earned keep their name and blurb hidden.
-  private trophyCase(userId: number, held: MuseumTitle[]): TrophyEntry[] {
+  //
+  // The one rule for lawless and private trophies, for every way a case is shown. They're only ever in the holder's own
+  // case (own: the page; /trophies is public and answers about anyone, so it never has them). There, the whole lawless
+  // group comes when view.lawless (the viewer has unlocked the Black Market); without it, only the lawless trophies
+  // they've actually earned, so a tipster who never poached still sees their own 🐀 Snitch, but not the rest of the
+  // group. Private trophies are all lawless, so the same rule covers them. The lawless group can be pinned, though: the pinned emoji is the one way anyone else sees one.
+  private trophyCase(userId: number, held: MuseumTitle[], view: MuseumView, own: boolean): TrophyEntry[] {
     const mine = new Map(
       this.ctx.storage.sql
         .exec<{ award_id: string; earned_at: number; detail: string | null }>(
@@ -638,9 +674,13 @@ export class Museum extends DurableObject<Env> {
           secret: false,
           takenBy: null,
           title: true,
+          group: "title",
         };
       });
-    const entries: TrophyEntry[] = AWARDS.map((award) => {
+    const shown = AWARDS.filter((award) =>
+      isLawless(award) || award.private === true ? own && (view.lawless || mine.has(award.id)) : true
+    );
+    const entries: TrophyEntry[] = shown.map((award) => {
       const row = mine.get(award.id);
       const hidden = !row && award.secret === true;
       return {
@@ -654,21 +694,33 @@ export class Museum extends DurableObject<Env> {
         secret: award.secret === true,
         takenBy: row ? null : (takenBy.get(award.id) ?? null),
         title: false,
+        group: award.group,
       };
     });
     for (const [id, row] of mine) {
-      if (!id.startsWith(CHAMPION_PREFIX) && !id.startsWith(BADGE_PREFIX)) {
-        continue;
-      }
-      const shown = describeAward(id);
-      if (shown) {
-        entries.push({ id, ...shown, earned: true, earnedAt: row.earned_at, detail: row.detail, secret: false, takenBy: null, title: false });
+      const monthly = monthlyAwardOf(id);
+      const group = monthly ? monthly.def.group : id.startsWith(BADGE_PREFIX) ? "badge" : null;
+      const described = group ? describeAward(id) : null;
+      // A lawless monthly award (🦹 Public Enemy) is in the holder's own case only, like the rest of the lawless group.
+      if (group && described && (own || group !== "lawless")) {
+        entries.push({
+          id,
+          ...described,
+          earned: true,
+          earnedAt: row.earned_at,
+          detail: row.detail,
+          secret: false,
+          takenBy: null,
+          title: false,
+          group,
+        });
       }
     }
     return [...titleEntries, ...entries];
   }
 
-  // What this person has pinned, if they still have it: an earned award, or a title they hold right now.
+  // What this person has pinned, if they still have it: an earned award, or a title they hold right now. A lawless one
+  // too, if they chose to pin it.
   private pinnedOf(userId: number, held: MuseumTitle[]): string | null {
     const row = this.ctx.storage.sql.exec<{ award_id: string }>(`SELECT award_id FROM flair WHERE user_id = ?`, userId).toArray()[0];
     if (!row) {
@@ -734,19 +786,26 @@ export class Museum extends DurableObject<Env> {
     return perks;
   }
 
-  // Who holds each title right now (see TITLES): 👑 Most Decorated for the most awards (trophies, ribbons, and badges),
-  // 🏛️ Head Curator for the most cases credited, 🐾 Pet's Favorite for the most feeds this Eastern month. Each needs at
-  // least one, and ties go to whoever got there first (or whose name sorts first), so a title doesn't flicker.
-  private titles(): MuseumTitle[] {
+  // Who holds each title right now (see TITLES): 👑 Most Decorated for the most awards (trophies, ribbons, and badges,
+  // but nothing lawless: 👑 is public), 🏛️ Head Curator for the most cases credited, 🐾 Pet's Favorite for the most feeds
+  // this Eastern month. Each needs at least one, and ties go to whoever got there first (or whose name sorts first), so a
+  // title doesn't flicker. Then the live titles another DO worked out (see LiveTitle), as given.
+  private titles(live: LiveTitle[]): MuseumTitle[] {
     const titles: MuseumTitle[] = [];
     const add = (id: string, userId: number, name: string) => {
-      const def = TITLES.find((t) => t.id === id)!;
-      titles.push({ id, emoji: def.emoji, title: def.name, userId, name });
+      const def = TITLES.find((t) => t.id === id);
+      if (def) {
+        titles.push({ id, emoji: def.emoji, title: def.name, userId, name });
+      }
     };
     const decorated = this.ctx.storage.sql
       .exec<{ user_id: number; first_name: string; n: number }>(
         `SELECT a.user_id, p.first_name, COUNT(*) AS n FROM awards a JOIN people p ON p.user_id = a.user_id
-         GROUP BY a.user_id ORDER BY n DESC, MAX(a.earned_at) ASC LIMIT 1`
+         WHERE a.award_id NOT IN (${UNDECORATED_AWARD_IDS.map(() => "?").join(", ")})
+           ${UNDECORATED_MONTHLY_PREFIXES.map(() => "AND a.award_id NOT LIKE ?").join(" ")}
+         GROUP BY a.user_id ORDER BY n DESC, MAX(a.earned_at) ASC LIMIT 1`,
+        ...UNDECORATED_AWARD_IDS,
+        ...UNDECORATED_MONTHLY_PREFIXES.map((prefix) => `${prefix}%`)
       )
       .toArray()[0];
     if (decorated) {
@@ -771,11 +830,14 @@ export class Museum extends DurableObject<Env> {
     if (favorite) {
       add("title:pets_favorite", favorite.user_id, favorite.first_name);
     }
+    for (const title of live) {
+      add(title.id, title.userId, title.name);
+    }
     return titles;
   }
 
-  // The oldest finished month whose champion hasn't been decided, once the museum is open.
-  private championDue(now: number): string | null {
+  // The oldest finished month whose monthly awards haven't been decided, once the museum is open.
+  private monthDue(now: number): string | null {
     const { opened_at, champion_through } = this.settings();
     if (opened_at === null || champion_through === null) {
       return null;
@@ -827,8 +889,7 @@ export class Museum extends DurableObject<Env> {
 
 // The Eastern month of an epoch-seconds time, as "2026-11".
 export function monthOf(epochSec: number): string {
-  const { year, month } = easternParts(new Date(epochSec * 1000));
-  return `${year}-${String(month).padStart(2, "0")}`;
+  return easternMonth(epochSec);
 }
 
 export function previousMonth(month: string): string {

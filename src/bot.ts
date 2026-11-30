@@ -13,6 +13,7 @@ import { FishingComposer } from "./fishing.js";
 import { PetComposer } from "./pet.js";
 import { StoreComposer, buildStoreLinks } from "./store.js";
 import { MuseumComposer } from "./museum.js";
+import { WardenComposer, wardenHook } from "./warden.js";
 import { SpicyComposer, EasterEggComposer, RepliesComposer } from "./rude.js";
 
 export class RudeBot {
@@ -33,6 +34,11 @@ export class RudeBot {
     // /features itself, which has to sit ahead of every gate so it can never switch off its own controls.
     this.bot.use(conversations({ storage: this.conversationStorage() }));
     this.bot.use(new FeatureControlComposer(this.storage, ownerChatId));
+    // The game warden hears every message and reaction (see wardenHook), so it sits here, ahead of every gate: the
+    // conversations plugin above always calls next(), but a conversation's waitFor (registered inside the Wordle,
+    // market and pet composers) would swallow a message before anything after it saw it. It checks the poaching switch
+    // itself, so with poaching off it never calls the warden, and it always calls next().
+    this.bot.use(wardenHook(this.storage, (ctx) => this.features(ctx)));
 
     // Handler order matters: whichever handler answers first without calling next() ends the update. The
     // market has to see every message early (activity tracking always calls next()); the been/bean counter
@@ -46,7 +52,9 @@ export class RudeBot {
     // token at the moment the card is posted or edited (see webapp/store-link.ts). Its banner needs this Worker's URL.
     const storeLinks = buildStoreLinks({ token, botUsername: botInfo.username, publicUrl });
     this.gate("store", new StoreComposer(this.storage, storeLinks), /^store:/);
-    this.gate("museum", new MuseumComposer(this.storage, storeLinks, (ctx) => this.features(ctx)));
+    // The arrest buttons (Pay up / Run for it), the /fish reply's Steal and Pack up buttons, and /setfishingthread.
+    this.gate("crime", new WardenComposer(this.storage, ownerChatId), /^(warden|fish):/);
+    this.gate("museum", new MuseumComposer(this.storage));
 
     this.registerStart();
     this.registerMentionForwarding();

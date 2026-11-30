@@ -2,7 +2,7 @@
 // museum commands). awards.ts and collections.ts stay pure so the test script can load them; this is the one place
 // that ties them to fishing-math.ts's species and junk.
 import { CATALOGUE, SPECIES_CATALOGUE, type CatalogueEntry } from "./fishing-math.js";
-import { CHAMPION_EMOJI, CHAMPION_PREFIX, TITLES, awardsFor, monthLabel, type AwardDef } from "./awards.js";
+import { TITLES, awardsFor, monthLabel, monthlyAwardOf, type AwardDef } from "./awards.js";
 import { BADGE_PREFIX, COLLECTIONS, collectionItems, type CollectionDef } from "./collections.js";
 
 export const AWARDS: AwardDef[] = awardsFor(SPECIES_CATALOGUE);
@@ -19,7 +19,7 @@ export function collectionById(id: string): CollectionDef | undefined {
   return COLLECTIONS.find((c) => c.id === id);
 }
 
-// How any award id shows up: a registry trophy, a title, a monthly champion ribbon, or a collection badge. null for an id
+// How any award id shows up: a registry trophy, a title, a monthly award (see MONTHLY_AWARDS), or a collection badge. null for an id
 // nothing knows any more (a retired trophy), which is then simply not shown.
 export function describeAward(id: string): { emoji: string; name: string; blurb: string } | null {
   const award = AWARD_BY_ID.get(id);
@@ -30,8 +30,9 @@ export function describeAward(id: string): { emoji: string; name: string; blurb:
   if (title) {
     return { emoji: title.emoji, name: title.name, blurb: title.blurb };
   }
-  if (id.startsWith(CHAMPION_PREFIX)) {
-    return { emoji: CHAMPION_EMOJI, name: `${monthLabel(id.slice(CHAMPION_PREFIX.length))} Champion`, blurb: "The month's biggest catch" };
+  const monthly = monthlyAwardOf(id);
+  if (monthly) {
+    return { emoji: monthly.def.emoji, name: `${monthLabel(monthly.month)} ${monthly.def.title}`, blurb: monthly.def.blurb };
   }
   if (id.startsWith(BADGE_PREFIX)) {
     const collection = collectionById(id.slice(BADGE_PREFIX.length));

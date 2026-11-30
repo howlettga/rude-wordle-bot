@@ -4,10 +4,18 @@ import { createConversation } from "@grammyjs/conversations";
 import type { Conversation } from "@grammyjs/conversations";
 import { type MyContext, replyToMessage, replyHTML, isNotCommand, CONVERSATION_TIMEOUT_MS } from "./context.js";
 import type { StorageService } from "./storage-service.js";
-import type { PetAction, PetEulogy, PetFundStatus, PetInput, PetPeek, PetStatus, PetWarning } from "./durable-objects/pet.js";
+import type {
+  PetAction,
+  PetEulogy,
+  PetFundStatus,
+  PetInput,
+  PetInteractResult,
+  PetPeek,
+  PetStatus,
+} from "./durable-objects/pet.js";
 import type { FishSize, HeldFish } from "./durable-objects/fishing.js";
 import { PET_CONFIG, PET_TRICKS, foodForFish, rollSpecies } from "./pet-config.js";
-import { easternParts, formatEasternDate } from "./eastern-time.js";
+import { formatEasternDate } from "./eastern-time.js";
 import { escapeHtml, random } from "./util.js";
 import { postMuseumNews, recordMuseumEvent, withTrophyLines } from "./museum-events.js";
 
@@ -23,7 +31,7 @@ import { postMuseumNews, recordMuseumEvent, withTrophyLines } from "./museum-eve
 // While the chat has fishing on, feeding costs one of the feeder's own fish: the card's Feed button is
 // three — small, medium, large — each taking that size from the tapper's bucket (see Fishing.takeFish),
 // with bigger fish worth more food (foodForFish). Nobody sees anyone else's bucket.
-// The hourly check (runHourlyCheck) posts only the "it's dying" warning and announces deaths; hunger and
+// The hourly check (runHourlyCheck) only announces deaths; hunger and
 // loneliness show up as the pet begging in /fish replies instead (petDesireLine). Every number lives in
 // pet-config.ts.
 type ConversationContext = Context;
@@ -72,7 +80,7 @@ export class PetComposer extends Composer<MyContext> {
       return;
     }
     const { pets, eulogies } = await this.storage.getPet(ctx.chat.id);
-    await this.postEulogies(ctx.api, ctx.chat.id, eulogies);
+    await postPetEulogies(ctx.api, ctx.chat.id, eulogies);
     if (pets.length > 0) {
       const fund = await this.storage.getPetFund(ctx.chat.id);
       if (pets.length >= fund.slots) {
@@ -143,8 +151,14 @@ export class PetComposer extends Composer<MyContext> {
         const living = adopted.ok ? (await this.storage.getPetFund(chatId)).livingPets : adopted.pets.length;
         const news = adopted.ok
           ? await recordMuseumEvent(this.storage, chatId, { kind: "adopt", userId: adopter.id, firstName: adopter.first_name })
-          : { lines: [], posts: [] };
-        return { result: adopted, fishFeeding: await this.feedsOnFish(chatId), livingPets: living, news: { lines: news.lines, posts: news.posts } };
+          : { publicLines: [], posts: [] };
+        // Posted for the whole chat, so publicLines: never a lawless trophy.
+        return {
+          result: adopted,
+          fishFeeding: await this.feedsOnFish(chatId),
+          livingPets: living,
+          news: { publicLines: news.publicLines, posts: news.posts },
+        };
       });
 
       if (!result.ok) {
@@ -155,14 +169,14 @@ export class PetComposer extends Composer<MyContext> {
         );
         return;
       }
-      await this.postEulogies(response.api, chatId, result.eulogies);
+      await postPetEulogies(response.api, chatId, result.eulogies);
       await response.reply(`🎉 Welcome home, ${petTitle(result.pet)}!\n\n${formatCard(result.pet)}`, {
         parse_mode: "HTML",
         reply_markup: cardKeyboard(result.pet, fishFeeding, livingPets >= 2),
         ...(threadId !== null && { message_thread_id: threadId }),
       });
       // The trophy line (plain text) goes after the card, which is HTML, rather than in it.
-      await conversation.external(() => postMuseumNews(response.api, chatId, threadId, [...news.lines, ...news.posts]));
+      await conversation.external(() => postMuseumNews(response.api, chatId, threadId, [...news.publicLines, ...news.posts]));
       return;
     }
   }
@@ -172,7 +186,7 @@ export class PetComposer extends Composer<MyContext> {
       return;
     }
     const { pets, eulogies } = await this.storage.getPet(ctx.chat.id);
-    await this.postEulogies(ctx.api, ctx.chat.id, eulogies);
+    await postPetEulogies(ctx.api, ctx.chat.id, eulogies);
     if (pets.length === 0) {
       // A eulogy just posted already says so.
       if (eulogies.length === 0) {
@@ -207,7 +221,7 @@ export class PetComposer extends Composer<MyContext> {
       await this.editInto(ctx, petsView(pets, fishFeeding));
       await ctx.answerCallbackQuery({ text: "That pet is no longer with us.", show_alert: true });
     }
-    await this.postEulogies(ctx.api, ctx.chat.id, eulogies);
+    await postPetEulogies(ctx.api, ctx.chat.id, eulogies);
   }
 
   // "◀ All pets": back to the summary (or, if only one pet is left, its card).
@@ -218,7 +232,7 @@ export class PetComposer extends Composer<MyContext> {
     const { pets, eulogies } = await this.storage.getPet(ctx.chat.id);
     await this.editInto(ctx, petsView(pets, await this.feedsOnFish(ctx.chat.id)));
     await ctx.answerCallbackQuery();
-    await this.postEulogies(ctx.api, ctx.chat.id, eulogies);
+    await postPetEulogies(ctx.api, ctx.chat.id, eulogies);
   }
 
   private async editInto(ctx: MyContext, view: { text: string; keyboard: InlineKeyboard | null }) {
@@ -227,7 +241,7 @@ export class PetComposer extends Composer<MyContext> {
       .catch((err) => console.error(err)); // e.g. "message is not modified"
   }
 
-  // Feed / Pet buttons work on any message that carries them (the card, warnings) and turn it into an
+  // Feed / Pet buttons work on any message that carries them (the card) and turn it into an
   // up-to-date card. Everything else is a private toast, so caring for the pet doesn't flood the chat.
   //
   // A feed (with fishing on) takes the fish first, then asks the pet, and puts the fish back if the feed
@@ -246,34 +260,20 @@ export class PetComposer extends Composer<MyContext> {
 
     let fish: HeldFish | null = null;
     if (action === "feed" && fishFeeding) {
-      fish = await this.storage.takeFish(chatId, ctx.from.id, FISH_SIZES[match[3] ?? "m"] ?? "medium", `pet:${petId}`);
+      fish = await this.storage.takeFish(chatId, ctx.from.id, FISH_SIZES[match[3] ?? "m"] ?? "medium", `pet:${petId}`, "eaten", "legal");
       if (!fish) {
         const { pets, eulogies } = await this.storage.getPet(chatId);
         const pet = pets.find((p) => p.id === petId);
         await ctx.answerCallbackQuery({ text: emptyBucketMessage(pet?.name ?? "The pet"), show_alert: true });
-        await this.postEulogies(ctx.api, chatId, eulogies);
+        await postPetEulogies(ctx.api, chatId, eulogies);
         return;
       }
     }
 
-    let result: Awaited<ReturnType<StorageService["interactWithPet"]>>;
-    try {
-      result = await this.storage.interactWithPet(chatId, {
-        petId,
-        action,
-        userId: ctx.from.id,
-        firstName: ctx.from.first_name,
-        feedAmount: fish ? foodForFish(fish.weight) : PET_CONFIG.FEED_AMOUNT,
-      });
-    } catch (err) {
-      if (fish) {
-        await this.refundFish(chatId, fish);
-      }
-      throw err;
-    }
-    if (fish && result.result !== "OK" && result.result !== "OVERFED") {
-      await this.refundFish(chatId, fish);
-    }
+    const who = { petId, userId: ctx.from.id, firstName: ctx.from.first_name };
+    const result = fish
+      ? await feedPetFish(this.storage, chatId, { ...who, fish })
+      : await this.storage.interactWithPet(chatId, { ...who, action, feedAmount: PET_CONFIG.FEED_AMOUNT });
 
     switch (result.result) {
       case "STALE":
@@ -281,7 +281,7 @@ export class PetComposer extends Composer<MyContext> {
         return;
       case "GONE":
         await ctx.answerCallbackQuery({ text: "Too late." });
-        await this.postEulogy(ctx.api, ctx.chat.id, result.eulogy);
+        await postPetEulogies(ctx.api, ctx.chat.id, [result.eulogy]);
         return;
       case "KILLED": {
         const news = await recordMuseumEvent(this.storage, chatId, { kind: "pet_crash", userId: ctx.from.id, firstName: ctx.from.first_name });
@@ -289,7 +289,7 @@ export class PetComposer extends Composer<MyContext> {
           text: withTrophyLines(`🚗💥 ${result.eulogy.name} crashed the car and died. The car curse is real.`, news.lines),
           show_alert: true,
         });
-        await this.postEulogy(ctx.api, ctx.chat.id, result.eulogy);
+        await postPetEulogies(ctx.api, ctx.chat.id, [result.eulogy]);
         await postMuseumNews(ctx.api, chatId, ctx.callbackQuery?.message?.message_thread_id ?? null, news.posts);
         return;
       }
@@ -333,11 +333,6 @@ export class PetComposer extends Composer<MyContext> {
         return;
       }
     }
-  }
-
-  // A lost fish is better than a broken tap, so a failed refund is only logged.
-  private async refundFish(chatId: number, fish: HeldFish) {
-    await this.storage.returnFish(chatId, fish.id).catch((err) => console.error("returnFish failed", fish, err));
   }
 
   // Replies to the card the button was on, quoting just the pet's title, so the reply preview shows
@@ -386,9 +381,9 @@ export class PetComposer extends Composer<MyContext> {
     }
     const name = String(ctx.match ?? "").trim();
     const result = await this.storage.killPet(ctx.chat.id, name || undefined);
-    await this.postEulogies(ctx.api, ctx.chat.id, result.eulogies);
+    await postPetEulogies(ctx.api, ctx.chat.id, result.eulogies);
     if ("eulogy" in result) {
-      await this.postEulogy(ctx.api, ctx.chat.id, result.eulogy);
+      await postPetEulogies(ctx.api, ctx.chat.id, [result.eulogy]);
     } else if ("needsName" in result) {
       await replyToMessage(ctx, `Which one? /petkill <name>, out of: ${result.pets.join(", ")}.`);
     } else if (name) {
@@ -416,30 +411,12 @@ export class PetComposer extends Composer<MyContext> {
     });
   }
 
-  private async postEulogy(api: Api, chatId: number, eulogy: PetEulogy) {
-    await api.sendMessage(chatId, formatEulogy(eulogy), {
-      parse_mode: "HTML",
-      ...(eulogy.threadId !== null && { message_thread_id: eulogy.threadId }),
-    });
-  }
-
-  // One message per death, in the order they happened.
-  private async postEulogies(api: Api, chatId: number, eulogies: PetEulogy[]) {
-    for (const eulogy of eulogies) {
-      await this.postEulogy(api, chatId, eulogy);
-    }
-  }
-
   /** Driven by main.ts's scheduled() handler, every hour. */
 
   // Settles every chat's pets (catching deaths nobody's been around to notice), then posts whatever's due:
-  // eulogies, and each pet's "it's dying" warning (with that pet's card buttons attached — no "◀ All pets",
-  // since a warning is its own message, not the switcher). Chats with the feature switched off get their
-  // pets frozen instead — see the Pet DO's freeze().
+  // eulogies. Chats with the feature switched off get their pets frozen instead — see the Pet DO's freeze().
   async runHourlyCheck(api: Api): Promise<void> {
     const chatIds = await this.storage.listPetChats();
-    const { hour } = easternParts(new Date());
-    const awake = hour >= PET_CONFIG.WARN_FROM_HOUR_ET && hour < PET_CONFIG.WARN_UNTIL_HOUR_ET;
 
     for (const chatId of chatIds) {
       // One chat failing (e.g. the bot was removed from it) shouldn't skip every chat after it.
@@ -449,23 +426,46 @@ export class PetComposer extends Composer<MyContext> {
           await this.storage.freezePet(chatId);
           continue;
         }
-        const { pets, eulogies, warnings } = await this.storage.tickPet(chatId, awake);
-        await this.postEulogies(api, chatId, eulogies);
-        for (const { petId, warning } of warnings) {
-          const pet = pets.find((p) => p.id === petId);
-          if (!pet) {
-            continue;
-          }
-          await api.sendMessage(chatId, formatWarning(pet, warning), {
-            parse_mode: "HTML",
-            reply_markup: cardKeyboard(pet, features.fishing.enabled, false),
-            ...(pet.threadId !== null && { message_thread_id: pet.threadId }),
-          });
-        }
+        const { eulogies } = await this.storage.tickPet(chatId);
+        await postPetEulogies(api, chatId, eulogies);
       } catch (err) {
         console.error(err);
       }
     }
+  }
+}
+
+// The one feed from a fish, for the card's Feed buttons and the Black Market's Stash (see api.ts): the caller has already
+// taken the fish with its own filter, marked eaten. Asks the pet with foodForFish's worth of food, and puts the fish back
+// unless the pet ate it (OK or OVERFED): a cooldown, a stale card, a pet that just died. On an error it puts the fish
+// back, then rethrows.
+export async function feedPetFish(
+  storage: StorageService,
+  chatId: number,
+  input: { petId: number; userId: number; firstName: string; fish: HeldFish }
+): Promise<PetInteractResult> {
+  const { fish, ...who } = input;
+  let result: PetInteractResult;
+  try {
+    result = await storage.interactWithPet(chatId, { ...who, action: "feed", feedAmount: foodForFish(fish.weight) });
+  } catch (err) {
+    await storage.giveBackFish(chatId, [fish]);
+    throw err;
+  }
+  if (result.result !== "OK" && result.result !== "OVERFED") {
+    await storage.giveBackFish(chatId, [fish]);
+  }
+  return result;
+}
+
+// One message per death, in the order they happened, into the pet's own topic. For anything that settles the pets (a
+// lookup can find one died since the last look, and returns its eulogy exactly once), here and on the store page.
+export async function postPetEulogies(api: Api, chatId: number, eulogies: PetEulogy[]): Promise<void> {
+  for (const eulogy of eulogies) {
+    await api.sendMessage(chatId, formatEulogy(eulogy), {
+      parse_mode: "HTML",
+      ...(eulogy.threadId !== null && { message_thread_id: eulogy.threadId }),
+    });
   }
 }
 
@@ -530,7 +530,7 @@ function cardKeyboard(pet: PetStatus, fishFeeding: boolean, allPets: boolean): I
 }
 
 // The tapper's own pop-up, in second person. Plain text: Telegram pop-ups don't render HTML.
-function actionPopup(pet: PetStatus): string {
+export function actionPopup(pet: PetStatus): string {
   const { kind, food, trick } = pet.lastAction!;
   const name = pet.name;
   const popups: Record<PetAction, () => string> = {
@@ -629,7 +629,7 @@ function parkingMessage(pet: PetStatus, by: string): string {
   ]);
 }
 
-function overfedMessage(pet: PetStatus, by: string): string {
+export function overfedMessage(pet: PetStatus, by: string): string {
   const name = `<b>${escapeHtml(pet.name)}</b>`;
   const who = escapeHtml(by);
   return random([
@@ -663,10 +663,6 @@ function moodLine(pet: PetStatus): string {
     return `${name} is thriving.`;
   }
   return `${name} is doing fine, all things considered.`;
-}
-
-function formatWarning(pet: PetStatus, warning: PetWarning): string {
-  return `☠️ ${petTitle(pet)} hasn't eaten in a long time. It has about ${warning.hoursLeft} hour${warning.hoursLeft === 1 ? "" : "s"} left.`;
 }
 
 // The pet begging in someone's /fish reply (see fishing.ts), when it's hungry or lonely — the only nudge
@@ -773,7 +769,8 @@ function formatLifespan(seconds: number): string {
   return `${days} days`;
 }
 
-function cooldownMessage(name: string, action: PetInput): string {
+// The tapper's cooldown pop-up (also the Stash's feed refusal on the store page). Plain text.
+export function cooldownMessage(name: string, action: PetInput): string {
   return random(
     {
       feed: [`You fed ${name} recently. Give someone else a turn!`, `${name} is still chewing your last meal. Let someone else have a go!`],

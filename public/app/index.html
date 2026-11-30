@@ -7,7 +7,7 @@
     <title>The Lake</title>
     <!-- Telegram's Mini App script: sets window.Telegram.WebApp and the --tg-theme-* CSS variables. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="app.css?v=2b8a7f7bcd" />
+    <link rel="stylesheet" href="app.css?v=8f37264039" />
   </head>
   <body>
     <main id="app" class="app">
@@ -41,8 +41,11 @@
             </div>
           </div>
           <p class="demand" id="demand" hidden></p>
-          <!-- When the next fishing day starts (sunrise where the chat fishes), in the viewer's own time, with a countdown. -->
+          <!-- When the next fishing day starts (sunrise where the chat fishes), in the viewer's own time, with a countdown.
+               While the warden is watching you, the hot line instead. -->
           <p class="dawn" id="dawn" hidden></p>
+          <!-- The warden's one-time notices (trail lost, a tip's reward, ...), kept while the page is open. -->
+          <ul class="warden-notices" id="warden-notices" hidden></ul>
         </header>
         <p class="message place-message" id="store-off" hidden>Fishing is off in this chat, so there's nothing to sell or buy.</p>
 
@@ -149,6 +152,21 @@
               </div>
             </div>
           </section>
+
+          <!-- 📞 The tip line (docs/poaching-execution.md, slice 5). Hidden until the state has a tipLine block (it's null
+               with poaching off), then shown to everyone. A dropdown of the people on the leaderboard but you (those who fished today first); picking one
+               makes the bottom button call it in. Once you've called today (or before you've caught anything), the
+               dropdown goes and a line says why. The answer is the server's, and the same whoever you pick. -->
+          <section class="section" id="tip-section" aria-labelledby="tip-heading" hidden>
+            <h2 class="section-title" id="tip-heading">📞 Call the warden</h2>
+            <div class="compose" id="tip-box">
+              <p class="compose-intro">
+                Seen someone up to no good? Leave the warden an anonymous tip. One call a day.
+              </p>
+              <p class="tip-closed" id="tip-closed" hidden></p>
+              <select class="tip-select" id="tip-candidates" aria-label="Who to call in a tip on"></select>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -159,50 +177,117 @@
           <h1 class="title" id="museum-title">🏛️ Museum</h1>
         </header>
 
-        <!-- Titles you hold right now (the server only sends those: a title is a mystery until you have one). Hidden when
-             you hold none. Tap one to pin its emoji. -->
-        <section class="section" id="titles-section" aria-labelledby="titles-heading" hidden>
-          <h2 class="section-title" id="titles-heading">👑 Titles</h2>
-          <p class="section-sub" id="title-detail" aria-live="polite"></p>
-          <ul class="tiles titles-grid" id="titles"></ul>
+        <!-- Shown until the Museum's data arrives (GET /app/api/museum), or the error when it didn't. -->
+        <p class="empty" id="museum-loading" role="status" hidden>Loading…</p>
+
+        <!-- The Museum's three tabs (MUSEUM_TABS in app.js): only the selected one's panel shows. -->
+        <div class="subtabs" id="museum-tabs"></div>
+
+        <div id="museum-tab-trophies">
+          <!-- Titles you hold right now (the server only sends those: a title is a mystery until you have one). Hidden when
+               you hold none. Tap one to pin its emoji. -->
+          <section class="section" id="titles-section" aria-labelledby="titles-heading" hidden>
+            <h2 class="section-title" id="titles-heading">👑 Titles</h2>
+            <p class="section-sub" id="title-detail" aria-live="polite"></p>
+            <ul class="tiles titles-grid" id="titles"></ul>
+          </section>
+
+          <section class="section" aria-labelledby="trophies-heading">
+            <h2 class="section-title" id="trophies-heading">🏅 Your trophies <span class="count" id="trophies-count"></span></h2>
+            <!-- How to earn the selected trophy, or a hint to tap one. -->
+            <p class="section-sub" id="trophy-detail" aria-live="polite"></p>
+            <ul class="tiles" id="trophies"></ul>
+            <!-- Only when there are more than TROPHIES_SHOWN: shows every trophy, and back. -->
+            <button type="button" class="more" id="trophies-more" hidden></button>
+          </section>
+
+          <!-- 🦹 Lawless trophies, their own group after the rest. Only a viewer who has unlocked the Black Market gets them
+               (the server sends them to nobody else), so it's hidden when there are none. They never pin. -->
+          <section class="section" id="lawless-section" aria-labelledby="lawless-heading" hidden>
+            <h2 class="section-title" id="lawless-heading">🦹 Lawless <span class="count" id="lawless-count"></span></h2>
+            <p class="section-sub" id="lawless-detail" aria-live="polite"></p>
+            <ul class="tiles" id="lawless"></ul>
+            <button type="button" class="more" id="lawless-more" hidden></button>
+          </section>
+        </div>
+
+        <div id="museum-tab-leaderboard" hidden>
+          <section class="section" id="leaderboard-section" aria-labelledby="leaderboard-heading" hidden>
+            <h2 class="section-title" id="leaderboard-heading">🎣 Leaderboard <span class="count" id="leaderboard-window"></span></h2>
+            <ul class="list" id="leaderboard"></ul>
+            <p class="empty" id="leaderboard-empty" hidden>Nobody's caught anything yet.</p>
+          </section>
+
+          <section class="section" id="records-section" aria-labelledby="records-heading" hidden>
+            <h2 class="section-title" id="records-heading">📏 Record wall <span class="count" id="records-count"></span></h2>
+            <ul class="list" id="records"></ul>
+            <!-- Only when there are more than RECORDS_SHOWN: expands the wall to every record, and back. -->
+            <button type="button" class="more" id="records-more" hidden></button>
+          </section>
+
+          <!-- 🚨 The crime blotter: anonymous chat-wide totals, this month and all time, and last month's Public Enemy
+               (never a name). Hidden with poaching off, or while there's nothing to report. -->
+          <section class="section" id="blotter-section" aria-labelledby="blotter-heading" hidden>
+            <h2 class="section-title" id="blotter-heading">🚨 Crime blotter</h2>
+            <p class="section-sub">Anonymous, chat-wide totals.</p>
+            <ul class="list" id="blotter"></ul>
+            <p class="section-sub" id="blotter-enemy" hidden></p>
+          </section>
+
+          <!-- 🗄️ Fish the warden seized, newest first, with who they were seized from. Hidden when empty. -->
+          <section class="section" id="evidence-section" aria-labelledby="evidence-heading" hidden>
+            <h2 class="section-title" id="evidence-heading">🗄️ Evidence room <span class="count" id="evidence-count"></span></h2>
+            <ul class="list" id="evidence"></ul>
+            <button type="button" class="more" id="evidence-more" hidden></button>
+          </section>
+        </div>
+
+        <div id="museum-tab-collections" hidden>
+          <section class="section" aria-labelledby="collections-heading">
+            <h2 class="section-title" id="collections-heading">🏛️ Collections <span class="count" id="collections-count"></span></h2>
+            <p class="bucket-note" id="donate-off" hidden>Fishing is off in this chat, so the museum isn't taking donations.</p>
+            <div class="collections" id="collections"></div>
+          </section>
+
+          <section class="section" id="junk-section" aria-labelledby="junk-heading" hidden>
+            <h2 class="section-title" id="junk-heading">🗑️ Junk drawer <span class="count" id="junk-count"></span></h2>
+            <ul class="list" id="junk"></ul>
+          </section>
+
+          <section class="section" id="guide-section" aria-labelledby="guide-heading" hidden>
+            <h2 class="section-title" id="guide-heading">📖 Field guide <span class="count" id="guide-count"></span></h2>
+            <ul class="tiles guide" id="guide"></ul>
+          </section>
+        </div>
+      </div>
+
+      <!-- 🕶️ The Black Market (see docs/poaching-execution.md, slice 4). Only for a viewer who has unlocked it: nobody
+           else gets a pill, and a link to it opens the store. Tapping a Stash fish opens its chips (fence it, feed it to a
+           pet) under it, and the bottom button does the picked one. One row under the list fences the whole Stash. -->
+      <div class="place" id="place-black_market" role="tabpanel" aria-labelledby="market-title" hidden>
+        <header class="place-header">
+          <h1 class="title" id="market-title">🕶️ Black Market</h1>
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-label">Your beans</span>
+              <span class="stat-value" id="market-balance"></span>
+            </div>
+          </div>
+          <!-- The warden's hot line, while you're being watched. -->
+          <p class="dawn hot" id="market-hot" hidden></p>
+          <!-- The server's words about the fence today ("The fence is eager to move these."). -->
+          <ul class="warden-notices" id="market-lines" hidden></ul>
+        </header>
+
+        <section class="section" aria-labelledby="stash-heading">
+          <h2 class="section-title" id="stash-heading">🌙 Stash <span class="count" id="stash-count"></span></h2>
+          <ul class="list" id="stash"></ul>
+          <p class="empty" id="stash-empty" hidden>Nothing to move.</p>
         </section>
 
-        <section class="section" aria-labelledby="trophies-heading">
-          <h2 class="section-title" id="trophies-heading">🏅 Your trophies <span class="count" id="trophies-count"></span></h2>
-          <!-- How to earn the selected trophy, or a hint to tap one. -->
-          <p class="section-sub" id="trophy-detail" aria-live="polite"></p>
-          <ul class="tiles" id="trophies"></ul>
-          <!-- Only when there are more than TROPHIES_SHOWN: shows every trophy, and back. -->
-          <button type="button" class="more" id="trophies-more" hidden></button>
-        </section>
-
-        <section class="section" aria-labelledby="collections-heading">
-          <h2 class="section-title" id="collections-heading">🏛️ Collections <span class="count" id="collections-count"></span></h2>
-          <p class="bucket-note" id="donate-off" hidden>Fishing is off in this chat, so the museum isn't taking donations.</p>
-          <div class="collections" id="collections"></div>
-        </section>
-
-        <section class="section" id="junk-section" aria-labelledby="junk-heading" hidden>
-          <h2 class="section-title" id="junk-heading">🗑️ Junk drawer <span class="count" id="junk-count"></span></h2>
-          <ul class="list" id="junk"></ul>
-        </section>
-
-        <section class="section" id="leaderboard-section" aria-labelledby="leaderboard-heading" hidden>
-          <h2 class="section-title" id="leaderboard-heading">🎣 Leaderboard <span class="count" id="leaderboard-window"></span></h2>
-          <ul class="list" id="leaderboard"></ul>
-          <p class="empty" id="leaderboard-empty" hidden>Nobody's caught anything yet.</p>
-        </section>
-
-        <section class="section" id="records-section" aria-labelledby="records-heading" hidden>
-          <h2 class="section-title" id="records-heading">📏 Record wall <span class="count" id="records-count"></span></h2>
-          <ul class="list" id="records"></ul>
-          <!-- Only when there are more than RECORDS_SHOWN: expands the wall to every record, and back. -->
-          <button type="button" class="more" id="records-more" hidden></button>
-        </section>
-
-        <section class="section" id="guide-section" aria-labelledby="guide-heading" hidden>
-          <h2 class="section-title" id="guide-heading">📖 Field guide <span class="count" id="guide-count"></span></h2>
-          <ul class="tiles guide" id="guide"></ul>
+        <section class="section" id="goods-section" aria-labelledby="goods-heading" hidden>
+          <h2 class="section-title" id="goods-heading">🧳 Goods</h2>
+          <ul class="list" id="goods"></ul>
         </section>
       </div>
       <!-- Which build this is (the script's content hash), to tell a stale cached page from a new one. -->
@@ -217,6 +302,6 @@
       <button type="button" class="mock-main" id="mock-main"></button>
     </div>
 
-    <script src="app.js?v=9f2fe1c5ad"></script>
+    <script src="app.js?v=1b98535624"></script>
   </body>
 </html>

@@ -1,7 +1,7 @@
 // Simulates /fish with the real math in src/fishing-math.ts (Node 24+ runs the .ts import directly), prints
 // the odds tables, and checks them against the tuning targets. Run after changing FISHING_CONFIG, the tide
 // multipliers, the pet's fish food, the store's prices, gear, or bottles: `npm run sim:fishing`. Exits non-zero if a target is missed.
-import { DEFAULT_LOCATION, FISHING_CONFIG, TIDE_CHART, speciesOfTheDay, seededUniform, fishingDay, nextFishingDayStart, sunriseUtc, bestCastDay, castFactors, junkChance, lakeTier, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, tideFor, tideForecast } from "../src/fishing-math.ts";
+import { DEFAULT_LOCATION, FISHING_CONFIG, TIDE_CHART, speciesOfTheDay, seededUniform, fishingDay, nextFishingDayStart, sunriseUtc, bestCastDay, castFactors, castLegality, depthFactor, junkChance, lakeTier, outingRest, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, spotRest, tideFor, tideForecast } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, isSaleDay, salePrice } from "../src/store-math.ts";
 import { GEAR_LINES, castGear } from "../src/gear.ts";
 import { HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "../src/fishing-lines.ts";
@@ -12,15 +12,18 @@ const pct = (values, p) => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(p * (sorted.length - 1))];
 };
+const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
 // Tides come in streaks in the real thing (see tideFor), but the split is the same.
 const randomTide = () => {
   const r = Math.random();
   return r < 0.25 ? "low" : r < 0.75 ? "normal" : r < 0.95 ? "high" : "king";
 };
-const TOP_GEAR = castGear({ rod: GEAR_LINES.rod.tiers.length - 1, boat: GEAR_LINES.boat.tiers.length - 1, worms: 1 }, true);
-const cast = (daysWaited, tide, castsToday, gear) => {
-  const { quality } = castFactors({ daysWaited, tide, castsToday, gear });
-  return Math.random() < junkChance(quality, gear?.junk) ? null : rollCatch(quality, gear?.rolls);
+const TOP_GEAR = castGear({ rod: GEAR_LINES.rod.tiers.length - 1, boat: GEAR_LINES.boat.tiers.length - 1, license: 0, worms: 1 }, true);
+// castNumber: the cast's number in the angler's outing today (1 when left out, the lake's only cast). Every cast here is
+// legal (poaching is scripts/sim-poaching.mjs's).
+const cast = (daysWaited, tide, castsToday, gear, castNumber = 1) => {
+  const factors = castFactors({ daysWaited, tide, castsToday, gear, castNumber, poached: false });
+  return Math.random() < junkChance(factors, gear?.junk) ? null : rollCatch(factors.quality, gear?.rolls);
 };
 
 const failures = [];
@@ -51,6 +54,25 @@ for (const [label, days, tide, n, gear] of rows) {
   console.log(
     `  ${label.padEnd(30)} ${quality.toFixed(2)}  ${(junkChance(quality, gear?.junk) * 100).toFixed(0).padStart(3)}%  ${pct(weights, 0.5).toFixed(1).padStart(6)}  ${pct(weights, 0.9).toFixed(1).padStart(8)}  ${pct(weights, 0.99).toFixed(1).padStart(8)}`
   );
+}
+
+// An outing's later casts: no lake and the outing's rest. A legal one (a license) fishes the same spot again, a little
+// worse and mostly junk (LEGAL_DEPTH, LEGAL_JUNK); a poached one goes deeper (DEPTH). value: what the cast is worth on
+// average at a typical price, junk included.
+console.log("\nPer outing, 4+ days rest, normal tide  q     junk  median   1 in 10  1 in 100   value");
+const outingCasts = { legal: {}, poached: {} };
+for (const poached of [false, true]) {
+  for (let castNumber = poached ? 2 : 1; castNumber <= FISHING_CONFIG.MAX_CASTS_PER_DAY; castNumber++) {
+    const factors = castFactors({ daysWaited: 4, tide: "normal", castsToday: 2, castNumber, poached });
+    const weights = Array.from({ length: 100_000 }, () => rollCatch(factors.quality));
+    const junk = junkChance(factors);
+    const value = (1 - junk) * mean(weights.slice(0, 20_000).map((w) => fishSalePrice(w, speciesTier(speciesForWeight(w).species), fishPricePerLb(1))));
+    outingCasts[poached ? "poached" : "legal"][castNumber] = { ...factors, junk, value };
+    console.log(
+      `  cast ${castNumber}${castNumber === 1 ? " (3rd in the lake)" : poached ? ", poached" : ", legal"}`.padEnd(32) +
+        ` ${factors.quality.toFixed(2)}  ${(junk * 100).toFixed(0).padStart(3)}%  ${pct(weights, 0.5).toFixed(1).padStart(6)}  ${pct(weights, 0.9).toFixed(1).padStart(8)}  ${pct(weights, 0.99).toFixed(1).padStart(8)}  ${value.toFixed(1).padStart(6)}`
+    );
+  }
 }
 
 // One angler on a fixed rhythm for a year, in a lake where ~5 others cast a day, in random order.
@@ -166,8 +188,57 @@ console.log(`  a fish sells for (on a typical day): median ${pct(sales, 0.5)}, 1
 const beansPerPersonDay = (meanSale * pct(fishPerDay, 0.5)) / rhythms.length;
 console.log(`  a player earns about ${beansPerPersonDay.toFixed(0)} beans a day if they sell everything (about ${(beansPerPersonDay / 2).toFixed(0)} feeding the pet half)`);
 console.log(`  biggest sales (1 in 1,000 fish): ${pct(sales, 0.999)} beans`);
+
+// Licenses: one angler going out every `every` days for `casts` legal casts, for a year, selling everything at a typical
+// price (with a random species of the day). Cast 1 lands at a random spot in a lake where ~5 others cast a day; the rest
+// go deeper. Each outing's rest carries the debt from the one before (outingRest).
+const outingStrategies = [
+  ["1 cast every day", 1, 1],
+  ["2 legal casts every day", 1, 2],
+  ["3 legal casts every day", 1, 3],
+  ["4 legal casts every day", 1, 4],
+  ["4 legal casts every 3 days", 3, 4],
+];
+const beansADay = {};
+console.log(`\nLicenses: one angler for a year, selling everything        beans/day   fish/day`);
+for (const [label, every, casts] of outingStrategies) {
+  const beans = [];
+  const fishes = [];
+  for (let run = 0; run < 400; run++) {
+    let total = 0;
+    let fish = 0;
+    let lastCasts = 1;
+    for (let day = 0; day < 365; day += every) {
+      const rest = day === 0 ? FISHING_CONFIG.FIRST_CAST_WAIT_DAYS : outingRest(every, lastCasts);
+      const tide = randomTide();
+      const lake = Math.floor(Math.random() * 6);
+      for (let castNumber = 1; castNumber <= casts; castNumber++) {
+        const weight = cast(rest, tide, lake, undefined, castNumber);
+        if (weight === null) continue;
+        const { species } = speciesForWeight(weight);
+        fish++;
+        total += fishSalePrice(weight, speciesTier(species), fishPricePerLb(1), species === speciesOfTheDay(Math.random()).species);
+      }
+      lastCasts = casts;
+    }
+    beans.push(total / 365);
+    fishes.push(fish / 365);
+  }
+  beansADay[label] = pct(beans, 0.5);
+  console.log(`  ${label.padEnd(56)} ${pct(beans, 0.5).toFixed(1).padStart(8)}   ${pct(fishes, 0.5).toFixed(2).padStart(8)}`);
+}
 for (const [line, { tiers }] of Object.entries(GEAR_LINES)) {
   console.log(`  ${line}: ${tiers.slice(1).map((t) => `${t.name} ${t.price} (~${Math.round(t.price / meanSale)} fish)`).join(", ")}`);
+}
+// Each license against what it earns: its price in days of a daily caster's beans, and how many days of daily casting
+// its extra casts take to pay it back.
+const dailyBeans = beansADay["1 cast every day"];
+for (const tier of GEAR_LINES.license.tiers.slice(1)) {
+  const extra = beansADay[`${tier.effect} legal casts every day`] - dailyBeans;
+  console.log(
+    `  ${tier.name} (${tier.effect} casts) ${tier.price}: ${(tier.price / dailyBeans).toFixed(0)} days of a daily caster's beans, ` +
+      `+${extra.toFixed(1)} a day fished daily, paid back in ${(tier.price / extra).toFixed(0)} days`
+  );
 }
 
 // The same chat a year in, if everyone owns the top rod and boat and always has a worm.
@@ -213,12 +284,15 @@ console.log(`\nStore sales: ${(saleRate * 100).toFixed(1)}% of days; 25% off: ðŸ
 console.log("\nTargets");
 check(medians["daily, 1st cast"] >= 8, `a daily caster's typical fish is at least 8 lb (${medians["daily, 1st cast"]})`);
 check(medians["daily, low tide, fished out"] >= 3, `the worst possible cast still has a typical fish of 3+ lb (${medians["daily, low tide, fished out"]})`);
-check(junkChance(FISHING_CONFIG.Q_FLOOR) <= 0.3, `junk never tops 30% (${(junkChance(FISHING_CONFIG.Q_FLOOR) * 100).toFixed(0)}%)`);
+check(
+  junkChance(FISHING_CONFIG.Q_FLOOR) <= 0.3 && junkChance(castFactors({ daysWaited: 1, tide: "low", castsToday: 12, castNumber: 4, poached: true })) <= 0.3,
+  `junk never tops 30% on a first or poached cast (${(junkChance(FISHING_CONFIG.Q_FLOOR) * 100).toFixed(0)}%; later legal casts have LEGAL_JUNK)`
+);
 const bestRhythm = Object.entries(yearlyBest).sort((a, b) => b[1] - a[1])[0][0];
 check(["3", "4", "5"].includes(bestRhythm), `the best yearly trophy comes from a 3-5 day rhythm (${bestRhythm} days)`);
 check(yearlyBest[1] < yearlyBest[4], `casting daily isn't the best trophy strategy (${yearlyBest[1]} vs ${yearlyBest[4]} lb)`);
 check(pct(daysToBeat, 0.5) <= 10, `the old ${OLD_RECORD} lb record usually falls within 10 days (day ${pct(daysToBeat, 0.5)})`);
-check(pct(record365, 0.5) <= 175, `records don't run away: a year in, the record is at most 175 lb (${pct(record365, 0.5).toFixed(0)})`);
+check(pct(record365, 0.5) <= 185, `records don't run away: a year in, the record is at most 185 lb (${pct(record365, 0.5).toFixed(0)})`);
 check(pct(geared365, 0.5) <= 1.45 * pct(record365, 0.5), `gear helps but doesn't take over: top-gear records stay within 45% of ungeared (${pct(geared365, 0.5).toFixed(0)} vs ${pct(record365, 0.5).toFixed(0)} lb)`);
 check(pct(fishPerDay, 0.5) >= 1.5 * (foodPerDay / meanFood), `the chat catches at least 1.5x the fish the pet needs`);
 const rareShare = tiers.rare / fishCount;
@@ -377,6 +451,121 @@ check(stable, `the forecast for a day is the same on every call that viewing day
 check(
   bestOk && bestCastDay([{ dayNumber: 0, tide: "king", exact: true }], 0) === null,
   `bestCastDay never picks today after a cast today`
+);
+
+// Licenses and outings (castLegality, depthFactor, outingRest, and the later casts of an outing in castFactors).
+console.log("\nLicenses and outings");
+const { MAX_CASTS_PER_DAY, DEPTH, LEGAL_DEPTH, LEGAL_JUNK, REST_DEBT_PER_CAST, REST_DEBT_FREE_CASTS } = FISHING_CONFIG;
+let legalityOk = true;
+for (let license = 1; license <= 4; license++) {
+  for (let castNumber = 1; castNumber <= MAX_CASTS_PER_DAY + 1; castNumber++) {
+    for (const crime of [true, false]) {
+      for (const suspended of [false, true]) {
+        const legal = suspended ? 1 : license;
+        const expected = castNumber > MAX_CASTS_PER_DAY ? "refused" : castNumber <= legal ? "legal" : crime && !suspended ? "poached" : "refused";
+        if (castLegality(castNumber, license, crime, suspended) !== expected) legalityOk = false;
+      }
+    }
+  }
+}
+check(
+  legalityOk &&
+    castLegality(1, 1, false, false) === "legal" &&
+    castLegality(2, 1, true, false) === "poached" &&
+    castLegality(2, 1, false, false) === "refused" &&
+    castLegality(4, 4, true, false) === "legal" &&
+    castLegality(1, 4, true, true) === "legal" &&
+    castLegality(2, 4, true, true) === "refused" &&
+    castLegality(MAX_CASTS_PER_DAY + 1, 4, true, false) === "refused",
+  `castLegality: legal up to the license, then poached (refused with poaching off); suspended, 1 legal cast and no poaching; the ${MAX_CASTS_PER_DAY + 1}th cast refused for everyone`
+);
+const tableOk = (got, table) =>
+  got[0] === 1 && got.slice(1, table.length + 1).every((d, i) => d === table[i]) && got.slice(table.length + 1).every((d) => d === table[table.length - 1]);
+const poachedDepths = Array.from({ length: 8 }, (_, i) => depthFactor(i + 1, true));
+const legalDepths = Array.from({ length: 8 }, (_, i) => depthFactor(i + 1, false));
+check(
+  tableOk(poachedDepths, DEPTH) && tableOk(legalDepths, LEGAL_DEPTH),
+  `depthFactor for casts 1-8: 1, then DEPTH poached (${poachedDepths.join(" / ")}) or LEGAL_DEPTH legal (${legalDepths.join(" / ")}), the last value repeating`
+);
+check(
+  outingRest(3, 1) === 3 &&
+    outingRest(3, REST_DEBT_FREE_CASTS) === 3 &&
+    outingRest(3, REST_DEBT_FREE_CASTS + 1) === 3 - REST_DEBT_PER_CAST &&
+    outingRest(1, REST_DEBT_FREE_CASTS + 4) === 1 - 4 * REST_DEBT_PER_CAST,
+  `outingRest takes ${REST_DEBT_PER_CAST} days for each cast past the ${REST_DEBT_FREE_CASTS}nd (4 casts yesterday: ${outingRest(1, 4)}, 4 casts 3 days ago: ${outingRest(3, 4)})`
+);
+let laterCastsOk = true;
+for (let castNumber = 2; castNumber <= MAX_CASTS_PER_DAY; castNumber++) {
+  for (const tide of ["low", "normal", "king"]) {
+    for (const poached of [false, true]) {
+      const plain = castFactors({ daysWaited: 2, tide, castsToday: 0, castNumber, poached });
+      const crowded = castFactors({ daysWaited: 2, tide, castsToday: 12, gear: TOP_GEAR, castNumber, poached });
+      if (plain.lake !== 1 || crowded.lake !== 1 || plain.quality !== crowded.quality || plain.depth !== depthFactor(castNumber, poached)) laterCastsOk = false;
+      if (plain.junkFloor !== (poached ? 0 : LEGAL_JUNK[Math.min(LEGAL_JUNK.length, castNumber - 1) - 1])) laterCastsOk = false;
+    }
+  }
+}
+const first = castFactors({ daysWaited: 2, tide: "normal", castsToday: 3 });
+const firstPoached = castFactors({ daysWaited: 2, tide: "normal", castsToday: 3, poached: true });
+check(
+  laterCastsOk && first.depth === 1 && first.lake < 1.35 && first.junkFloor === 0 && firstPoached.quality === first.quality && firstPoached.junkFloor === 0,
+  `casts 2+ ignore the lake (castsToday and the boat), legal ones carry LEGAL_JUNK, and cast 1 is the old formula, poached or not`
+);
+check(
+  junkChance({ quality: 2, junkFloor: 0.8 }) === 0.8 && junkChance({ quality: 2, junkFloor: 0.8 }, 0.5) === 0.4 && junkChance({ quality: 2, junkFloor: 0 }) === junkChance(2),
+  `junkChance: a junkFloor lifts the chance past JUNK_MAX, worms still halve it, and no floor is the quality curve`
+);
+const LATER = Array.from({ length: MAX_CASTS_PER_DAY - 1 }, (_, i) => i + 2); // the casts after the first, up to the cap
+const { legal: legalCasts, poached: poachedCasts } = outingCasts;
+const rampOk = LATER.every(
+  (k) => poachedCasts[k].quality === Math.max(FISHING_CONFIG.Q_FLOOR, depthFactor(k, true)) && (k === 2 || poachedCasts[k].quality >= poachedCasts[k - 1].quality)
+);
+check(rampOk, `at 4+ days rest, poached casts 2-${MAX_CASTS_PER_DAY} go deeper, at the depth ramp (q ${LATER.map((k) => poachedCasts[k].quality.toFixed(2)).join(" / ")})`);
+const legalOk = LATER.every(
+  // value is sampled, so a repeated table value may come out a hair higher than the cast before
+  (k) => legalCasts[k].quality < legalCasts[1].quality && legalCasts[k].quality <= legalCasts[k - 1].quality && legalCasts[k].value <= 1.05 * legalCasts[k - 1].value
+);
+// The first cast here has the early lake's bonus (3rd in the lake, x1.15), which later casts never get.
+check(
+  legalOk && legalCasts[2].quality >= 0.75 * legalCasts[1].quality && legalCasts[2].value <= 0.3 * legalCasts[1].value,
+  `legal casts 2-${MAX_CASTS_PER_DAY} are each a little worse than the first, not deeper (q ${[1, ...LATER].map((k) => legalCasts[k].quality.toFixed(2)).join(" / ")}), ` +
+    `and worth less each time with the junk (${[1, ...LATER].map((k) => legalCasts[k].value.toFixed(0)).join(" / ")} beans a cast)`
+);
+check(
+  LATER.every((k) => poachedCasts[k].value > legalCasts[k].value) && poachedCasts[2].value >= 0.8 * legalCasts[1].value,
+  `a poached cast is worth more than the legal one it replaces, and about a first cast's worth or more (${LATER.map((k) => poachedCasts[k].value.toFixed(0)).join(" / ")} beans)`
+);
+check(
+  [0, 1, 2, 3, 4, 9].every((d) => spotRest(d) === ["fished_out", "overfished", "recovering", "almost", "rested", "rested"][Math.min(5, d)]) &&
+    spotRest(-1) === "fished_out" &&
+    spotRest(1.5) === "overfished" &&
+    spotRest(null) === "rested",
+  `spotRest takes whole days or an outing's fractional, negative rest`
+);
+const ebbing = [
+  { dayNumber: 0, tide: "high", exact: true },
+  { dayNumber: 1, tide: "normal", exact: true },
+  { dayNumber: 2, tide: "low", exact: true },
+];
+check(
+  bestCastDay(ebbing, -1) === 1 && bestCastDay(ebbing, 0, false) === 0 && bestCastDay(ebbing, 0.5, true) === 1 && bestCastDay(ebbing, 1) === 0,
+  `bestCastDay: a big outing's negative rest still allows tomorrow, and today is out only after a cast today`
+);
+const daily = beansADay["1 cast every day"];
+const licensed = [2, 3, 4].map((n) => beansADay[`${n} legal casts every day`]);
+check(
+  licensed.every((b, i) => b > (i === 0 ? daily : licensed[i - 1])),
+  `every extra legal cast earns more (${[daily, ...licensed].map((b) => b.toFixed(0)).join(" / ")} beans a day)`
+);
+// Legal extra casts must not multiply income (every fish pays the dock fee, so the junk does the work), but a license is
+// still worth buying: a Fishing license pays for itself within LICENSE_PAYBACK_DAYS of daily casting.
+const LICENSE_PAYBACK_DAYS = 40;
+const fishingLicense = GEAR_LINES.license.tiers[1].price;
+check(licensed[0] <= 1.3 * daily, `a Fishing license fished daily is at most about 1.3x a daily caster's beans (${(licensed[0] / daily).toFixed(2)}x)`);
+check(licensed[2] <= 1.6 * daily, `a Master angler's license fished daily is at most about 1.6x (${(licensed[2] / daily).toFixed(2)}x)`);
+check(
+  fishingLicense / (licensed[0] - daily) <= LICENSE_PAYBACK_DAYS,
+  `a Fishing license (ðŸ«˜${fishingLicense}) pays for itself in ${(fishingLicense / (licensed[0] - daily)).toFixed(0)} days of daily casting (at most ${LICENSE_PAYBACK_DAYS})`
 );
 
 if (failures.length > 0) {

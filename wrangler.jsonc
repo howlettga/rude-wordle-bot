@@ -83,7 +83,9 @@
       "name": "rude-bot-dev",
       "vars": {
         "PUBLIC_URL": "https://rude-bot-dev.howlettga.workers.dev",
-        "FISHING_LOCATION": "35.8775,-78.7875"
+        "FISHING_LOCATION": "35.8775,-78.7875",
+        // Logs one line per warden hearing; watch with `wrangler tail --env dev`. Never set this in prod.
+        "WARDEN_DEBUG": "1"
       },
       "durable_objects": {
         "bindings": [

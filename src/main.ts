@@ -61,6 +61,8 @@ export interface Env {
   // Default "lat,lon" for chats that haven't set their own with /setlocation: the fishing day turns over at sunrise
   // there (see fishingDay in fishing-math.ts). Unset or unparseable means RDU.
   FISHING_LOCATION?: string;
+  // "1" logs every warden hearing (see Fishing.wardenLog) for `wrangler tail --env dev`. Set only in env.dev.vars.
+  WARDEN_DEBUG?: string;
 }
 
 export default {
