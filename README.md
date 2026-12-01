@@ -309,7 +309,6 @@ curl "https://api.telegram.org/bot<TOKEN>/setMyCommands" \
   {"command":"fish","description":"cast a line"},
   {"command":"fishing","description":"biggest catches"},
   {"command":"store","description":"spend ya beans"},
-  {"command":"museum","description":"the chat's museum"},
   {"command":"trophies","description":"show off"},
   {"command":"adopt","description":"get a group pet"},
   {"command":"pet","description":"check on the pet"},
