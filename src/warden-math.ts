@@ -19,6 +19,7 @@
 // Nobody is ever shown heat, tiers or odds.
 import type { AwakeWindow } from "./awake-hours.js";
 import type { LakeTier } from "./fishing-math.js";
+import type { ItemId } from "./gear.js";
 
 export type HeatTier = "clean" | "person_of_interest" | "wanted" | "most_wanted";
 
@@ -38,6 +39,8 @@ export interface WardenConfig {
   RUN_ODDS: number;
   ON_THE_RUN_AWAKE_HOURS: number;
   THEFT_HEAT: number;
+  POISON_HEAT: number;
+  POISON_FEED_BAN_DAYS: number;
   MODIFIER_CAP: number;
   PRIORS_HALF_LIFE_DAYS: number;
   PRIORS_CAP: number;
@@ -93,6 +96,11 @@ export const WARDEN: WardenConfig = {
   // Stealing (see OFFENSES.theft) is a flat heat, enough on its own to make a thief wanted (the tier floor is 3): the same
   // warden, a different crime. A decayed 4 is still about 2.8 when the hot window ends, a person of interest.
   THEFT_HEAT: 4,
+
+  // Poisoning a pet (see OFFENSES.poisoning) is a flat heat, enough to make the poisoner wanted on its own (the tier floor is 3, most
+  // wanted 8). A bust bans them from feeding pets for POISON_FEED_BAN_DAYS real days (read from the offense's penalty).
+  POISON_HEAT: 6, // (guess)
+  POISON_FEED_BAN_DAYS: 7,
 
   // Every modifier on a roll together (tips, on the run) is capped at this.
   MODIFIER_CAP: 8,
@@ -157,8 +165,8 @@ export type ArrestLineKey = WardenTriggerKey | "on_the_run" | "tip_on_the_run" |
 // Ids are stored (arrests.offense): never rename them.
 // Every crime is against nature (poaching: nobody in the chat is hurt) or against a player (theft: somebody has a victim).
 // The category sets the rules in CATEGORY_RULES, so a new crime picks a category and gets all of them.
-export type OffenseId = "poaching" | "theft";
-export type OffenseCategory = "nature" | "player";
+export type OffenseId = "poaching" | "theft" | "poisoning";
+export type OffenseCategory = "nature" | "player" | "chat";
 export interface OffenseRules {
   freeFirst: boolean; // the first offense ever is free (no heat, no window), so nobody is busted for not knowing the rules
   victimTipCatches: boolean; // the victim's tip on their thief is an automatic arrest, while the thief is still watched
@@ -168,6 +176,8 @@ export interface OffenseRules {
 export const CATEGORY_RULES: Record<OffenseCategory, OffenseRules> = {
   nature: { freeFirst: true, victimTipCatches: false, fenceHoldWhileHot: false, restitution: false },
   player: { freeFirst: false, victimTipCatches: true, fenceHoldWhileHot: true, restitution: true },
+  // Against the chat as a whole (poisoning a pet): never free, nobody to tip as a victim, nothing taken to hold or give back.
+  chat: { freeFirst: false, victimTipCatches: false, fenceHoldWhileHot: false, restitution: false },
 };
 // What a fish flagged catches.stolen = 1 was taken by: a crime against a player. The fence hold and restitution read this.
 export const AGAINST_PLAYER_RULES: OffenseRules = CATEGORY_RULES.player;
@@ -187,6 +197,8 @@ export interface OffenseDef extends OffenseRules {
   heat: (ctx: OffenseContext) => number;
   penalty: {
     seize: "poached_fish" | "none";
+    seizeItems: readonly ItemId[]; // unused held goods a bust takes (rat poison, for poisoning)
+    feedBanDays: (priors: number) => number; // days a bust bans feeding pets; 0 for every other offense
     fine: (priors: number) => FineBase; // priors: decayed priors before this bust
     suspendDays: (priors: number) => number;
   };
@@ -196,6 +208,8 @@ export interface OffenseDef extends OffenseRules {
 // What a bust takes, shared by every offense: the fine (see chargeFine) and the whole Stash.
 const SHARED_PENALTY: OffenseDef["penalty"] = {
   seize: "poached_fish",
+  seizeItems: [],
+  feedBanDays: () => 0,
   fine: (priors) => ({ flat: WARDEN.FINE_PENALTY * (roundPriors(priors) + 1) }),
   suspendDays: (priors) => suspensionDays(priors),
 };
@@ -218,6 +232,16 @@ export const OFFENSES: Record<OffenseId, OffenseDef> = {
     ...CATEGORY_RULES.player,
     heat: () => WARDEN.THEFT_HEAT,
     penalty: SHARED_PENALTY,
+    tipCorrect: "watched",
+  },
+  // Feeding a pet laced fish: a flat heat, against the chat (never free, no victim tip, nothing to restitute). A bust also takes unused
+  // rat poison and bans the poisoner from feeding pets for a week.
+  poisoning: {
+    id: "poisoning",
+    against: "chat",
+    ...CATEGORY_RULES.chat,
+    heat: () => WARDEN.POISON_HEAT,
+    penalty: { ...SHARED_PENALTY, seizeItems: ["rat_poison"], feedBanDays: () => WARDEN.POISON_FEED_BAN_DAYS },
     tipCorrect: "watched",
   },
 };

@@ -1,7 +1,7 @@
 import { Composer } from "grammy";
 import { type MyContext, realReplyTo, replyHTML } from "./context.js";
 import type { StorageService } from "./storage-service.js";
-import { postMuseumNews, syncMuseum } from "./museum-events.js";
+import { syncMuseum } from "./museum-events.js";
 import { AWARDS } from "./museum-catalogue.js";
 import { escapeHtml } from "./util.js";
 
@@ -19,10 +19,9 @@ export class MuseumComposer extends Composer<MyContext> {
     this.command("trophies", (ctx) => this.sendTrophies(ctx));
   }
 
-  // Brings the museum up to date first (a chat's very first look opens it, with its backfill), and posts whatever that
-  // turned up before the answer.
-  private async sync(ctx: MyContext, chatId: number) {
-    await postMuseumNews(ctx.api, chatId, ctx.message?.message_thread_id ?? null, await syncMuseum(this.storage, chatId));
+  // Brings the museum up to date first (a chat's very first look opens it, with its backfill, silently).
+  private async sync(_ctx: MyContext, chatId: number) {
+    await syncMuseum(this.storage, chatId);
   }
 
   // As a reply to someone, their case; otherwise your own. Earned trophies in the order they were earned. It's public, so

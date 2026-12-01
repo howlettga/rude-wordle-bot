@@ -1,5 +1,7 @@
-import type { Api } from "grammy";
+import { Api } from "grammy";
+import type { Env } from "./main.js";
 import type { StorageService } from "./storage-service.js";
+import { buildStorage } from "./build-storage.js";
 import { MONTHLY_AWARDS, type MonthlySource, type MuseumEvent } from "./awards.js";
 import type { BackfillPart, EarnedAward, LiveTitle, MonthlyWinner } from "./durable-objects/museum.js";
 import { AWARDS, awardDef } from "./museum-catalogue.js";
@@ -15,10 +17,12 @@ const MOST_WANTED_TITLE = "title:most_wanted";
 //   1. records the event in the Museum DO (counters, trophies, chat-firsts);
 //   2. runs any backfill the chat's museum hasn't had yet, from the Fishing, Store, and Pet DOs' summaries (the very
 //      first one opens the museum, with one announcement);
-//   3. decides last month's monthly awards (the champion, the public enemy), if that's due, from the Fishing DO;
-// and hands back what to tell people: lines for the reply (a new trophy) and posts for the chat (chat-firsts, the
-// opening, a champion; the public enemy is never announced). The museum counts even while its feature is switched off, so nothing is missed, but then
-// nothing is shown: the news comes back empty.
+//   3. tells the museum its chat, if it doesn't know it yet (see Museum.arm);
+// and hands back what to tell people: lines for the reply (a new trophy) and posts for the chat (chat-firsts). The museum
+// counts even while its feature is switched off, so nothing is missed, but then nothing is shown: the news comes back empty.
+//
+// The monthly awards (the champion, the public enemy) are never decided here: the Museum DO's own alarm decides them on the
+// 1st at 10:00 ET (or soon, if a month is overdue), and announceMonthly posts the champion as a message of its own.
 //
 // A museum problem never breaks whatever reported to it: every failure is logged and comes back as no news.
 
@@ -39,7 +43,8 @@ const NO_NEWS: MuseumNews = { earned: [], lines: [], publicLines: [], posts: [] 
 export async function recordMuseumEvent(storage: StorageService, chatId: number, event: MuseumEvent, show?: boolean): Promise<MuseumNews> {
   try {
     const result = await storage.recordMuseumEvent(chatId, event);
-    const posts = [...result.honors, ...(await settle(storage, chatId, result.missing, result.monthDue))];
+    await settle(storage, chatId, result.missing, result.needsChat);
+    const posts = result.honors;
     if (!(show ?? (await museumOn(storage, chatId)))) {
       return NO_NEWS;
     }
@@ -61,15 +66,14 @@ export async function liveTitles(storage: StorageService, chatId: number, flags:
   return wanted ? [{ id: MOST_WANTED_TITLE, userId: wanted.userId, name: wanted.firstName }] : [];
 }
 
-// Brings the museum up to date without an event (before showing it): any missing backfill and the monthly awards. Returns
-// posts for the chat, like recordMuseumEvent's.
-export async function syncMuseum(storage: StorageService, chatId: number): Promise<string[]> {
+// Brings the museum up to date without an event (before showing it): any missing backfill, and the monthly alarm. Posts
+// nothing: the backfill is silent and the monthly awards are announced by the museum's own alarm (see announceMonthly).
+export async function syncMuseum(storage: StorageService, chatId: number): Promise<void> {
   try {
-    const { missing, monthDue } = await storage.getMuseumPending(chatId);
-    return await settle(storage, chatId, missing, monthDue);
+    const { missing, needsChat } = await storage.getMuseumPending(chatId);
+    await settle(storage, chatId, missing, needsChat);
   } catch (err) {
     console.error("museum sync failed", chatId, err);
-    return [];
   }
 }
 
@@ -77,24 +81,47 @@ async function museumOn(storage: StorageService, chatId: number): Promise<boolea
   return (await storage.getChatFeatures(chatId)).museum.enabled;
 }
 
-async function settle(storage: StorageService, chatId: number, missing: string[], monthDue: string | null): Promise<string[]> {
-  const posts: string[] = [];
+async function settle(storage: StorageService, chatId: number, missing: string[], needsChat: boolean): Promise<void> {
+  let opened = false;
   if (missing.length > 0) {
     const parts = await backfillParts(storage, chatId, missing);
     // The backfill (the museum opening, or a later version's new counters) is always silent: people find the Museum tab
     // on their own.
-    await storage.backfillMuseum(chatId, parts);
+    opened = (await storage.backfillMuseum(chatId, parts)).opened;
   }
-  // At most a few months behind (a chat that hasn't fished in a while); each event catches up one more. Every monthly award
-  // (MONTHLY_AWARDS) is decided in this one step: each asks its own source for the month's winner.
-  if (monthDue !== null) {
-    const winners: Record<string, MonthlyWinner | null> = {};
-    for (const def of MONTHLY_AWARDS) {
-      winners[def.prefix] = await MONTHLY_SOURCES[def.source](storage, chatId, monthDue);
-    }
-    posts.push(...(await storage.grantMuseumMonthly(chatId, monthDue, winners)));
+  // A museum that doesn't know its chat can't set its monthly alarm: the opening, or a chat from before the alarm. Once
+  // told, it keeps the alarm set itself (next month's, or soon if a month is overdue).
+  if (needsChat || opened) {
+    await storage.armMuseum(chatId);
   }
-  return posts;
+}
+
+// Every monthly award's winner for a finished month (see MONTHLY_AWARDS), by prefix: each asks its own source. For the
+// Museum DO's alarm, which hands the result to grantMonthly.
+export async function monthlyWinners(storage: StorageService, chatId: number, month: string): Promise<Record<string, MonthlyWinner | null>> {
+  const winners: Record<string, MonthlyWinner | null> = {};
+  for (const def of MONTHLY_AWARDS) {
+    winners[def.prefix] = await MONTHLY_SOURCES[def.source](storage, chatId, month);
+  }
+  return winners;
+}
+
+// The Museum DO alarm's Worker side: posts each monthly announcement (grantMonthly's posts: the champion; the public enemy
+// is never one) as a fresh message of its own, not a reply, in the chat's fishing thread (/setfishingthread's, else the
+// last /fish's, else the main chat). Nothing while the museum is switched off. Failures are only logged.
+export async function announceMonthly(env: Env, chatId: number, posts: string[]): Promise<void> {
+  if (posts.length === 0) {
+    return;
+  }
+  const storage = buildStorage(env);
+  if (!(await museumOn(storage, chatId))) {
+    return;
+  }
+  const threadId = await storage.getWardenThread(chatId).catch((err) => {
+    console.error("museum: reading the fishing thread failed", chatId, err);
+    return null;
+  });
+  await postMuseumNews(new Api(env.BOT_TOKEN), chatId, threadId, posts);
 }
 
 // Who wins a month for each source of MONTHLY_AWARDS, from the Fishing DO. The biggest catch counts poached fish; a chat

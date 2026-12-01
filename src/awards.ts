@@ -22,7 +22,7 @@
 import type { CatalogueEntry, Tide } from "./fishing-math.js";
 import type { ArrestLineKey, OffenseId } from "./warden-math.js";
 
-export const AWARDS_VERSION = 2;
+export const AWARDS_VERSION = 3;
 
 export const BACKFILL_SETS = ["fishing:1", "bottles:1", "store:1", "pet:1"] as const;
 export type BackfillSet = (typeof BACKFILL_SETS)[number];
@@ -50,11 +50,11 @@ export type MuseumEvent = Who &
     | (Cast & { outcome: "bottle"; distance: string })
     | { kind: "sale"; amount: number; random: boolean } // random: the /store card's Sell a fish
     // rod and boat: the tiers after. A license moves no counter.
-    | { kind: "buy"; item: "rod" | "boat" | "license" | "worms" | "chart"; onSale: boolean; rod: number; boat: number }
+    | { kind: "buy"; item: "rod" | "boat" | "license" | "cooler" | "worms" | "chart"; onSale: boolean; rod: number; boat: number }
     | { kind: "bottle_thrown" }
     | { kind: "fund"; amount: number }
     | { kind: "fund_top" } // the top donor toward a pet slot that just unlocked
-    | { kind: "feed" }
+    | { kind: "feed"; rotten?: boolean } // rotten: the fish made the pet sick
     | { kind: "adopt" }
     | { kind: "pet_crash" } // a pet died in a car crash while playing with this person
     | { kind: "poach"; species: string | null; weight: number | null } // a poached cast (reported after its cast event); species null for junk or a bottle
@@ -67,6 +67,8 @@ export type MuseumEvent = Who &
     | { kind: "tip_hit" } // a tip of theirs was on someone when they got busted
     | { kind: "false_report" } // a tip of theirs expired wrong and was fined
     | { kind: "evidence_fed" } // fed a poached fish to a pet
+    | { kind: "cure"; was: "sick" | "poisoned" } // gave medicine that cured a pet
+    | { kind: "poison_ended"; outcome: "died" | "survived" } // a pet this person poisoned died, or was cured (lawless)
   );
 
 // The detail a chat-first honor is announced and kept with, from the event that earned it: the catch for a fish
@@ -166,6 +168,7 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
     case "feed":
       from("pet:1")("feeds", "add");
       forward(`feeds:${month}`, "add");
+      if (event.rotten) forward("rotten_fed", "add");
       break;
     case "adopt":
       from("pet:1")("adopted", "set");
@@ -205,6 +208,12 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
       break;
     case "false_report":
       forward("false_reports", "add");
+      break;
+    case "cure":
+      forward(event.was === "sick" ? "cured_sick" : "cured_poisoned", "add");
+      break;
+    case "poison_ended":
+      forward(event.outcome === "died" ? "poison_deaths" : "poison_survived", "add");
       break;
     case "evidence_fed":
       forward("evidence_fed", "add");
@@ -361,6 +370,18 @@ export function awardsFor(species: CatalogueEntry[]): AwardDef[] {
       rule: (s) => s("crashed") > 0,
     },
 
+    { id: "nurse", emoji: "💊", name: "Nurse", blurb: "Cure a sick pet", group: "pet", rule: (s) => s("cured_sick") >= 1 },
+    { id: "paramedic", emoji: "🚑", name: "Paramedic", blurb: "Cure a poisoned pet", group: "pet", rule: (s) => s("cured_poisoned") >= 1 },
+    {
+      id: "food_critic",
+      emoji: "🤢",
+      name: "Food Critic",
+      blurb: "Feed a pet a rotten fish",
+      group: "pet",
+      secret: true,
+      rule: (s) => s("rotten_fed") >= 1,
+    },
+
     // Junk and habits (forward-only: none of this was recorded before the museum)
     { id: "trash_panda", emoji: "🗑️", name: "Trash Panda", blurb: "Reel in 10 pieces of junk", group: "junk", rule: (s) => s("junk") >= 10 },
     { id: "cold_one", emoji: "🍺", name: "Cold One", blurb: "Reel in an unopened Natty Light", group: "junk", rule: (s) => s("junk:an unopened can of Natty Light") > 0 },
@@ -401,6 +422,8 @@ export function awardsFor(species: CatalogueEntry[]): AwardDef[] {
     lawless("snitch", "🐀", "Snitch", "A tip of yours led to an arrest", (s) => s("tips_hit") >= 1, "private"),
     lawless("prank_caller", "📟", "Prank Caller", "File 3 false reports", (s) => s("false_reports") >= 3, "private"),
     lawless("long_arm", "⚖️", "The Long Arm of the Law", "Get busted for the first time", (s) => s("busts") >= 1),
+    lawless("cold_blooded", "☠️", "Cold Blooded", "A pet you poisoned died", (s) => s("poison_deaths") >= 1),
+    lawless("pulled_through", "🩺", "Pulled Through", "A pet you poisoned survived", (s) => s("poison_survived") >= 1),
   ];
 }
 

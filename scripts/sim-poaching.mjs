@@ -19,6 +19,8 @@ import { readFileSync, existsSync } from "node:fs";
 import { FISHING_CONFIG, castFactors, castLegality, junkChance, lakeTier, outingRest, rollCatch, speciesForWeight, speciesOfTheDay, speciesTier, tideFor } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice } from "../src/store-math.ts";
 import { OFFENSES, WARDEN, WARDEN_TRIGGERS, chargeFine, decayHeat, decayPriors, fencePrice, heatTier, hotUntil, isFreeOffense, mayRoll, rollChance, rollMultiplier, trailLostHeat } from "../src/warden-math.ts";
+import { COOLER_RATES } from "../src/gear.ts";
+import { SPOILAGE, freshPrice, freshnessOf, spoilAgeDays } from "../src/spoilage.ts";
 import { awakeWindow } from "../src/awake-hours.ts";
 import { EASTERN_CLOCK } from "../src/eastern-time.ts";
 
@@ -48,6 +50,11 @@ const PROPOSAL = {
   // random point of it. The tip makes the one "tip" roll, and a correct tip doubles the chat's rolls for the rest of the
   // window (rollMultiplier). The sim always Pays, so nobody is ever on the run (a tip on one would catch them outright).
   TIP_CHANCE: 0.25,
+  // Spoilage (see docs/spoilage-plan.md): Stash fish age while they wait for the fence, under the poacher's cooler, and the
+  // fence pays freshPrice of the store price. false for the old numbers (--SPOILAGE_ON=false). COOLER_TIER (0 to 3) is the
+  // poacher's cooler, owned from before the first catch; its spoil rate is COOLER_RATES[tier] from gear.ts.
+  SPOILAGE_ON: true,
+  COOLER_TIER: 0,
 };
 
 const parseValue = (value) => {
@@ -151,6 +158,9 @@ const castTime = (day, hour) => sec(2026, 1, 1 + day + (hour < FISHING_CONFIG.DA
 const normal = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
 const MODS = (tipped) => ({ correctTips: tipped ? 1 : 0, onTheRun: false }); // the sim always Pays, so never on the run
 const CAST_GAP_SECONDS = 60; // between the casts of an outing
+// The chat's spoilage start (epoch seconds), before the first catch, so every fish ages from its catch.
+const SPOILING_SINCE = 0;
+const coolerHistory = () => (PROPOSAL.COOLER_TIER > 0 ? [{ tier: PROPOSAL.COOLER_TIER, since: 0 }] : []);
 const TRIGGERS = ["message", "at_the_lake", "fence", "tip"];
 
 // strategy: { every, casts, license, careful, silent, fence, hour }. every: days between outings. casts: casts per
@@ -251,7 +261,15 @@ function year(strategy, wallet) {
         fencedToday = 0;
       }
       const fish = held.shift();
-      const price = fencePrice(fishSalePrice(fish.weight, speciesTier(fish.species), perLb, fish.species === demand), heatNow(t), fencedToday);
+      let storePrice = fishSalePrice(fish.weight, speciesTier(fish.species), perLb, fish.species === demand);
+      let rotten = false;
+      if (PROPOSAL.SPOILAGE_ON) {
+        const freshness = freshnessOf(spoilAgeDays(fish.caughtAt, t, SPOILING_SINCE, coolerHistory(), COOLER_RATES));
+        rotten = freshness.band === "rotten";
+        storePrice = freshPrice(storePrice, freshness);
+      }
+      // A rotten fish pays exactly ROTTEN_PRICE at the fence too (no heat bonus).
+      const price = rotten ? SPOILAGE.ROTTEN_PRICE : fencePrice(storePrice, heatNow(t), fencedToday);
       fencedToday++;
       fencedSinceBust += price;
       out.fenced += price;
@@ -365,7 +383,7 @@ function year(strategy, wallet) {
         sell(fishSalePrice(weight, speciesTier(species), perLb, species === demand));
         continue;
       }
-      held.push({ weight, species });
+      held.push({ weight, species, caughtAt: t });
     }
     // A cold fence waits for the trail to go cold; with no window open (the free first poach) there's nothing to wait for.
     if ((strategy.fence ?? "outing") === "outing" || !watched(start + CAST_GAP_SECONDS * casts)) fence(start + CAST_GAP_SECONDS * casts);
@@ -448,3 +466,36 @@ for (const [label, strategy] of STRATEGIES) {
     );
   }
 }
+
+// Does spoilage tame "wait to fence"? The same poacher fencing at once and waiting for the trail to cool, with spoilage off
+// and on at coolers 0, 1 and 2 (these columns set SPOILAGE_ON and COOLER_TIER themselves; the other switches still apply).
+// Beans a day, net of fines, as a saver.
+const SPOIL_STRATEGIES = [
+  ["lic 2 to 4, every 4 days, silent", { every: 4, casts: 4, license: 2, silent: true }],
+  ["lic 1 to 4, every 3 days, careful, silent", { every: 3, casts: 4, license: 1, careful: true, silent: true }],
+  ["lic 2 to 4, every day, silent", { every: 1, casts: 4, license: 2, silent: true }],
+];
+const SPOIL_COLUMNS = [
+  ["off", false, 0],
+  ["on, tier 0", true, 0],
+  ["on, tier 1", true, 1],
+  ["on, tier 2", true, 2],
+];
+const savedSwitches = { on: PROPOSAL.SPOILAGE_ON, tier: PROPOSAL.COOLER_TIER };
+console.log(`\nSpoilage: beans a day, fence at once vs wait for the trail to cool (fresh ${SPOILAGE.FRESH_DAYS}d, rotten ${SPOILAGE.ROTTEN_DAYS}d, ripe floor ${SPOILAGE.RIPE_FLOOR}, cooler rates ${COOLER_RATES.join("/")}; saver, ${RUNS} years a cell)`);
+console.log(`  ${"Strategy".padEnd(46)} ${"fence".padEnd(7)}${SPOIL_COLUMNS.map(([name]) => name.padStart(12)).join("")}`);
+for (const [label, base] of SPOIL_STRATEGIES) {
+  const cells = {};
+  for (const [fence, key] of [["at once", "outing"], ["wait", "cold"]]) {
+    cells[key] = SPOIL_COLUMNS.map(([, on, tier]) => {
+      PROPOSAL.SPOILAGE_ON = on;
+      PROPOSAL.COOLER_TIER = tier;
+      const runs = Array.from({ length: RUNS }, () => year({ ...base, fence: key }, "saver"));
+      return mean(runs.map((r) => (r.beans - r.fined) / DAYS));
+    });
+    console.log(`  ${label.padEnd(46)} ${fence.padEnd(7)}${cells[key].map((v) => v.toFixed(1).padStart(12)).join("")}`);
+  }
+  console.log(`  ${"".padEnd(46)} ${"vs once"}${cells.cold.map((v, i) => `${((v / cells.outing[i] - 1) * 100).toFixed(0)}%`.padStart(12)).join("")}`);
+}
+PROPOSAL.SPOILAGE_ON = savedSwitches.on;
+PROPOSAL.COOLER_TIER = savedSwitches.tier;

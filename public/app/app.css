@@ -361,7 +361,7 @@ body {
   overflow: hidden;
 }
 
-/* The quiet "been in there a while" note under the bucket. */
+/* A quiet note under a list. */
 .bucket-note {
   margin: 8px 2px 0;
   font-size: 13px;
@@ -769,6 +769,20 @@ body.mock {
 }
 
 /* The warden's one-time notices: quiet lines at the top of the store. */
+/* The viewer's status lines (suspended, feeding banned): an alert like .dawn.hot, under the sunrise line. */
+.status-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.status-line {
+  margin: 6px 2px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--down);
+}
+
 .warden-notices {
   list-style: none;
   margin: 8px 0 0;

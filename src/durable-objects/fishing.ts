@@ -124,14 +124,14 @@ export type FishingCastResult =
       rank: number;
     } & CastReport);
 
-// Which of an angler's held fish to take: their lightest, their heaviest, or the one in the middle. Relative
-// to their own bucket, so nobody has to see what's in it.
-export type FishSize = "small" | "medium" | "large";
-// What takeFish can be asked for: a size, or any fish at all (the store's Sell button).
-export type FishPick = FishSize | "random";
+// What takeFish can be asked for: the fish that has been held longest (the one losing value soonest, see spoilage.ts;
+// the pet card's Feed), or any fish at all (the store's Sell button).
+export type FishPick = "oldest" | "random";
 
 export interface HeldFish extends FishingCatch {
   id: number;
+  caughtAt: number; // epoch seconds
+  laced: boolean; // a Stash fish with rat poison on it (see lace): it can only be fed
 }
 
 // What takeFish / takeFishById marks a fish as: eaten by the pet, sold at the store, donated to the museum, or seized
@@ -139,7 +139,7 @@ export interface HeldFish extends FishingCatch {
 export type FishUse = "eaten" | "sold" | "donated" | "seized";
 
 // Which of an angler's held fish a take or a list is about: the legal ones (the General Store's bucket, the card, pets,
-// the museum), or the poached ones (the Stash and the fence): poached = 1 or stolen = 1 (see the version 11 migration).
+// the museum), or the poached ones (the Stash and the fence): STASH_SQL (see the version 11 and 15 migrations).
 // Required everywhere, so a poached fish can't slip into the General Store, or a legal one into the Stash, through a default.
 export type FishFilter = "legal" | "poached";
 
@@ -168,14 +168,16 @@ export interface SpeciesRecord {
 // the catch id, so the store page can sell that exact fish (see takeFishById).
 export interface BucketFish extends FishingCatch {
   id: number;
+  caughtAt: number; // epoch seconds
   daysHeld: number;
   held: boolean; // a Stash fish the fence won't take right now (stolen, and its holder is watched; see fenceHolds)
+  laced: boolean; // see HeldFish.laced
 }
 
-// POACHED: asked for a legal fish, and this one's poached. LEGAL: the reverse.
+// POACHED: asked for a legal fish, and this one's poached. LEGAL: the reverse. LACED: the fish is laced, and the use wasn't "eaten".
 export type TakeFishByIdResult =
   | { ok: true; fish: HeldFish }
-  | { ok: false; reason: "NOT_YOURS" | "GONE" | "POACHED" | "LEGAL" | "HELD" };
+  | { ok: false; reason: "NOT_YOURS" | "GONE" | "POACHED" | "LEGAL" | "HELD" | "LACED" };
 
 // A one-time line for the page: its kind, a beans amount, and a fish ("32.1 lb pike") for the ones that name one.
 export interface WardenNoticeRow {
@@ -291,6 +293,7 @@ export interface WardenView {
   mustacheLeft: number;
   nudgedToday: boolean;
   tippedToday: boolean; // has used the tip line this fishing day (see tip)
+  feedBannedUntil: number | null; // epoch seconds while a feed ban runs (a poisoning bust's penalty), else null
 }
 
 // Whoever has the highest heat in the chat right now (see mostWanted): the museum's live 🦹 Most Wanted title.
@@ -306,6 +309,7 @@ export interface CrimeTotals {
   arrests: number; // arrests opened (a void one doesn't count)
   getaways: number; // successful runs
   tips: number; // tips called in
+  poisoned: number; // pets poisoned (forward-only: crime_months.poisons)
 }
 export interface CrimeBlotter {
   month: CrimeTotals;
@@ -385,6 +389,7 @@ type WardenRow = {
   priors: number;
   priors_at: number;
   suspended_until_day: number | null;
+  feed_banned_until: number | null;
   last_bust_day: number | null;
   last_offense_day: number | null;
   mustache_left: number;
@@ -781,6 +786,17 @@ export class Fishing extends DurableObject<Env> {
       sql.exec(`ALTER TABLE catches ADD COLUMN stolen_at INTEGER`);
       sql.exec(`INSERT INTO _schema_migrations (id) VALUES (14)`);
     }
+
+    if (version < 15) {
+      // Rat poison. catches.laced: a Stash fish with poison on it (see lace; only ever fed, see takeFish). warden.feed_banned_until:
+      // epoch seconds, no feeding pets until then (a poisoning bust's penalty, see bust). crime_months.poisons: forward-only, for the
+      // blotter's "pets poisoned".
+      const sql = this.ctx.storage.sql;
+      sql.exec(`ALTER TABLE catches ADD COLUMN laced INTEGER NOT NULL DEFAULT 0`);
+      sql.exec(`ALTER TABLE warden ADD COLUMN feed_banned_until INTEGER`);
+      sql.exec(`ALTER TABLE crime_months ADD COLUMN poisons INTEGER NOT NULL DEFAULT 0`);
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (15)`);
+    }
   }
 
   // An angler's casts on one fishing day (starting at sunrise, not midnight) are an outing: as many legal casts as their
@@ -1068,28 +1084,22 @@ export class Fishing extends DurableObject<Env> {
   }
 
   // Takes one of the angler's held fish of the filter's kind out of their bucket or Stash (marks it eaten or sold, with
-  // usedFor saying what for, e.g. "pet:3"), or null if there's none. The size is relative to that kind alone.
+  // usedFor saying what for, e.g. "pet:3"), or null if there's none. "oldest" is the earliest caught_at (then the lowest id).
   // Single-statement reads and writes with no await, so two taps at once each get a different fish.
-  async takeFish(userId: number, size: FishPick, usedFor: string, use: FishUse, filter: FishFilter): Promise<HeldFish | null> {
-    const kind = fishKind(filter);
+  async takeFish(userId: number, pick: FishPick, usedFor: string, use: FishUse, filter: FishFilter): Promise<HeldFish | null> {
+    // A laced fish is only ever fed: any other use skips it.
+    const kind = `${fishKind(filter)}${use === "eaten" ? "" : " AND laced = 0"}`;
     const held = this.ctx.storage.sql
       .exec<{ count: number }>(`SELECT COUNT(*) as count FROM catches WHERE owner_id = ? AND status = 'held' AND ${kind}`, userId)
       .one().count;
     if (held === 0) {
       return null;
     }
-    const offset =
-      size === "random"
-        ? Math.floor(Math.random() * held)
-        : size === "small"
-          ? 0
-          : size === "large"
-            ? held - 1
-            : Math.floor((held - 1) / 2);
+    const offset = pick === "random" ? Math.floor(Math.random() * held) : 0;
     const fish = this.ctx.storage.sql
-      .exec<{ id: number; species: string; emoji: string; weight: number }>(
-        `SELECT id, species, emoji, weight FROM catches WHERE owner_id = ? AND status = 'held' AND ${kind}
-         ORDER BY weight ASC, id ASC LIMIT 1 OFFSET ?`,
+      .exec<{ id: number; species: string; emoji: string; weight: number; caughtAt: number; laced: number }>(
+        `SELECT id, species, emoji, weight, CAST(strftime('%s', caught_at) AS INTEGER) AS caughtAt, laced FROM catches WHERE owner_id = ? AND status = 'held' AND ${kind}
+         ORDER BY caught_at ASC, id ASC LIMIT 1 OFFSET ?`,
         userId,
         offset
       )
@@ -1100,7 +1110,7 @@ export class Fishing extends DurableObject<Env> {
       usedFor,
       fish.id
     );
-    return fish;
+    return { id: fish.id, species: fish.species, emoji: fish.emoji, weight: fish.weight, caughtAt: fish.caughtAt, laced: fish.laced === 1 };
   }
 
   // One specific fish (the one a /fish reply's Sell button is for), if it's still in this angler's bucket (or Stash) and
@@ -1109,8 +1119,8 @@ export class Fishing extends DurableObject<Env> {
   // decided here in the same step as the take, so a tap at the wrong moment can't slip one through.
   async takeFishById(userId: number, id: number, usedFor: string, use: FishUse, filter: FishFilter, fence = false): Promise<TakeFishByIdResult> {
     const fish = this.ctx.storage.sql
-      .exec<{ id: number; species: string; emoji: string; weight: number; owner_id: number; status: string; stash: number; stolen: number }>(
-        `SELECT id, species, emoji, weight, owner_id, status, (poached = 1 OR stolen = 1) AS stash, stolen FROM catches WHERE id = ?`,
+      .exec<{ id: number; species: string; emoji: string; weight: number; owner_id: number; status: string; stash: number; stolen: number; caughtAt: number; laced: number }>(
+        `SELECT id, species, emoji, weight, CAST(strftime('%s', caught_at) AS INTEGER) AS caughtAt, owner_id, status, ${STASH_SQL} AS stash, stolen, laced FROM catches WHERE id = ?`,
         id
       )
       .toArray()[0];
@@ -1119,6 +1129,9 @@ export class Fishing extends DurableObject<Env> {
     }
     if (fish.status !== "held") {
       return { ok: false, reason: "GONE" };
+    }
+    if (fish.laced === 1 && use !== "eaten") {
+      return { ok: false, reason: "LACED" };
     }
     if (fish.stash !== (filter === "poached" ? 1 : 0)) {
       return { ok: false, reason: filter === "legal" ? "POACHED" : "LEGAL" };
@@ -1132,7 +1145,7 @@ export class Fishing extends DurableObject<Env> {
       usedFor,
       id
     );
-    return { ok: true, fish: { id: fish.id, species: fish.species, emoji: fish.emoji, weight: fish.weight } };
+    return { ok: true, fish: { id: fish.id, species: fish.species, emoji: fish.emoji, weight: fish.weight, caughtAt: fish.caughtAt, laced: fish.laced === 1 } };
   }
 
   // Whether the fence holds a fish of this holder's right now (fenceHolds): taken by a crime against a player, and the holder watched.
@@ -1158,8 +1171,8 @@ export class Fishing extends DurableObject<Env> {
     const warden = this.wardenRow(userId);
     const watched = warden !== undefined && isWatched(warden, now);
     return this.ctx.storage.sql
-      .exec<{ id: number; species: string; emoji: string; weight: number; days_held: number; stolen: number }>(
-        `SELECT id, species, emoji, weight, julianday('now') - julianday(caught_at) AS days_held, stolen
+      .exec<{ id: number; species: string; emoji: string; weight: number; caught_at: number; days_held: number; stolen: number; laced: number }>(
+        `SELECT id, species, emoji, weight, CAST(strftime('%s', caught_at) AS INTEGER) AS caught_at, julianday('now') - julianday(caught_at) AS days_held, stolen, laced
          FROM catches WHERE owner_id = ? AND status = 'held' AND ${fishKind(filter)}
          ORDER BY weight DESC, id ASC`,
         userId
@@ -1170,8 +1183,10 @@ export class Fishing extends DurableObject<Env> {
         species: row.species,
         emoji: row.emoji,
         weight: row.weight,
+        caughtAt: row.caught_at,
         daysHeld: row.days_held,
         held: fenceHolds(row.stolen === 1, watched),
+        laced: row.laced === 1,
       }));
   }
 
@@ -1404,6 +1419,9 @@ export class Fishing extends DurableObject<Env> {
         arrests: count(`SELECT COUNT(*) AS n FROM arrests WHERE status != 'void' ${sec("created_at")}`, ...secArgs),
         getaways: count(`SELECT COUNT(*) AS n FROM arrests WHERE status = 'ran' ${sec("settled_at")}`, ...secArgs),
         tips: count(`SELECT COUNT(*) AS n FROM tips WHERE 1 = 1 ${sec("created_at")}`, ...secArgs),
+        poisoned: bounds
+          ? count(`SELECT COALESCE(SUM(poisons), 0) AS n FROM crime_months WHERE month = ?`, month)
+          : count(`SELECT COALESCE(SUM(poisons), 0) AS n FROM crime_months`),
       };
     };
     const peak = sql
@@ -1731,7 +1749,7 @@ export class Fishing extends DurableObject<Env> {
         ? sql
             .exec<{ species: string; emoji: string; weight: number }>(
               `UPDATE catches SET status = 'seized', used_at = datetime('now'), used_for = ?
-               WHERE owner_id = ? AND status = 'held' AND (poached = 1 OR stolen = 1) RETURNING species, emoji, weight`,
+               WHERE owner_id = ? AND status = 'held' AND ${STASH_SQL} RETURNING species, emoji, weight`,
               `warden:${arrest.id}`,
               arrest.user_id
             )
@@ -1760,6 +1778,15 @@ export class Fishing extends DurableObject<Env> {
       `DELETE FROM warden_timers WHERE user_id = ? AND kind IN ('hot_end', 'run_end', 'arrest_default')`,
       arrest.user_id
     );
+    // The offense's feed ban (poisoning's; 0 days for the rest), from this bust. A longer one already running stays.
+    const banDays = penalty.feedBanDays(priors);
+    if (banDays > 0) {
+      sql.exec(
+        `UPDATE warden SET feed_banned_until = MAX(COALESCE(feed_banned_until, 0), ?) WHERE user_id = ?`,
+        now + banDays * 86400,
+        arrest.user_id
+      );
+    }
     // A longer suspension already running is the one that counts.
     const until = this.wardenRow(arrest.user_id)?.suspended_until_day ?? dayNumber + 1 + suspendDays;
     return { seized, suspendDays, backOn: addDays(date, until - dayNumber), fine };
@@ -1771,7 +1798,7 @@ export class Fishing extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const back = sql
       .exec<{ user_id: number; species: string; weight: number }>(
-        `UPDATE catches SET owner_id = user_id, stolen = 0, packed = 1
+        `UPDATE catches SET owner_id = user_id, stolen = 0, laced = 0, packed = 1
          WHERE owner_id = ? AND status = 'held' AND stolen = 1 AND user_id != ? RETURNING user_id, species, weight`,
         thiefId,
         thiefId
@@ -1822,13 +1849,14 @@ export class Fishing extends DurableObject<Env> {
   // The month's tally for 🦹 Public Enemy and the blotter's hottest tier, in the same synchronous step as the offense.
   private recordCrime(userId: number, offense: OffenseId, heat: number, now: number): void {
     this.ctx.storage.sql.exec(
-      `INSERT INTO crime_months (month, user_id, crimes, poaches, steals, heat_peak, last_at) VALUES (?, ?, 1, ?, ?, ?, ?)
+      `INSERT INTO crime_months (month, user_id, crimes, poaches, steals, poisons, heat_peak, last_at) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
        ON CONFLICT(month, user_id) DO UPDATE SET crimes = crimes + 1, poaches = poaches + excluded.poaches, steals = steals + excluded.steals,
-         heat_peak = MAX(heat_peak, excluded.heat_peak), last_at = excluded.last_at`,
+         poisons = poisons + excluded.poisons, heat_peak = MAX(heat_peak, excluded.heat_peak), last_at = excluded.last_at`,
       easternMonth(now),
       userId,
       offense === "poaching" ? 1 : 0,
       offense === "theft" ? 1 : 0,
+      offense === "poisoning" ? 1 : 0,
       heat,
       now
     );
@@ -1858,7 +1886,7 @@ export class Fishing extends DurableObject<Env> {
     // A tipster needn't have a warden row: the tip line is for everyone on the leaderboard.
     const tippedToday = this.tippedToday(userId, dayNumber);
     if (!row) {
-      return { unlocked: false, watched: false, heat: 0, suspendedUntilDay: null, mustacheLeft: 0, nudgedToday: false, tippedToday };
+      return { unlocked: false, watched: false, heat: 0, suspendedUntilDay: null, mustacheLeft: 0, nudgedToday: false, tippedToday, feedBannedUntil: null };
     }
     return {
       unlocked: row.offenses_committed > 0,
@@ -1868,6 +1896,7 @@ export class Fishing extends DurableObject<Env> {
       mustacheLeft: row.mustache_left,
       nudgedToday: row.nudged_day === dayNumber,
       tippedToday,
+      feedBannedUntil: (row.feed_banned_until ?? 0) > now ? row.feed_banned_until : null,
     };
   }
 
@@ -1910,16 +1939,100 @@ export class Fishing extends DurableObject<Env> {
     return row.fishing_thread ?? row.last_fish_thread;
   }
 
+  // The owner's /pardon: one person's current trouble gone, in one synchronous step. Suspension, feed ban, heat, the hot window
+  // and the run, any open arrest (voided like a default on a dead post: nothing taken) and their warden timers. Priors, the
+  // offense count, the Black Market unlock, the Stash and the fish stay. voided: the open arrest's post, for the Worker to edit.
+  async pardon(userId: number): Promise<{ pardoned: boolean; voided: { messageId: number; threadId: number | null; firstName: string } | null }> {
+    const sql = this.ctx.storage.sql;
+    const row = this.wardenRow(userId);
+    if (!row) {
+      return { pardoned: false, voided: null };
+    }
+    const now = nowSec();
+    // The window and run first (pending_arrest_id still set, so nothing below reads them as a lost trail).
+    sql.exec(
+      `UPDATE warden SET suspended_until_day = NULL, feed_banned_until = NULL, heat = 0, heat_at = ?, hot_since = NULL, hot_until = NULL,
+         grace_until = NULL, on_the_run_until = NULL, hot_messages = 0, fenced_hot = 0 WHERE user_id = ?`,
+      now,
+      userId
+    );
+    this.deleteTimer("hot_end", userId, 0);
+    this.deleteTimer("run_end", userId, 0);
+    let voided: { messageId: number; threadId: number | null; firstName: string } | null = null;
+    if (row.pending_arrest_id !== null) {
+      const arrestId = row.pending_arrest_id;
+      const open = sql
+        .exec<{ message_id: number | null; thread_id: number | null; first_name: string; status: string }>(
+          `SELECT message_id, thread_id, first_name, status FROM arrests WHERE id = ?`,
+          arrestId
+        )
+        .toArray()[0];
+      this.deleteTimer("arrest_default", userId, arrestId);
+      if (open?.status === "pending") {
+        const effects: WardenEffect[] = [];
+        this.voidArrest(arrestId, userId, open.message_id, now, effects);
+        if (open.message_id !== null) {
+          voided = { messageId: open.message_id, threadId: open.thread_id, firstName: open.first_name };
+        }
+      } else {
+        sql.exec(`UPDATE warden SET pending_arrest_id = NULL WHERE user_id = ?`, userId);
+      }
+    }
+    await this.scheduleAlarm(); // last, after everything is written
+    return { pardoned: true, voided };
+  }
+
   // The owner's /setfishingthread: null clears it.
   async setFishingThread(threadId: number | null): Promise<void> {
     this.ctx.storage.sql.exec(`UPDATE settings SET fishing_thread = ? WHERE id = 1`, threadId);
   }
 
+  // Rat poison on one of the angler's Stash fish: yours, held, in the Stash (not a legal fish), not already laced, and off the dock
+  // (a fish still on the dock can be stolen, so it has to be packed up first). One synchronous step. After this the fish can only be
+  // fed (see takeFish). The dose is the Store DO's business (the Worker spends it first, and gives it back on a refusal).
+  async lace(userId: number, fishId: number): Promise<{ ok: true } | { ok: false; reason: "NOT_YOURS" | "GONE" | "LEGAL" | "LACED" | "DOCK" }> {
+    const sql = this.ctx.storage.sql;
+    const fish = sql
+      .exec<{ owner_id: number; status: string; stash: number; laced: number }>(
+        `SELECT owner_id, status, ${STASH_SQL} AS stash, laced FROM catches WHERE id = ?`,
+        fishId
+      )
+      .toArray()[0];
+    if (!fish || fish.owner_id !== userId) {
+      return { ok: false, reason: "NOT_YOURS" };
+    }
+    if (fish.status !== "held") {
+      return { ok: false, reason: "GONE" };
+    }
+    if (fish.stash !== 1) {
+      return { ok: false, reason: "LEGAL" };
+    }
+    if (fish.laced === 1) {
+      return { ok: false, reason: "LACED" };
+    }
+    const dock = this.dockRow(fishId);
+    if (dock && onDock(dock, nowSec())) {
+      return { ok: false, reason: "DOCK" };
+    }
+    sql.exec(`UPDATE catches SET laced = 1 WHERE id = ?`, fishId);
+    return { ok: true };
+  }
+
+  // The poisoning offense, committed when a laced fish is fed to a pet (the Worker calls this after the feed took). Never free
+  // (CATEGORY_RULES.chat): heat, the hot window, the unlock, and crime_months.poisons.
+  async poison(input: { userId: number; firstName: string }): Promise<void> {
+    const { date, dayNumber } = this.today();
+    this.commitOffense(input.userId, input.firstName, "poisoning", { priorToday: 0, lake: lakeTier(this.castsOn(date)) }, nowSec(), dayNumber);
+    await this.scheduleAlarm();
+  }
+
   // Steal tapped on a /fish reply. Anyone but the angler, at most STEAL.PER_DAY a fishing day, only while the fish is on the
   // dock and still the angler's. The thief becomes its holder (owner_id) and it goes in their Stash: stolen = 1, never
   // poached = 1, so a stolen legal fish stays a legal catch. The catch keeps its angler for the leaderboard.
-  // The thief commits the theft offense (heat, the hot window, the unlock): a crime against a player is never free, so a first
-  // steal is no intro. One synchronous step, so two thieves at once can't both take it. intro: true only for a free offense.
+  // The thief commits the theft offense (heat, the hot window, the unlock): a crime against a player is never free. intro: the
+  // shopkeeper's first word (STEAL_INTRO_LINE), true if they've never heard it, on the same show-once flag as the poach intro
+  // (takeIntro), so a thief whose first crime is a steal still learns there's a Black Market. One synchronous step, so two
+  // thieves at once can't both take it.
   async steal(input: { catchId: number; userId: number; firstName: string }): Promise<StealResult> {
     const result = this.stealNow(input, nowSec());
     if (result.ok) {
@@ -1950,8 +2063,8 @@ export class Fishing extends DurableObject<Env> {
       return { ok: false, reason: "LIMIT" };
     }
     sql.exec(`UPDATE catches SET owner_id = ?, stolen = 1, stolen_by = ?, stolen_day = ?, stolen_at = ? WHERE id = ?`, input.userId, input.userId, dayNumber, now, row.id);
-    const free = this.commitOffense(input.userId, input.firstName, "theft", { priorToday: 0, lake: lakeTier(this.castsOn(date)) }, now, dayNumber);
-    return { ok: true, dock: dockedFish(row), intro: free && this.takeIntro(input.userId) };
+    this.commitOffense(input.userId, input.firstName, "theft", { priorToday: 0, lake: lakeTier(this.castsOn(date)) }, now, dayNumber);
+    return { ok: true, dock: dockedFish(row), intro: this.takeIntro(input.userId) };
   }
 
   // Pack up tapped on a /fish reply: only the angler. Packs every fish of theirs still on the dock (its dock time ends now),
@@ -2495,10 +2608,14 @@ function dockedFish(row: DockRow): DockedFish {
 
 type AnglerRow = { last_cast_date: string; last_outing_casts: number; outing_rest: number | null; packed_day: number | null };
 
-// The catches condition for a filter: the Stash is poached = 1 OR stolen = 1, the General Store's bucket the rest (see the
-// version 7 and 11 migrations). The museum's records take every catch.
+// The Stash, as a catches condition: poached, stolen, or laced (a laced fish is always one of the first two; the third is the
+// safety net). The one place it's written: everything that asks "is this Stash?" goes through here.
+const STASH_SQL = "(poached = 1 OR stolen = 1 OR laced = 1)";
+
+// The catches condition for a filter: the Stash is STASH_SQL, the General Store's bucket the rest (see the version 7, 11 and 15
+// migrations). The museum's records take every catch.
 function fishKind(filter: FishFilter): string {
-  return filter === "poached" ? "(poached = 1 OR stolen = 1)" : "(poached = 0 AND stolen = 0)";
+  return filter === "poached" ? STASH_SQL : `NOT ${STASH_SQL}`;
 }
 
 // Where an angler's outings stand today: their casts so far today (castsMine, 0 before the first), whole fishing days

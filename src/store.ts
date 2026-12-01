@@ -3,11 +3,11 @@ import type { MyContext } from "./context.js";
 import type { StorageService } from "./storage-service.js";
 import type { HeldFish } from "./durable-objects/fishing.js";
 import type { StoreCard, StoreItem, StoreTapResult } from "./durable-objects/store.js";
-import { GEAR_LINES, WORMS, type AnglerGear } from "./gear.js";
+import { GEAR_LINES, ITEMS, type AnglerGear } from "./gear.js";
 import { SALE_PERCENT, STORE_CONFIG, formatBeanPrice, formatBeans } from "./store-math.js";
 import type { LinkPreviewOptions } from "grammy/types";
 import { escapeHtml, nowSec, random, weightArticle } from "./util.js";
-import { signStoreLink, storeAppUrl } from "./webapp/store-link.js";
+import { signStoreLink, storeAppUrl, type StoreOrigin } from "./webapp/store-link.js";
 import type { MuseumEvent } from "./awards.js";
 import { POPUP_MAX, postMuseumNews, recordMuseumEvent, trophyLines, withTrophyLines, type MuseumNews } from "./museum-events.js";
 
@@ -43,7 +43,6 @@ const FRESHNESS_LINES = [
   "The shopkeeper mutters that fish don't keep forever.",
   "Smells fine. Today.",
 ];
-const OLD_FISH_DAYS = 7;
 
 // The button under a /fish reply, for selling that catch on the spot.
 export function fishingSellButton(catchId: number, quote: number): InlineKeyboard {
@@ -78,7 +77,7 @@ export async function sellTakenFish(
 // bannerUrl is the card's banner image (see storeBannerUrl), or null for a plain text card.
 export interface StoreLinks {
   botUsername: string | undefined;
-  signLink: (chatId: number) => Promise<string>;
+  signLink: (chatId: number, origin?: StoreOrigin) => Promise<string>;
   bannerUrl: string | null;
 }
 
@@ -98,19 +97,19 @@ export function storeBannerUrl(publicUrl: string | undefined): string | null {
 export function buildStoreLinks(input: { token: string; botUsername: string | undefined; publicUrl: string | undefined }): StoreLinks {
   return {
     botUsername: input.botUsername,
-    signLink: (chatId) => signStoreLink(chatId, nowSec(), input.token),
+    signLink: (chatId, origin) => signStoreLink(chatId, nowSec(), input.token, origin),
     bannerUrl: storeBannerUrl(input.publicUrl),
   };
 }
 
 // The Open store button's URL for this chat, or null (no button) if the bot has no username or signing fails, so
 // a broken link never stops the card itself from going out.
-export async function storeUrlFor(chatId: number, links: StoreLinks): Promise<string | null> {
+export async function storeUrlFor(chatId: number, links: StoreLinks, origin?: StoreOrigin): Promise<string | null> {
   if (!links.botUsername) {
     return null;
   }
   try {
-    return storeAppUrl(links.botUsername, await links.signLink(chatId));
+    return storeAppUrl(links.botUsername, await links.signLink(chatId, origin));
   } catch (err) {
     console.error("store link signing failed", chatId, err);
     return null;
@@ -307,8 +306,10 @@ export class StoreComposer extends Composer<MyContext> {
         wormsLine(wallet.gear.worms),
         gearLine(wallet.gear)
       );
-      if (bucket.some((fish) => fish.daysHeld >= OLD_FISH_DAYS)) {
-        lines.push(`\nSome of those fish have been in there a while.`); // after a blank line
+      const states = bucket.length > 0 ? await this.storage.getFishFreshness(chatId, ctx.from.id, bucket.map((fish) => fish.caughtAt)) : [];
+      const past = states.filter((state) => state.band !== "fresh").length;
+      if (past > 0) {
+        lines.push(`\n${past} of those are past their best.`); // after a blank line
       }
     }
     await ctx.answerCallbackQuery({ text: fitPopup(lines), show_alert: true });
@@ -317,7 +318,7 @@ export class StoreComposer extends Composer<MyContext> {
 
 // Plain text: Telegram pop-ups don't render HTML.
 function gearPopup(result: StoreTapResult): string {
-  const emoji = result.item === "worms" ? WORMS.emoji : GEAR_LINES[result.item].emoji;
+  const emoji = result.item === "worms" ? ITEMS.worms.emoji : GEAR_LINES[result.item].emoji;
   const pitch = result.item === "worms" ? "half the junk on your next cast" : GEAR_LINES[result.item].pitch;
   switch (result.kind) {
     case "CONFIRM":
@@ -327,7 +328,7 @@ function gearPopup(result: StoreTapResult): string {
     case "MAXED":
       return `${emoji} You already have the ${result.name}. It doesn't get better than this.`;
     case "FULL":
-      return `${WORMS.emoji} Your worm can is full (${result.worms}). Go use some.`;
+      return `${ITEMS.worms.emoji} Your worm can is full (${result.worms}). Go use some.`;
     case "BOUGHT":
       return result.item === "worms"
         ? `${emoji} Bought a worm. It goes on your next cast. Worms: ${result.gear.worms}. ${formatBeans(result.balance)} left.`
@@ -342,7 +343,7 @@ function gearLine(gear: AnglerGear): string {
 }
 
 function wormsLine(worms: number): string {
-  return worms === 0 ? `${WORMS.emoji} No worms.` : `${WORMS.emoji} ${worms} worm${worms === 1 ? "" : "s"}.`;
+  return worms === 0 ? `${ITEMS.worms.emoji} No worms.` : `${ITEMS.worms.emoji} ${worms} worm${worms === 1 ? "" : "s"}.`;
 }
 
 // Now and then, the shopkeeper hints that fish might not keep (see FRESHNESS_LINES), if it fits.
@@ -427,6 +428,13 @@ function formatCard(card: StoreCard, fishing: boolean): string {
   } else if (activity?.kind === "fund") {
     const { firstName, amount } = activity;
     sections.push(`<i>🐾 ${escapeHtml(firstName)} chipped in ${formatBeans(amount)} to the pet fund.</i>`);
+  } else if (activity?.kind === "feed") {
+    sections.push(`<i>🍽️ ${escapeHtml(activity.firstName)} fed ${escapeHtml(activity.pet)}.</i>`);
+  } else if (activity?.kind === "donate") {
+    const { firstName, label } = activity;
+    sections.push(`<i>🏛️ ${escapeHtml(firstName)} donated ${weightArticle(label)} ${escapeHtml(label)}.</i>`);
+  } else if (activity?.kind === "medicine") {
+    sections.push(`<i>💊 ${escapeHtml(activity.firstName)} gave ${escapeHtml(activity.pet)} medicine.</i>`);
   }
   return sections.join("\n\n");
 }

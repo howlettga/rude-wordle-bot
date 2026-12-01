@@ -4,9 +4,11 @@ import { seededNormal, seededUniform, speciesOfTheDay, speciesTier, storedOrDefa
 import { fishingDayNow } from "../fishing-day.js";
 import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
-import { GEAR_LINES, STARTER_GEAR, TIDE_CHART_ITEM, WORMS, type AnglerGear, type GearLine } from "../gear.js";
+import { COOLER_RATES, GEAR_LINES, ITEMS, STARTER_GEAR, type AnglerGear, type GearLine, type ItemId } from "../gear.js";
+import { SPOILAGE, freshPrice, freshnessOf, spoilAgeDays, type CoolerStep, type FishFreshness } from "../spoilage.js";
 import { MUSEUM_PERKS, type PerkKey } from "../collections.js";
 import { chargeFine, fenceDemandFactor, fencePrice, type FineBase } from "../warden-math.js";
+import { CREATE_CARDS_TABLE_SQL, latestCard, recordCard, type CardRef } from "./card-registry.js";
 import type { HeldFish } from "./fishing.js";
 import type { StatRow } from "./museum.js";
 
@@ -21,7 +23,20 @@ export type StoreActivity =
   | { kind: "sale"; firstName: string; label: string; amount: number } // label e.g. "14.2 lb carp"
   | { kind: "upgrade"; firstName: string; label: string; line: GearLine } // label e.g. "Carbon rod"
   | { kind: "bottle" }
-  | { kind: "fund"; firstName: string; amount: number };
+  | { kind: "fund"; firstName: string; amount: number }
+  | { kind: "feed"; firstName: string; pet: string } // label = the pet's name
+  | { kind: "donate"; firstName: string; label: string } // label e.g. "32.1 lb pike"
+  | { kind: "medicine"; firstName: string; pet: string }; // label = the pet's name
+
+// One public store-page action for the store_activity log (see recordStoreActivity).
+export type StoreActivityInput = {
+  kind: StoreActivity["kind"];
+  userId: number;
+  firstName: string;
+  label?: string | null;
+  amount?: number | null;
+  ref?: string | null;
+};
 
 export interface StoreCard {
   fish: StoreFishPrice;
@@ -31,11 +46,11 @@ export interface StoreCard {
   legend: boolean; // the museum's Hall of Legends is complete: a 🦈 in the card's title (see collections.ts)
 }
 
-// Today's prices for what the museum's perks change (before any sale): worms, the tide chart, and what the store pays
-// for junk (null until the Junk Drawer collection is done).
+// Today's prices for what the museum's perks change (before any sale): every good's price after its perks (Pond Life takes
+// off worms, Mid-Water off the tide chart; see itemPrice), and what the store pays for junk (null until the Junk Drawer
+// collection is done).
 export interface StorePerkPrices {
-  worm: number;
-  chart: number;
+  items: Record<ItemId, number>;
   junk: number | null;
 }
 
@@ -56,6 +71,22 @@ export interface StoreFineResult {
 
 export type StoreItem = GearLine | "worms";
 
+// The held goods (ITEMS entries with delivery "inventory"), kept in the items table: the personal inventory. The mustache's
+// count lives in the Fishing DO's warden row (an effect), so it isn't stocked here.
+export type StockItemId = Extract<ItemId, "worms" | "medicine" | "rat_poison">;
+// What buyItem sells: every held good, and the tide chart (delivery "pass": days on the gear row's chart_until).
+export type BuyableItemId = StockItemId | "chart";
+export type BuyItemResult =
+  // count: how many are held now (0 for a pass); until: when the pass runs out now (epoch s), null for a held good. price:
+  // what was taken (after perks and any sale); onSale: today's sale applied.
+  | { ok: true; item: BuyableItemId; name: string; price: number; balance: number; count: number; until: number | null; onSale: boolean }
+  | { ok: false; reason: "CANT_AFFORD"; price: number; balance: number }
+  | { ok: false; reason: "LIMIT"; availableAt: number } // epoch s: last_bought_at + everyDays x 86400
+  | { ok: false; reason: "FULL"; count: number; maxHeld: number }; // holding maxHeld already
+
+// One row of the personal inventory (see inventory): what's held, and when it was last bought (epoch s, or null).
+export type InventoryRow = { count: number; lastBoughtAt: number | null };
+
 // A tap on one of the card's gear buttons. For a rod or boat, the first tap only quotes (CONFIRM), and a
 // second tap on the same button within BUY_CONFIRM_SECONDS buys (BOUGHT), so nobody spends hundreds of
 // beans by accident and no confirmation message is ever posted. Worms are cheap: one tap buys one.
@@ -75,9 +106,6 @@ export const BUY_CONFIRM_SECONDS = 15;
 // amount is what was actually taken (after any sale discount), so a refund gives back exactly that.
 export type StoreChargeResult = { ok: true; balance: number; amount: number } | { ok: false; balance: number; amount: number };
 
-// A tide chart bought on the store page (see buyTideChart). until is epoch seconds.
-export type TideChartBuyResult = { ok: true; until: number; balance: number } | { ok: false; reason: "CANT_AFFORD"; balance: number };
-
 export interface StoreSaleResult {
   amount: number; // everything the sale earned, bonus included
   balance: number;
@@ -90,7 +118,10 @@ export interface StoreSaleResult {
 export type SaleVenue = { kind: "store" } | { kind: "fence"; heat: number };
 
 // What sell takes: one fish at one venue. A visit to the fence is one fish.
-type SellInput = { chatId: number; userId: number; firstName: string; fish: HeldFish; bonus?: number; venue: SaleVenue };
+type SellInput = { chatId: number; userId: number; firstName: string; fish: HeldFish & PricedFish; bonus?: number; venue: SaleVenue };
+
+// What a quote needs to know about a fish: what it is, and when it was caught (epoch seconds), for its freshness.
+export type PricedFish = { species: string; weight: number; caughtAt: number };
 
 // One per chat (idFromName(`store_${chatId}`)): everyone's wallet, and a ledger of every bean in or out.
 // Things to sell live with whatever game produced them (fish stay in the Fishing DO, which marks them
@@ -144,8 +175,8 @@ export class Store extends DurableObject<Env> {
     }
 
     if (version < 2) {
-      // Gear (see gear.ts): rod and boat tiers by number, and how many worms are left. No row means
-      // starter gear. pending_buys holds a first tap on a gear button until the confirming second tap.
+      // Gear (see gear.ts): rod and boat tiers by number, and how many worms are left (worms is retired since migration 14:
+      // the count is the items table's). No row means starter gear. pending_buys holds a first tap on a gear button until the confirming second tap.
       this.ctx.storage.sql.exec(`
         CREATE TABLE gear (
           user_id INTEGER PRIMARY KEY,
@@ -167,19 +198,12 @@ export class Store extends DurableObject<Env> {
     if (version < 3) {
       // The chat's most recent /store card (one row, replaced by each new card), so a sale or upgrade made in
       // the store page can update that card's activity line. thread_id is NULL outside forum topics.
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE cards (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          message_id INTEGER NOT NULL,
-          thread_id INTEGER,
-          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-        )
-      `);
+      this.ctx.storage.sql.exec(CREATE_CARDS_TABLE_SQL);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (3)`);
     }
 
     if (version < 4) {
-      // The tide chart (see TIDE_CHART_ITEM in gear.ts): epoch seconds it's good until, NULL if never bought. Kept
+      // The tide chart (see ITEMS.chart in gear.ts): epoch seconds it's good until, NULL if never bought. Kept
       // with the gear, so a chart bought by someone with starter gear gets a gear row with the starter tiers.
       this.ctx.storage.sql.exec(`ALTER TABLE gear ADD COLUMN chart_until INTEGER`);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (4)`);
@@ -250,6 +274,71 @@ export class Store extends DurableObject<Env> {
       this.ctx.storage.sql.exec(`CREATE UNIQUE INDEX idx_ledger_one_bounty ON ledger(source, item_id) WHERE reason = 'bounty'`);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (10)`);
     }
+
+    if (version < 11) {
+      // Coolers (see GEAR_LINES.cooler): the tier on the gear row, and cooler_log, one row per purchase, so a fish's spoil age
+      // can weight each stretch by the cooler in force then (see spoilAgeDays). spoilage_since is when spoilage began in this
+      // chat: written here once (the settings row exists from migration 5, so a new chat gets it too) and never changed, so
+      // fish held at deploy start fresh.
+      this.ctx.storage.sql.exec(`ALTER TABLE gear ADD COLUMN cooler INTEGER NOT NULL DEFAULT 0`);
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE cooler_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, tier INTEGER NOT NULL, since INTEGER NOT NULL)`
+      );
+      this.ctx.storage.sql.exec(`CREATE INDEX idx_cooler_log_user ON cooler_log(user_id, since)`);
+      this.ctx.storage.sql.exec(`ALTER TABLE store_settings ADD COLUMN spoilage_since INTEGER`);
+      this.ctx.storage.sql.exec(`UPDATE store_settings SET spoilage_since = ?`, nowSec());
+      this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (11)`);
+    }
+
+    if (version < 12) {
+      // The /store card's display line: one row per public store-page action (the ledger stays the money fact). Seeded once with
+      // the one row the old card() ledger query would have shown, so a chat's card doesn't go blank at deploy.
+      const sql = this.ctx.storage.sql;
+      sql.exec(
+        `CREATE TABLE store_activity (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, user_id INTEGER NOT NULL, first_name TEXT NOT NULL, label TEXT, amount INTEGER, ref TEXT, at INTEGER NOT NULL)`
+      );
+      const old = sql
+        .exec<{ user_id: number; first_name: string; label: string; delta: number; reason: string; source: string }>(
+          `SELECT user_id, first_name, label, delta, reason, source FROM ledger l
+           WHERE (reason = 'sale' AND source = 'fish')
+              OR (reason = 'buy' AND source IN ('rod', 'boat'))
+              OR (reason = 'buy' AND source IN ('bottle', 'fund')
+                  AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.reason = 'refund' AND r.item_id = l.id))
+           ORDER BY id DESC LIMIT 1`
+        )
+        .toArray()[0];
+      if (old) {
+        const kind = old.reason === "sale" ? "sale" : old.source === "bottle" ? "bottle" : old.source === "fund" ? "fund" : "upgrade";
+        sql.exec(
+          `INSERT INTO store_activity (kind, user_id, first_name, label, amount, ref, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          kind,
+          old.user_id,
+          kind === "bottle" ? "" : old.first_name,
+          kind === "sale" || kind === "upgrade" ? old.label : null,
+          kind === "sale" ? old.delta : kind === "fund" ? -old.delta : null, // a buy's delta is negative
+          kind === "upgrade" ? old.source : null,
+          nowSec()
+        );
+      }
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (12)`);
+    }
+
+    if (version < 13) {
+      // Held goods (rat poison now; the future personal inventory): one row per person per item.
+      const sql = this.ctx.storage.sql;
+      sql.exec(
+        `CREATE TABLE items (user_id INTEGER NOT NULL, item TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, last_bought_at INTEGER, PRIMARY KEY (user_id, item))`
+      );
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (13)`);
+    }
+
+    if (version < 14) {
+      // Worms become a held good (ITEMS.worms): each gear.worms > 0 is copied into items, which is the only worm count from now
+      // on (see gearOf). gear.worms is retired: left in place and never read or written again, so no data is edited.
+      const sql = this.ctx.storage.sql;
+      sql.exec(`INSERT INTO items (user_id, item, count) SELECT user_id, 'worms', worms FROM gear WHERE worms > 0`);
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (14)`);
+    }
   }
 
   // Every perk the chat's museum has earned so far (the Museum DO is the source of truth; this is the store's copy).
@@ -269,13 +358,27 @@ export class Store extends DurableObject<Env> {
   }
 
   private perkPricesNow(): StorePerkPrices {
-    return {
-      worm: Math.max(1, WORMS.price - (this.hasPerk("pond_life") ? MUSEUM_PERKS.WORM_DISCOUNT : 0)),
-      chart: this.hasPerk("mid_water")
-        ? Math.max(1, Math.round(TIDE_CHART_ITEM.price * (1 - MUSEUM_PERKS.CHART_DISCOUNT)))
-        : TIDE_CHART_ITEM.price,
-      junk: this.hasPerk("junk_buyer") ? MUSEUM_PERKS.JUNK_PRICE : null,
-    };
+    const items = Object.fromEntries(Object.values(ITEMS).map((def) => [def.id, this.perkedPrice(def.id)])) as Record<ItemId, number>;
+    return { items, junk: this.hasPerk("junk_buyer") ? MUSEUM_PERKS.JUNK_PRICE : null };
+  }
+
+  // A good's price after the museum's perks, before any sale: the one place perks touch an item's price (Pond Life takes
+  // WORM_DISCOUNT off worms, Mid-Water CHART_DISCOUNT off the tide chart).
+  private perkedPrice(item: ItemId): number {
+    const { price } = ITEMS[item];
+    if (item === "worms" && this.hasPerk("pond_life")) {
+      return Math.max(1, price - MUSEUM_PERKS.WORM_DISCOUNT);
+    }
+    if (item === "chart" && this.hasPerk("mid_water")) {
+      return Math.max(1, Math.round(price * (1 - MUSEUM_PERKS.CHART_DISCOUNT)));
+    }
+    return price;
+  }
+
+  // What one buy of a good costs right now: its perked price, less today's sale when the good goes on sale. buyItem charges this.
+  private itemPrice(chatId: number, item: ItemId): { price: number; onSale: boolean } {
+    const onSale = ITEMS[item].onSale && this.saleOn(chatId);
+    return { price: salePrice(this.perkedPrice(item), onSale), onSale };
   }
 
   // Pays for a piece of junk the Fishing DO has already marked sold, once the museum's Junk Drawer is done. Like
@@ -511,28 +614,39 @@ export class Store extends DurableObject<Env> {
     return rows;
   }
 
-  // A bottle or pet fund donation that was refunded (it never went in the water, or the fund refused it; see refund)
-  // isn't news.
+  // The card's activity line is the latest row of store_activity (written by sellNow, purchase and recordStoreActivity).
   async card(chatId: number): Promise<StoreCard> {
     const row = this.ctx.storage.sql
-      .exec<{ first_name: string; label: string; delta: number; reason: string; source: string }>(
-        `SELECT first_name, label, delta, reason, source FROM ledger l
-         WHERE (reason = 'sale' AND source = 'fish')
-            OR (reason = 'buy' AND source IN ('rod', 'boat'))
-            OR (reason = 'buy' AND source IN ('bottle', 'fund')
-                AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.reason = 'refund' AND r.item_id = l.id))
-         ORDER BY id DESC LIMIT 1`
+      .exec<{ kind: StoreActivity["kind"]; first_name: string; label: string | null; amount: number | null; ref: string | null }>(
+        `SELECT kind, first_name, label, amount, ref FROM store_activity ORDER BY id DESC LIMIT 1`
       )
       .toArray()[0];
-    const lastActivity: StoreActivity | null = !row
-      ? null
-      : row.reason === "sale"
-        ? { kind: "sale", firstName: row.first_name, label: row.label, amount: row.delta }
-        : row.source === "bottle"
-          ? { kind: "bottle" }
-          : row.source === "fund"
-            ? { kind: "fund", firstName: row.first_name, amount: -row.delta } // a buy's delta is negative
-            : { kind: "upgrade", firstName: row.first_name, label: row.label, line: row.source as GearLine };
+    let lastActivity: StoreActivity | null = null;
+    if (row) {
+      const firstName = row.first_name;
+      const label = row.label ?? "";
+      switch (row.kind) {
+        case "sale":
+          lastActivity = { kind: "sale", firstName, label, amount: row.amount ?? 0 };
+          break;
+        case "upgrade":
+          lastActivity = { kind: "upgrade", firstName, label, line: row.ref as GearLine };
+          break;
+        case "bottle":
+          lastActivity = { kind: "bottle" };
+          break;
+        case "fund":
+          lastActivity = { kind: "fund", firstName, amount: row.amount ?? 0 };
+          break;
+        case "donate":
+          lastActivity = { kind: "donate", firstName, label };
+          break;
+        case "feed":
+        case "medicine":
+          lastActivity = { kind: row.kind, firstName, pet: label };
+          break;
+      }
+    }
     return {
       fish: this.fishPrice(chatId),
       lastActivity,
@@ -542,39 +656,46 @@ export class Store extends DurableObject<Env> {
     };
   }
 
-  // Remembers a newly posted /store card, replacing the last one (older cards are left as they are).
-  async recordCard(messageId: number, threadId: number | null): Promise<void> {
+  // The one writer of the card's activity line. The Worker calls it after a bottle, fund donation, page feed, museum donation or
+  // medicine succeeded; sellNow and purchase write through insertActivity in the same step as the money.
+  async recordStoreActivity(input: StoreActivityInput): Promise<void> {
+    this.insertActivity(input);
+  }
+
+  private insertActivity(input: StoreActivityInput): void {
     this.ctx.storage.sql.exec(
-      `INSERT INTO cards (id, message_id, thread_id) VALUES (1, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET message_id = excluded.message_id, thread_id = excluded.thread_id, updated_at = datetime('now')`,
-      messageId,
-      threadId
+      `INSERT INTO store_activity (kind, user_id, first_name, label, amount, ref, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      input.kind,
+      input.userId,
+      input.kind === "bottle" ? "" : input.firstName,
+      input.label ?? null,
+      input.amount ?? null,
+      input.ref ?? null,
+      nowSec()
     );
   }
 
+  // Remembers a newly posted /store card, replacing the last one (older cards are left as they are).
+  async recordCard(messageId: number, threadId: number | null): Promise<void> {
+    recordCard(this.ctx.storage.sql, { messageId, threadId });
+  }
+
   // The chat's most recent /store card, or null if none has been posted since cards were recorded.
-  async latestCard(): Promise<{ messageId: number; threadId: number | null } | null> {
-    const row = this.ctx.storage.sql
-      .exec<{ message_id: number; thread_id: number | null }>(`SELECT message_id, thread_id FROM cards WHERE id = 1`)
-      .toArray()[0];
-    return row ? { messageId: row.message_id, threadId: row.thread_id } : null;
+  async latestCard(): Promise<CardRef | null> {
+    return latestCard(this.ctx.storage.sql);
   }
 
   async gear(userId: number): Promise<AnglerGear> {
     return this.gearOf(userId);
   }
 
+  // worms is the inventory's count (items), never the retired gear.worms column, so castGear and /fish read held worms.
   private gearOf(userId: number): AnglerGear {
     const row = this.ctx.storage.sql
-      .exec<{ rod: number; boat: number; license: number; worms: number }>(`SELECT rod, boat, license, worms FROM gear WHERE user_id = ?`, userId)
+      .exec<{ rod: number; boat: number; license: number; cooler: number }>(`SELECT rod, boat, license, cooler FROM gear WHERE user_id = ?`, userId)
       .toArray()[0];
-    return row ? { rod: row.rod, boat: row.boat, license: row.license, worms: row.worms } : { ...STARTER_GEAR };
-  }
-
-  // Called after a cast that used a worm went through (not before, so a cast that never happens, like a
-  // second /fish today, never costs one).
-  async useWorm(userId: number): Promise<void> {
-    this.ctx.storage.sql.exec(`UPDATE gear SET worms = worms - 1 WHERE user_id = ? AND worms > 0`, userId);
+    const worms = this.itemCountOf(userId, "worms");
+    return row ? { rod: row.rod, boat: row.boat, license: row.license, cooler: row.cooler, worms } : { ...STARTER_GEAR, worms };
   }
 
   // A tap on a gear button (see StoreTapResult). No await in here, so a double tap can't buy twice or
@@ -618,17 +739,8 @@ export class Store extends DurableObject<Env> {
     return this.purchase(input);
   }
 
-  // What the next one of item costs this angler, or why there isn't one (top tier, or a full worm can).
-  private offer(
-    gear: AnglerGear,
-    item: StoreItem,
-    onSale: boolean
-  ): { kind: "OFFER"; name: string; price: number } | Extract<StoreTapResult, { kind: "MAXED" | "FULL" }> {
-    if (item === "worms") {
-      return gear.worms >= WORMS.maxHeld
-        ? { kind: "FULL", item, worms: gear.worms }
-        : { kind: "OFFER", name: "Worm", price: salePrice(this.perkPricesNow().worm, onSale) };
-    }
+  // What the next tier of a gear line costs this angler, or MAXED at the top tier.
+  private offer(gear: AnglerGear, item: GearLine, onSale: boolean): { kind: "OFFER"; name: string; price: number } | Extract<StoreTapResult, { kind: "MAXED" }> {
     const tiers = GEAR_LINES[item].tiers;
     const next = tiers[gear[item] + 1];
     return next
@@ -637,9 +749,26 @@ export class Store extends DurableObject<Env> {
   }
 
   // Buys item now, for tapGear (once confirmed) and buyGear. Synchronous, so nothing can run between reading
-  // the gear and balance and writing the purchase. Any half-finished tap on the card is cleared either way.
+  // the gear and balance and writing the purchase. Any half-finished tap on the card is cleared either way. A worm (the old
+  // card's Worms button) is a held good: it goes through buyItemNow, the one buy path for goods.
   private purchase(input: { chatId: number; userId: number; firstName: string; item: StoreItem }): StoreBuyResult {
     const { userId, item } = input;
+    if (item === "worms") {
+      this.ctx.storage.sql.exec(`DELETE FROM pending_buys WHERE user_id = ?`, userId);
+      const bought = this.buyItemNow({ ...input, item });
+      if (bought.ok) {
+        const { name, price, balance, onSale } = bought;
+        return { kind: "BOUGHT", item, name, price, balance, gear: this.gearOf(userId), onSale };
+      }
+      switch (bought.reason) {
+        case "FULL":
+          return { kind: "FULL", item, worms: bought.count };
+        case "CANT_AFFORD":
+          return { kind: "CANT_AFFORD", item, name: "Worm", price: bought.price, balance: bought.balance };
+        case "LIMIT":
+          throw new Error("worms have no buy limit");
+      }
+    }
     const gear = this.gearOf(userId);
     const onSale = this.saleOn(input.chatId);
     const offer = this.offer(gear, item, onSale);
@@ -666,20 +795,27 @@ export class Store extends DurableObject<Env> {
       userId,
       input.firstName,
       -price,
-      item === "worms" ? "bait" : item,
+      item,
       name
     );
-    const updated: AnglerGear =
-      item === "worms" ? { ...gear, worms: gear.worms + 1 } : { ...gear, [item]: gear[item] + 1 };
+    const updated: AnglerGear = { ...gear, [item]: gear[item] + 1 };
     this.ctx.storage.sql.exec(
-      `INSERT INTO gear (user_id, rod, boat, license, worms) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET rod = excluded.rod, boat = excluded.boat, license = excluded.license, worms = excluded.worms`,
+      `INSERT INTO gear (user_id, rod, boat, license, cooler) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET rod = excluded.rod, boat = excluded.boat, license = excluded.license,
+         cooler = excluded.cooler`,
       userId,
       updated.rod,
       updated.boat,
       updated.license,
-      updated.worms
+      updated.cooler
     );
+    if (item === "rod" || item === "boat") {
+      this.insertActivity({ kind: "upgrade", userId, firstName: input.firstName, label: name, ref: item });
+    }
+    if (item === "cooler") {
+      // The cooler's start is the purchase time: it never refreshes a fish already aging (see spoilAgeDays).
+      this.ctx.storage.sql.exec(`INSERT INTO cooler_log (user_id, tier, since) VALUES (?, ?, ?)`, userId, updated.cooler, nowSec());
+    }
     return { kind: "BOUGHT", item, name, price, balance: newBalance, gear: updated, onSale };
   }
 
@@ -700,23 +836,112 @@ export class Store extends DurableObject<Env> {
     return this.debit({ ...input, amount });
   }
 
-  // A tide chart (see TIDE_CHART_ITEM): charges for it and pushes chart_until out by its days, from now or from
-  // when the current one runs out, whichever is later. One synchronous step, so a double tap can't pay once and
-  // extend twice. Its ledger rows (source 'chart') never show on the card's activity line (see card).
-  async buyTideChart(input: { chatId: number; userId: number; firstName: string }): Promise<TideChartBuyResult> {
+  // The one buy path for every good the Store DO delivers (see BuyableItemId): a held good ("inventory": the everyDays limit,
+  // the maxHeld cap, then count += perBuy and last_bought_at) or the tide chart ("pass": chart_until pushed out by perBuy days
+  // from now or from when the current one runs out, whichever is later). The price is itemPrice's (perks, then the sale), the
+  // debit is a ledger 'buy' (source: the item's ledgerSource, else its id), and all of it lands in one synchronous step, so
+  // a double tap can't pay once and get twice. No store_activity row: goods are on no card.
+  async buyItem(input: { chatId: number; userId: number; firstName: string; item: BuyableItemId }): Promise<BuyItemResult> {
+    return this.ctx.storage.transactionSync(() => this.buyItemNow(input));
+  }
+
+  private buyItemNow(input: { chatId: number; userId: number; firstName: string; item: BuyableItemId }): BuyItemResult {
+    const { userId, item } = input;
+    const def = ITEMS[item];
+    const sql = this.ctx.storage.sql;
     const now = nowSec();
-    const price = salePrice(this.perkPricesNow().chart, this.saleOn(input.chatId));
-    const charged = this.debit({ ...input, amount: price, source: "chart", label: "Tide chart" });
-    if (!charged.ok) {
-      return { ok: false, reason: "CANT_AFFORD", balance: charged.balance };
+    const { price, onSale } = this.itemPrice(input.chatId, item);
+    const debit = () => this.debit({ userId, firstName: input.firstName, amount: price, source: def.ledgerSource ?? item, label: def.name });
+
+    if (def.delivery === "pass") {
+      const charged = debit();
+      if (!charged.ok) {
+        return { ok: false, reason: "CANT_AFFORD", price, balance: charged.balance };
+      }
+      const until = Math.max(now, this.chartUntilOf(userId) ?? 0) + def.perBuy * 24 * 60 * 60;
+      sql.exec(`INSERT INTO gear (user_id, chart_until) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET chart_until = excluded.chart_until`, userId, until);
+      return { ok: true, item, name: def.name, price, balance: charged.balance, count: 0, until, onSale };
     }
-    const until = Math.max(now, this.chartUntilOf(input.userId) ?? 0) + TIDE_CHART_ITEM.days * 24 * 60 * 60;
-    this.ctx.storage.sql.exec(
-      `INSERT INTO gear (user_id, chart_until) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET chart_until = excluded.chart_until`,
-      input.userId,
-      until
+
+    const row = this.inventoryRowOf(userId, item as StockItemId); // every BuyableItemId that isn't a pass is a held good
+    if (def.everyDays !== null && row.lastBoughtAt !== null) {
+      const availableAt = row.lastBoughtAt + def.everyDays * 24 * 60 * 60;
+      if (now < availableAt) {
+        return { ok: false, reason: "LIMIT", availableAt };
+      }
+    }
+    if (def.maxHeld !== undefined && row.count + def.perBuy > def.maxHeld) {
+      return { ok: false, reason: "FULL", count: row.count, maxHeld: def.maxHeld };
+    }
+    const charged = debit();
+    if (!charged.ok) {
+      return { ok: false, reason: "CANT_AFFORD", price, balance: charged.balance };
+    }
+    const count = sql
+      .exec<{ count: number }>(
+        `INSERT INTO items (user_id, item, count, last_bought_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, item) DO UPDATE SET count = count + excluded.count, last_bought_at = excluded.last_bought_at
+         RETURNING count`,
+        userId,
+        item,
+        def.perBuy,
+        now
+      )
+      .one().count;
+    return { ok: true, item, name: def.name, price, balance: charged.balance, count, until: null, onSale };
+  }
+
+  // This person's whole inventory, one look: every held good with a row (count may be 0), for the page's goods rows. Read-only.
+  async inventory(userId: number): Promise<Partial<Record<StockItemId, InventoryRow>>> {
+    const rows = this.ctx.storage.sql
+      .exec<{ item: StockItemId; count: number; last_bought_at: number | null }>(`SELECT item, count, last_bought_at FROM items WHERE user_id = ?`, userId)
+      .toArray();
+    return Object.fromEntries(rows.map((r) => [r.item, { count: r.count, lastBoughtAt: r.last_bought_at }]));
+  }
+
+  private inventoryRowOf(userId: number, item: StockItemId): InventoryRow {
+    const row = this.ctx.storage.sql
+      .exec<{ count: number; last_bought_at: number | null }>(`SELECT count, last_bought_at FROM items WHERE user_id = ? AND item = ?`, userId, item)
+      .toArray()[0];
+    return { count: row?.count ?? 0, lastBoughtAt: row?.last_bought_at ?? null };
+  }
+
+  private itemCountOf(userId: number, item: StockItemId): number {
+    return this.inventoryRowOf(userId, item).count;
+  }
+
+  // How many of a held good this person has.
+  async itemCount(userId: number, item: StockItemId): Promise<number> {
+    return this.itemCountOf(userId, item);
+  }
+
+  // When this person last bought a held good (epoch seconds), or null if they never have. Read-only: for the page's next-buy date.
+  async itemLastBought(userId: number, item: StockItemId): Promise<number | null> {
+    return this.inventoryRowOf(userId, item).lastBoughtAt;
+  }
+
+  // Spends one of a held good (a dose to lace with, a worm on a cast that went through, a medicine dose); false if there is none.
+  async useItem(userId: number, item: StockItemId): Promise<boolean> {
+    return (
+      this.ctx.storage.sql
+        .exec(`UPDATE items SET count = count - 1 WHERE user_id = ? AND item = ? AND count > 0 RETURNING count`, userId, item)
+        .toArray().length > 0
     );
-    return { ok: true, until, balance: charged.balance };
+  }
+
+  // Undoes useItem (a lace or a medicine that failed): gives the one back.
+  async giveItemBack(userId: number, item: StockItemId): Promise<void> {
+    this.ctx.storage.sql.exec(`UPDATE items SET count = count + 1 WHERE user_id = ? AND item = ?`, userId, item);
+  }
+
+  // A bust takes the lot: count = 0 (last_bought_at stays, so the weekly limit still holds). Returns how many were taken.
+  async seizeItems(userId: number, item: StockItemId): Promise<number> {
+    const taken = this.ctx.storage.sql
+      .exec<{ count: number }>(`SELECT count FROM items WHERE user_id = ? AND item = ?`, userId, item)
+      .toArray()[0]?.count;
+    if (!taken) return 0;
+    this.ctx.storage.sql.exec(`UPDATE items SET count = 0 WHERE user_id = ? AND item = ?`, userId, item);
+    return taken;
   }
 
   // When this angler's tide chart runs out (epoch seconds, maybe already past), or null if they never bought one.
@@ -732,7 +957,7 @@ export class Store extends DurableObject<Env> {
     );
   }
 
-  // charge's body, synchronous so buyTideChart can debit and write in the same step.
+  // charge's body, synchronous so buyItem can debit and write in the same step.
   private debit(input: { userId: number; firstName: string; amount: number; source: string; label: string }): StoreChargeResult {
     const { userId, amount } = input;
     if (!Number.isSafeInteger(amount) || amount <= 0) {
@@ -799,26 +1024,61 @@ export class Store extends DurableObject<Env> {
       .one().balance;
   }
 
-  // What this fish would sell for right now at the venue (the label on a /fish reply's Sell button, a Stash row).
-  async quoteFish(chatId: number, fish: { species: string; weight: number }, venue: SaleVenue): Promise<number> {
-    return this.quoter(chatId, venue)(fish);
+  // What this fish would sell for right now at the venue (the label on a /fish reply's Sell button, a Stash row), for
+  // userId's cooler: freshness is part of the price (see priceOf).
+  async quoteFish(chatId: number, userId: number, fish: PricedFish, venue: SaleVenue): Promise<number> {
+    return this.priceOf(chatId, userId, venue, fish);
   }
 
   // quoteFish for a whole bucket or Stash (the page), in the same order, from one look at today's market. Each fish is
   // quoted on its own: at the fence that's a visit at today's demand, and every fish sold steps the demand down (see sell),
   // so fencing several can come to less than the sum of their quotes.
-  async quoteFishes(chatId: number, fish: { species: string; weight: number }[], venue: SaleVenue): Promise<number[]> {
-    return fish.map(this.quoter(chatId, venue));
+  async quoteFishes(chatId: number, userId: number, fish: PricedFish[], venue: SaleVenue): Promise<number[]> {
+    return fish.map((f) => this.priceOf(chatId, userId, venue, f));
   }
 
-  // One fish's price at the venue right now: the store's pricer, or fencePrice on top of it at today's demand.
-  private quoter(chatId: number, venue: SaleVenue): (fish: { species: string; weight: number }) => number {
-    const store = this.pricer(chatId);
-    if (venue.kind === "store") {
-      return store;
+  // How fresh each of these catches (by caughtAt, epoch seconds) is for userId's cooler right now, for the page's marks,
+  // feeding and donating. The same computation as priceOf's. Read-only.
+  async freshness(userId: number, caughtAts: number[]): Promise<FishFreshness[]> {
+    return caughtAts.map((caughtAt) => this.freshnessNow(userId, caughtAt));
+  }
+
+  // This angler's cooler purchases, oldest first (read-only, for the sim and tests).
+  async coolerLog(userId: number): Promise<CoolerStep[]> {
+    return this.coolerLogOf(userId);
+  }
+
+  private coolerLogOf(userId: number): CoolerStep[] {
+    return this.ctx.storage.sql
+      .exec<{ tier: number; since: number }>(`SELECT tier, since FROM cooler_log WHERE user_id = ? ORDER BY since, id`, userId)
+      .toArray()
+      .map((r) => ({ tier: r.tier, since: r.since }));
+  }
+
+  // When spoilage began in this chat (epoch seconds): the stored spoilage_since, written once by migration 11. The dev-only
+  // SPOILAGE_SINCE_OVERRIDE replaces it when set and numeric (never written), so aging can be tested without waiting days.
+  private spoilingSince(): number {
+    const override = this.env.SPOILAGE_SINCE_OVERRIDE;
+    if (override !== undefined && override.trim() !== "" && Number.isFinite(Number(override))) {
+      return Number(override);
     }
-    const fencedToday = this.fencedToday();
-    return (fish) => fencePrice(store(fish), venue.heat, fencedToday);
+    return this.ctx.storage.sql.exec<{ spoilage_since: number | null }>(`SELECT spoilage_since FROM store_settings WHERE id = 1`).one().spoilage_since ?? 0;
+  }
+
+  private freshnessNow(userId: number, caughtAt: number): FishFreshness {
+    return freshnessOf(spoilAgeDays(caughtAt, nowSec(), this.spoilingSince(), this.coolerLogOf(userId), COOLER_RATES));
+  }
+
+  // One fish's price at the venue right now, with its freshness: the one place freshness is applied, for the quoter and
+  // sellNow alike. The store's price is scaled by freshness; at the fence that goes through fencePrice (heat and today's
+  // demand), except a rotten fish, which pays SPOILAGE.ROTTEN_PRICE flat. The sale bonus is the caller's, on top.
+  private priceOf(chatId: number, userId: number, venue: SaleVenue, fish: PricedFish): number {
+    const f = this.freshnessNow(userId, fish.caughtAt);
+    const price = freshPrice(this.pricer(chatId)(fish), f);
+    if (venue.kind === "store") {
+      return price;
+    }
+    return f.band === "rotten" ? SPOILAGE.ROTTEN_PRICE : fencePrice(price, venue.heat, this.fencedToday());
   }
 
   // The fence's demand factor right now (1 until someone in the chat fences a fish today; see fenceDemandFactor).
@@ -849,7 +1109,7 @@ export class Store extends DurableObject<Env> {
     chatId: number;
     userId: number;
     firstName: string;
-    fish: HeldFish;
+    fish: HeldFish & PricedFish;
     bonus?: number;
     venue: SaleVenue;
   }): Promise<StoreSaleResult> {
@@ -889,10 +1149,9 @@ export class Store extends DurableObject<Env> {
       return { amount: paid.delta, bonus: 0, balance: this.balance(input.userId) };
     }
 
-    let price = this.pricer(input.chatId)(fish);
+    const price = this.priceOf(input.chatId, input.userId, venue, fish);
     if (venue.kind === "fence") {
       const fencedToday = this.fencedToday();
-      price = fencePrice(price, venue.heat, fencedToday);
       sql.exec(
         `INSERT INTO fence_days (day_number, fenced) VALUES (?, ?) ON CONFLICT(day_number) DO UPDATE SET fenced = excluded.fenced`,
         this.dayNumber(),
@@ -910,6 +1169,9 @@ export class Store extends DurableObject<Env> {
       fish.id,
       `${fish.weight.toFixed(1)} lb ${fish.species}`
     );
+    if (venue.kind === "store") {
+      this.insertActivity({ kind: "sale", userId: input.userId, firstName: input.firstName, label: `${fish.weight.toFixed(1)} lb ${fish.species}`, amount });
+    }
     return { amount, bonus, balance: this.payOut({ userId: input.userId, firstName: input.firstName, amount }) };
   }
 

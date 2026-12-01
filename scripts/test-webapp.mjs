@@ -122,6 +122,17 @@ check(
   "a two-letter place code is MALFORMED"
 );
 
+// Origin: a pet card's link says "pet", the /store card's says nothing and reads as "store". An old "_m" link is the store.
+const petParam = await signStoreLink(-1001234567890, NOW, TOKEN, "pet");
+const petResult = await verifyStoreLink(petParam, TOKEN, NOW);
+check(petResult.ok && petResult.origin === "pet" && petResult.chatId === -1001234567890, "a pet link round-trips with origin pet");
+check(PARAM.test(petParam), `a pet link stays within ${PARAM}`);
+const storeResult = await verifyStoreLink(base, TOKEN, NOW);
+check(storeResult.ok && storeResult.origin === "store", "a store link round-trips with origin store");
+check(legacyResult.ok && legacyResult.origin === "store", "an old _m link verifies as the store");
+const swappedOrigin = `${petParam.slice(0, petParam.lastIndexOf("_") - 1)}m${petParam.slice(petParam.lastIndexOf("_"))}`;
+check((await verifyStoreLink(swappedOrigin, TOKEN, NOW)).reason === "BAD_SIGNATURE", "changing the origin letter after signing gives BAD_SIGNATURE");
+
 // initData, signed the way Telegram describes: secret_key = HMAC_SHA256("WebAppData", token), then the hash
 // over every field but hash, key=value, sorted, joined by "\n". hashOver picks which fields go into the hash, so
 // a test can sign with the signature field included or left out.

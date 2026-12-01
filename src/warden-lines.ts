@@ -95,6 +95,7 @@ const ANONYMOUS_ARREST_LINES: Record<ArrestLineKey, readonly string[]> = {
 export const ARREST_LINES: Record<OffenseId, Record<ArrestLineKey, readonly string[]>> = {
   poaching: ANONYMOUS_ARREST_LINES,
   theft: ANONYMOUS_ARREST_LINES,
+  poisoning: ANONYMOUS_ARREST_LINES, // the chat is never told it was poison
 };
 
 export const ARREST_FOOTER = "Pay, or try to run. No answer counts as paying.";
@@ -150,6 +151,13 @@ export const NUDGE_LINES: readonly string[] = [
   "🎣 The fish are still biting. Lower your expectations and try again.",
 ];
 
+// /pardon's replies. {name} is whoever was pardoned.
+export const PARDON_LINES: { done: string; nothing: string; notOwner: string } = {
+  done: "🕊️ {name} is pardoned. Clean slate.",
+  nothing: "Nothing to pardon.",
+  notOwner: "Nice try.",
+};
+
 // /setfishingthread's replies to the owner.
 export const FISHING_THREAD_LINES: { set: string; off: string; notOwner: string } = {
   set: "🎣 Fishing news goes here now.",
@@ -161,6 +169,8 @@ export const FISHING_THREAD_LINES: { set: string; off: string; notOwner: string 
 
 // The shopkeeper after a first poach: the Pack up pop-up and the store page notice.
 export const INTRO_LINE = "🕶️ The shopkeeper leans in: \"That last one was past your license. Nobody saw. This time. I know a guy.\"";
+// The shopkeeper after a steal, if they've never heard INTRO_LINE: the same show-once word, worded for a thief (the Steal pop-up).
+export const STEAL_INTRO_LINE = "🕶️ The shopkeeper leans in: \"Hot fish? I know a guy.\"";
 
 // The page, in place of the sunrise line, while you're watched.
 export const HOT_LINE = "🚨 The game warden is looking for you.";
@@ -197,14 +207,35 @@ export const STEAL_POPUP: { stolen: string; own: string; packed: string; late: s
 
 // The Black Market's fence. eager: heat is pushing the price up (see fenceEager). slow: demand is down today. caught:
 // the page notice after a fence sale ended in an arrest. held / heldFish: stolen goods the fence won't take while the thief is watched.
-export const FENCE_LINES: { eager: string; slow: string; caught: string; held: string; heldFish: string } = {
+export const FENCE_LINES: { eager: string; slow: string; caught: string; held: string; heldFish: string; lacedFish: string; laced: string } = {
   eager: "The fence is eager to move these.",
   slow: "The fence is paying less today. Somebody's been selling.",
   caught: "🚔 The warden caught you in the alley.",
   // A visit with a stolen fish in it while its holder is watched: refused whole. heldFish: the Stash's note on that fish.
   held: "The fence won't touch what you stole while the warden is looking for you. Take those out and try again.",
   heldFish: "Too hot to move",
+  // A laced fish can only be fed. lacedFish: the Stash row's note. laced: the 409 when one is in a fence visit.
+  lacedFish: "Nobody will take that one",
+  laced: "Nobody will take that.",
 };
 
 // Feeding a poached fish to a pet from the Stash. Private, on the page.
 export const FEED_LINES = "🍽️ {pet} ate the evidence.";
+
+// The store page's private status lines, at the top of the General Store while they apply. {day} is the license row's
+// weekday ("Fri"); {date} is like "Dec 8".
+export const SUSPENDED_LINE = "🚫 License suspended until {day}.";
+export const FEED_BANNED_LINE = "🚫 No feeding pets until {date}.";
+
+// A banned feeder (a bust for poisoning): the pop-up and the page error. {day} is like "Dec 8".
+export const FEED_BAN_LINE = "The warden says no feeding pets until {day}.";
+
+// Lacing a Stash fish with rat poison, and feeding it. Private, on the page. {pet} is filled by the caller.
+export const POISON_LINES: { laced: string; none: string; already: string; dock: string; tooYoung: string; limit: string } = {
+  laced: "☠️ Laced. It can only be fed now.",
+  none: "You're out of rat poison.",
+  already: "That one's already laced.",
+  dock: "Pack up first. A fish on the dock can be stolen.",
+  tooYoung: "{pet} is too young for that one.",
+  limit: "Not yet. One dose a week, and the shopkeeper counts.", // until {day} is appended by the caller
+};

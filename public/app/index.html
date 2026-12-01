@@ -7,7 +7,7 @@
     <title>The Lake</title>
     <!-- Telegram's Mini App script: sets window.Telegram.WebApp and the --tg-theme-* CSS variables. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="app.css?v=8f37264039" />
+    <link rel="stylesheet" href="app.css?v=d14159d4d7" />
   </head>
   <body>
     <main id="app" class="app">
@@ -44,6 +44,9 @@
           <!-- When the next fishing day starts (sunrise where the chat fishes), in the viewer's own time, with a countdown.
                While the warden is watching you, the hot line instead. -->
           <p class="dawn" id="dawn" hidden></p>
+          <!-- The viewer's own status lines (license suspended, feeding banned), while they apply: right under the sunrise line,
+               red like the warden's hot line. -->
+          <ul class="status-lines" id="status-lines" hidden></ul>
           <!-- The warden's one-time notices (trail lost, a tip's reward, ...), kept while the page is open. -->
           <ul class="warden-notices" id="warden-notices" hidden></ul>
         </header>
@@ -93,7 +96,6 @@
             <h2 class="section-title" id="bucket-heading">🪣 Bucket <span class="count" id="bucket-count"></span></h2>
             <ul class="list" id="bucket"></ul>
             <p class="empty" id="bucket-empty" hidden>Your bucket's empty. Go /fish.</p>
-            <p class="bucket-note" id="bucket-old" hidden>Some of these have been in there a while.</p>
           </section>
 
           <section class="section" aria-labelledby="gear-heading">
@@ -101,9 +103,10 @@
             <ul class="list" id="gear"></ul>
           </section>
 
-          <section class="section" aria-labelledby="worms-heading">
-            <h2 class="section-title" id="worms-heading">🪱 Worms <span class="count" id="worms-count"></span></h2>
-            <ul class="list" id="worms"></ul>
+          <!-- The General Store's goods (state.items with place "store": worms, the tide chart, medicine). Hidden when there are none. -->
+          <section class="section" id="store-goods-section" aria-labelledby="store-goods-heading" hidden>
+            <h2 class="section-title" id="store-goods-heading">🧳 Goods</h2>
+            <ul class="list" id="store-goods"></ul>
           </section>
 
           <!-- Hidden until the state has a petFund block (it's null with the pet feature off). Once every slot is
@@ -302,6 +305,6 @@
       <button type="button" class="mock-main" id="mock-main"></button>
     </div>
 
-    <script src="app.js?v=1b98535624"></script>
+    <script src="app.js?v=b0ae22fa94"></script>
   </body>
 </html>

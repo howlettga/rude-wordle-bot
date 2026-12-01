@@ -45,6 +45,8 @@ import {
   ARREST_FOOTER,
   ARREST_FOOTER_NO_RUN,
   ARREST_LINES,
+  FEED_BAN_LINE,
+  POISON_LINES,
   FISHING_THREAD_LINES,
   INTRO_LINE,
   FEED_LINES,
@@ -344,6 +346,45 @@ check(
 const theft = OFFENSES.theft;
 check(theft.id === "theft" && theft.tipCorrect === "watched" && theft.penalty.seize === poaching.penalty.seize, "theft: a tip is right while watched, and it seizes like poaching");
 check(WARDEN.THEFT_HEAT === 4 && theft.heat({ priorToday: 0, lake: "busy" }) === 4 && theft.heat({ priorToday: 3, lake: "fresh" }) === WARDEN.THEFT_HEAT, "a theft adds a flat 4 heat, whatever the lake or the day");
+const poisoning = OFFENSES.poisoning;
+check(poisoning.id === "poisoning" && poisoning.against === "chat" && poisoning.tipCorrect === "watched", "poisoning is against the chat, and a tip is right while watched");
+check(
+  ["freeFirst", "victimTipCatches", "fenceHoldWhileHot", "restitution"].every((key) => poisoning[key] === CATEGORY_RULES.chat[key] && CATEGORY_RULES.chat[key] === false),
+  "poisoning takes CATEGORY_RULES.chat: never free, no victim tip, no fence hold, no restitution",
+);
+check(WARDEN.POISON_HEAT === 6 && poisoning.heat({ priorToday: 0, lake: "busy" }) === 6 && poisoning.heat({ priorToday: 3, lake: "fresh" }) === 6, "a poisoning adds a flat 6 heat, whatever the lake or the day");
+check(heatTier(6) === "wanted" && heatTier(poisoning.heat({ priorToday: 0, lake: "calm" })) === "wanted", "one poisoning is wanted, below most wanted");
+check(!offenseIsFree("poisoning", 0) && !offenseIsFree("poisoning", {}) && !offenseIsFree("poisoning", 3), "a poisoning is never free");
+check(poisoning.penalty.feedBanDays(0) === 7 && poisoning.penalty.feedBanDays(3) === 7 && WARDEN.POISON_FEED_BAN_DAYS === 7, "a poisoning bust bans feeding for 7 days");
+check(OFFENSES.poaching.penalty.feedBanDays(2) === 0 && OFFENSES.theft.penalty.feedBanDays(2) === 0, "poaching and theft ban no feeding");
+check(
+  JSON.stringify(poisoning.penalty.seizeItems) === '["rat_poison"]' && OFFENSES.poaching.penalty.seizeItems.length === 0 && OFFENSES.theft.penalty.seizeItems.length === 0,
+  "a poisoning bust seizes rat poison; the others seize no items",
+);
+check(
+  [0, 1, 2, 3].every((p) => poisoning.penalty.fine(p).flat === poaching.penalty.fine(p).flat && poisoning.penalty.suspendDays(p) === poaching.penalty.suspendDays(p)),
+  "the fine and the suspension equal the shared ones",
+);
+{
+  const saved = WARDEN.POISON_HEAT;
+  WARDEN.POISON_HEAT = 9;
+  check(poisoning.heat({ priorToday: 0, lake: "busy" }) === 9, "the WARDEN patch keeps working: POISON_HEAT is read at call time");
+  WARDEN.POISON_HEAT = saved;
+  const savedBan = WARDEN.POISON_FEED_BAN_DAYS;
+  WARDEN.POISON_FEED_BAN_DAYS = 3;
+  check(poisoning.penalty.feedBanDays(0) === 3, "...and so is POISON_FEED_BAN_DAYS");
+  WARDEN.POISON_FEED_BAN_DAYS = savedBan;
+}
+{
+  const keys = Object.keys(ARREST_LINES.poaching);
+  const lines = ARREST_LINES.poisoning;
+  check(keys.every((key) => lines[key]?.length > 0) && Object.keys(lines).length === keys.length, "ARREST_LINES.poisoning covers every key");
+  check(!Object.values(lines).flat().some((line) => /poison/i.test(line)), "...and never says poison");
+  const privateLines = [FEED_BAN_LINE, ...Object.values(POISON_LINES), FENCE_LINES.lacedFish, FENCE_LINES.laced];
+  check(privateLines.every((line) => line.length > 0), "the poisoning private lines are non-empty");
+  const filled = [fillLine(FEED_BAN_LINE, { day: "Dec 8" }), fillLine(POISON_LINES.tooYoung, { pet: "Bluey the Cockatiel" }), fillLine(POISON_LINES.limit, {}) + " Until Dec 8."];
+  check(filled.every((line) => line.length <= 200 && !line.includes("{")), "the poisoning lines fill within 200 characters");
+}
 check(heatTier(theft.heat({ priorToday: 0, lake: "busy" })) === "wanted" && heatTier(trailLostHeat(theft.heat({ priorToday: 0, lake: "busy" }))) === "person_of_interest", "one theft is wanted, and a person of interest once the trail is lost");
 check(near(rollChance(WARDEN.THEFT_HEAT, 1), 1 - Math.exp(-0.096)) && rollChance(WARDEN.THEFT_HEAT, 1) > 0.09 && rollChance(WARDEN.THEFT_HEAT, 1) < 0.1, `an ordinary message at a thief's heat is about ${pct(rollChance(WARDEN.THEFT_HEAT, 1))}`);
 
@@ -371,7 +412,7 @@ check(!offenseIsFree("poaching", { theft: 1 }), "...and a poach after a theft is
 check(fenceHolds(true, true) && !fenceHolds(true, false) && !fenceHolds(false, true) && !fenceHolds(false, false), "the fence holds a stolen fish only while its holder is watched");
 check(victimTipOffense("theft") === "theft" && victimTipOffense("poaching") === "theft" && victimTipOffense(null) === "theft", "a victim's tip arrests for the crime against a player, whatever their latest offense");
 check(WARDEN.STEAL.PER_DAY === 1 && !("DOCK_MINUTES" in WARDEN.STEAL), "one steal a day, and no dock timer");
-check(JSON.stringify(Object.keys(OFFENSES)) === JSON.stringify(["poaching", "theft"]), "two offenses in the registry");
+check(JSON.stringify(Object.keys(OFFENSES)) === JSON.stringify(["poaching", "theft", "poisoning"]), "three offenses in the registry");
 const fines = [0, 1, 2, 3].map((p) => poaching.penalty.fine(p));
 check(fines.map((f) => f.flat).join() === "10,20,30,40" && WARDEN.FINE_PENALTY === 10, `the penalty is 🫘10 x (priors + 1): ${fines.map((f) => f.flat).join(", ")}`);
 check(poaching.penalty.fine(0.4).flat === 10 && poaching.penalty.fine(0.6).flat === 20, "priors round: 0.4 is a first bust, 0.6 a second");

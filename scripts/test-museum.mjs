@@ -51,7 +51,7 @@ const unknownSpecies = speciesKeys.filter((k) => k.startsWith("species:") && !SP
 check(unknownSpecies.length === 0, `trophies only name real species${unknownSpecies.length ? `: not ${unknownSpecies.join(", ")}` : ""}`);
 const unknownJunk = speciesKeys.filter((k) => k.startsWith("junk:") && !JUNK_CATALOGUE.some((e) => `junk:${e.id}` === k));
 check(unknownJunk.length === 0, `trophies only name real junk${unknownJunk.length ? `: not ${unknownJunk.join(", ")}` : ""}`);
-check(AWARDS_VERSION >= 2, `version ${AWARDS_VERSION}: the lawless trophies re-check everyone once`);
+check(AWARDS_VERSION >= 3, `version ${AWARDS_VERSION}: the lawless and spoilage trophies re-check everyone once`);
 check(
   BACKFILL_SETS.join(",") === "fishing:1,bottles:1,store:1,pet:1",
   `the backfill sets are unchanged: ${BACKFILL_SETS.join(", ")} (lawless counters are forward-only)`
@@ -142,7 +142,7 @@ const EXPECTED_LAWLESS = [
   ["moonlighter", ""], ["lying_low", ""], ["ghost", ""], ["plain_sight", ""], ["contraband", ""], ["hot_goods", ""],
   ["destroy_evidence", ""], ["loose_lips", "secret"], ["couldnt_help_it", "secret"], ["clean_getaway", ""], ["fugitive", "secret"],
   ["paid_in_full", ""], ["usual_suspect", ""], ["rap_sheet", ""], ["reformed", ""], ["snitch", "private"], ["prank_caller", "private"],
-  ["long_arm", ""],
+  ["long_arm", ""], ["cold_blooded", ""], ["pulled_through", ""],
 ];
 check(
   LAWLESS.map((a) => a.id).join(",") === EXPECTED_LAWLESS.map(([id]) => id).join(","),
@@ -194,6 +194,8 @@ const LAWLESS_EVENTS = [
   [{ kind: "tip_hit" }, "tips_hit add 1"],
   [{ kind: "false_report" }, "false_reports add 1"],
   [{ kind: "evidence_fed" }, "evidence_fed add 1"],
+  [{ kind: "poison_ended", outcome: "died" }, "poison_deaths add 1"],
+  [{ kind: "poison_ended", outcome: "survived" }, "poison_survived add 1"],
 ];
 for (const [event, expected] of LAWLESS_EVENTS) {
   const got = show(moves(event));
@@ -244,6 +246,8 @@ const LAWLESS_RUNS = {
   snitch: [{ kind: "tip_hit" }],
   prank_caller: Array(3).fill({ kind: "false_report" }),
   long_arm: [{ kind: "bust_choice", choice: "pay" }],
+  cold_blooded: [{ kind: "poison_ended", outcome: "died" }],
+  pulled_through: [{ kind: "poison_ended", outcome: "survived" }],
 };
 check(LAWLESS.every((a) => LAWLESS_RUNS[a.id]), "every lawless trophy has a run below");
 for (const award of LAWLESS) {
@@ -292,6 +296,49 @@ const castKeys = moves(megaCast).map((u) => u.key);
 const poachKeys = moves(poachEvent).map((u) => u.key);
 check(castKeys.every((k) => !poachKeys.includes(k)) && new Set(poachKeys).size === poachKeys.length, "the cast and poach events move disjoint counters: nothing counts twice");
 check(poacher.stats.get("fish") === 1 && poacher.stats.get("poached") === 1, "one poached fish is one fish and one poach");
+
+console.log("\nSpoilage trophies");
+const SPOIL_RUNS = {
+  nurse: [{ kind: "cure", was: "sick" }],
+  paramedic: [{ kind: "cure", was: "poisoned" }],
+  food_critic: [{ kind: "feed", rotten: true }],
+};
+for (const [id, run] of Object.entries(SPOIL_RUNS)) {
+  const p = person();
+  for (const event of run) p.event(event);
+  check(byId(id) && p.earned.has(id) && byId(id).group === "pet" && !byId(id).honor && !byId(id).private, `${byId(id)?.emoji} ${id} is a pet trophy earned by its event`);
+}
+check(!byId("nurse").secret && !byId("paramedic").secret && byId("food_critic").secret === true, "Nurse and Paramedic are not secret; Food Critic is");
+check(
+  ["cold_blooded", "pulled_through"].every((id) => byId(id).group === "lawless" && !byId(id).honor && !byId(id).secret && !byId(id).private),
+  "Cold Blooded and Pulled Through are lawless and not honors"
+);
+check(
+  !person().event({ kind: "cure", was: "sick" }).earned.has("paramedic") && !person().event({ kind: "cure", was: "poisoned" }).earned.has("nurse"),
+  "each cure earns only its own trophy"
+);
+const NEW_KEYS = ["rotten_fed", "cured_sick", "cured_poisoned", "poison_deaths", "poison_survived"];
+const spoilMoves = [
+  [{ kind: "feed" }, "feeds add 1, feeds:2026-11 add 1"],
+  [{ kind: "feed", rotten: false }, "feeds add 1, feeds:2026-11 add 1"],
+  [{ kind: "feed", rotten: true }, "feeds add 1, feeds:2026-11 add 1, rotten_fed add 1"],
+  [{ kind: "cure", was: "sick" }, "cured_sick add 1"],
+  [{ kind: "cure", was: "poisoned" }, "cured_poisoned add 1"],
+];
+for (const [event, expected] of spoilMoves) {
+  const got = show(moves(event)).replace(/ \[[^\]]*\]/g, "");
+  check(got === expected, `${event.kind}${event.rotten !== undefined ? ` (rotten ${event.rotten})` : ""}${event.was ? ` (${event.was})` : ""}: ${got}`);
+}
+check(
+  [{ kind: "feed" }, { kind: "cure", was: "sick" }, { kind: "poison_ended", outcome: "died" }].every((e) => !moves(e).some((u) => u.key === "rotten_fed")),
+  "a plain feed, a cure and a poison end move no rotten counter"
+);
+check(
+  [{ kind: "feed", rotten: true }, { kind: "cure", was: "sick" }, { kind: "cure", was: "poisoned" }, { kind: "poison_ended", outcome: "died" }, { kind: "poison_ended", outcome: "survived" }]
+    .flatMap((e) => moves(e)).filter((u) => NEW_KEYS.includes(u.key)).every((u) => u.set === undefined),
+  "every new counter is forward-only (none is backfilled)"
+);
+check(NEW_KEYS.every((k) => !BACKFILL_SETS.includes(k)), "no new counter names a backfill set");
 
 console.log("\nMonthly awards");
 check(MONTHLY_AWARDS.map((a) => a.prefix).join(" ") === "champion: enemy:", "the registry: champion and public enemy");

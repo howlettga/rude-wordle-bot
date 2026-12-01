@@ -2,6 +2,23 @@
 
 ## Unreleased - General Store
 
+- **Licenses.** Buy a 📜 fishing license in the store for more casts a day (up to 4).
+- **Crime.**
+  - **Poaching:** cast past your license and you're poaching. Nobody can tell from the chat, but the fish are hot, and so are you.
+  - **Stealing:** every catch now has 🫳 Steal and 🎒 Pack up, and anyone can swipe a fish you left on the dock until you pack up.
+  - **The game warden:** while you're hot, talking in the chat (especially about fish) can get you arrested. Pay up or run for it. Fines come out of your wallet, and you can be suspended for a few days.
+  - **The 🕶️ Black Market:** it opens up for criminals, with a fence for hot fish, fake mustaches and rat poison.
+  - **The tip line:** the General Store has an anonymous 📞 tip line. A right tip pays 🫘50; a wrong one costs 🫘10.
+  - **The museum:** a crime blotter, an evidence room, a monthly Public Enemy, and lawless trophies you can pin if you want to brag.
+  - **The switch:** a `crime` feature switch, on by default.
+- **Fish spoil.** They're fresh for 2 days, then worth less every day, then rotten at 6 days (🫘1, and bad for the pet). Buy a 🧊 cooler to keep them longer.
+- **Sick pets.** A rotten fish makes a pet sick for a while. 💊 Medicine in the store cures it. Rat poison from the Black Market is worse, and it's a crime.
+- **The `/store` card** now shows feeds, museum donations and medicine given from the store page. The pet card shows what happened on the pet card.
+- **Feed from the pet card.** One 🐟 Feed button gives the pet your oldest fish (the one losing value soonest) and says which, and 🛒 Pick a fish opens the store page to choose. A feed or medicine made in the page shows on the card you opened it from, pet card or `/store` card, and that card updates right away.
+- **Gone:**
+  - the `/museum` command and the "museum is open" post: the Museum is a tab in the store
+  - the pet's "hours left" warning
+
 - The museum: a 🏛️ Museum tab in the store page. Earn trophies (51 so far) for catches, sales, gear, bottles, the pets, the pet fund, and donating; most are backfilled from history, so the museum opens with them already earned. Pin one next to your name on `/fishing`. Donate fish and junk to fill the museum's cases (a bigger fish replaces a smaller one), and finish its six collections for small chat-wide rewards: cheaper worms, cheaper tide charts, a 🦈 on the store card, junk that sells for 🫘1, and badges. The tab also has the fishing leaderboard, a record wall of the heaviest of every species, and a field guide. Chat-firsts (the first megalodon, coelacanth, and 200 lb fish), finished collections, and each month's champion are announced to the chat. A new `/trophies` command, and a `museum` feature switch, on by default.
 - Junk is now kept in a junk drawer instead of thrown away (for the museum). It still never goes in your bucket or on the leaderboard.
 

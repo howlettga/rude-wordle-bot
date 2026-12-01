@@ -1,7 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../main.js";
 import { nowSec, weightArticle } from "../util.js";
-import { easternMonth } from "../eastern-time.js";
+import { EASTERN_CLOCK, easternMonth, easternParts, easternToUtc } from "../eastern-time.js";
+import { AWAKE_WINDOW, awakeWindow } from "../awake-hours.js";
+import { buildStorage } from "../build-storage.js";
+import { announceMonthly, monthlyWinners } from "../museum-events.js";
 import { CATALOGUE } from "../fishing-math.js";
 import {
   AWARDS_VERSION,
@@ -40,13 +43,13 @@ export interface EarnedAward {
 }
 
 // What recording an event did. honors are chat-first announcements to post. missing lists the backfill summaries this
-// chat's museum hasn't had yet (the caller fetches them and calls backfill). monthDue is a finished month whose monthly
-// awards (MONTHLY_AWARDS) haven't been decided (the caller looks up each one's winner and calls grantMonthly).
+// chat's museum hasn't had yet (the caller fetches them and calls backfill). needsChat: the museum doesn't know its chat
+// yet (the caller calls arm with it). Monthly awards are never the caller's business: the museum's own alarm decides them.
 export interface MuseumRecordResult {
   earned: EarnedAward[];
   honors: string[];
   missing: BackfillSet[];
-  monthDue: string | null;
+  needsChat: boolean;
 }
 
 // One counter for one person, from a source DO's awardSummary.
@@ -168,6 +171,8 @@ export interface MuseumState {
 
 type StatsMap = Map<string, number>;
 
+const AWAKE = awakeWindow(EASTERN_CLOCK);
+
 // One per chat (idFromName(`museum_${chatId}`)): trophies, the museum's cases, finished collections, and everyone's
 // pinned flair. It knows nothing about any particular trophy or collection: it applies the counter updates awards.ts
 // says an event makes, checks the rules, and stores what came of it. Every method is synchronous inside, with no await
@@ -266,11 +271,19 @@ export class Museum extends DurableObject<Env> {
       sql.exec(`CREATE TABLE flair (user_id INTEGER PRIMARY KEY, award_id TEXT NOT NULL)`);
       sql.exec(`INSERT INTO _schema_migrations (id) VALUES (1)`);
     }
+
+    if (version < 2) {
+      // chat_id: the chat this museum belongs to, for the monthly awards' alarm (see alarm()), which has no update to read
+      // it from. Set by arm(); NULL until the first one.
+      sql.exec(`ALTER TABLE settings ADD COLUMN chat_id INTEGER`);
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (2)`);
+    }
   }
 
   // Counts what an event did (see statUpdates), skipping counters whose backfill hasn't run yet, and grants whatever it
-  // earned. The caller handles missing and monthDue (see museum-events.ts).
+  // earned. The caller handles missing and needsChat (see museum-events.ts). Keeps the monthly alarm set (see keepAlarm).
   async record(event: MuseumEvent): Promise<MuseumRecordResult> {
+    const alarm = await this.ctx.storage.getAlarm();
     this.ensureVersion();
     const now = nowSec();
     const done = this.backfilled();
@@ -287,25 +300,66 @@ export class Museum extends DurableObject<Env> {
       stats.set(update.key, value);
     }
     const { earned, honors } = this.evaluate(event.userId, event.firstName, stats, honorDetail(event), true, now);
-    return {
-      earned,
-      honors,
-      missing: BACKFILL_SETS.filter((set) => !done.has(set)),
-      monthDue: this.monthDue(now),
-    };
+    const result = { earned, honors, missing: BACKFILL_SETS.filter((set) => !done.has(set)), needsChat: this.settings().chat_id === null };
+    await this.keepAlarm(alarm, now);
+    return result;
   }
 
   // What's owed without recording anything (the page or a command opening the museum before any event has): missing
-  // backfills and an undecided month, as in record.
-  async pending(): Promise<{ missing: BackfillSet[]; monthDue: string | null }> {
+  // backfills and an unknown chat, as in record.
+  async pending(): Promise<{ missing: BackfillSet[]; needsChat: boolean }> {
+    const alarm = await this.ctx.storage.getAlarm();
     this.ensureVersion();
     const done = this.backfilled();
-    return { missing: BACKFILL_SETS.filter((set) => !done.has(set)), monthDue: this.monthDue(nowSec()) };
+    const result = { missing: BACKFILL_SETS.filter((set) => !done.has(set)), needsChat: this.settings().chat_id === null };
+    await this.keepAlarm(alarm, nowSec());
+    return result;
+  }
+
+  // Tells the museum its chat (the alarm has no update to read it from) and keeps the monthly alarm set. The caller sends
+  // it when record or pending said needsChat, and after the museum's opening backfill.
+  async arm(chatId: number): Promise<void> {
+    const alarm = await this.ctx.storage.getAlarm();
+    this.ctx.storage.sql.exec(`UPDATE settings SET chat_id = ? WHERE id = 1`, chatId);
+    await this.keepAlarm(alarm, nowSec());
+  }
+
+  // The monthly awards' alarm (see keepAlarm): settles every month that's due (each award's winner from MONTHLY_SOURCES in
+  // museum-events.ts, then grantMonthly, which never grants a month twice), sets the alarm again in a finally (next month's,
+  // or soon again if a month is still due because settling failed), then hands the posts to the Worker side
+  // (announceMonthly), which posts each one on its own. Never throws: every failure is logged.
+  async alarm(): Promise<void> {
+    const chatId = this.settings().chat_id;
+    if (chatId === null) {
+      return; // nowhere to post; keepAlarm never sets an alarm without a chat, and arm() sets it again
+    }
+    const posts: string[] = [];
+    try {
+      const storage = buildStorage(this.env);
+      for (let month = this.monthDue(nowSec()); month !== null; month = this.monthDue(nowSec())) {
+        const winners = await monthlyWinners(storage, chatId, month);
+        posts.push(...(await this.grantMonthly(month, winners)));
+      }
+    } catch (err) {
+      console.error("museum alarm: monthly awards failed", chatId, err);
+    } finally {
+      try {
+        await this.keepAlarm(await this.ctx.storage.getAlarm(), nowSec());
+      } catch (err) {
+        console.error("museum alarm: setting the next alarm failed", chatId, err);
+      }
+    }
+    try {
+      await announceMonthly(this.env, chatId, posts);
+    } catch (err) {
+      console.error("museum alarm: announcing failed", chatId, err);
+    }
   }
 
   // Fills counters from history (each part is one source DO's awardSummary) and grants what they've earned, silently.
   // A set that's already been backfilled is ignored, so two callers racing to backfill the same chat can't double it.
   async backfill(parts: BackfillPart[]): Promise<BackfillResult> {
+    const alarm = await this.ctx.storage.getAlarm();
     this.ensureVersion();
     const now = nowSec();
     const done = this.backfilled();
@@ -356,12 +410,13 @@ export class Museum extends DurableObject<Env> {
       this.ctx.storage.sql.exec(`UPDATE settings SET opened_at = ?, champion_through = ? WHERE id = 1`, now, previousMonth(monthOf(now)));
       granted = this.ctx.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM awards`).one().n;
     }
+    await this.keepAlarm(alarm, now);
     return { granted, opened };
   }
 
   // Decides a finished month's monthly awards (see MONTHLY_AWARDS), all at once: winners has each award's winner by prefix, or
   // null/missing if nobody earned it that month (no catch, no crime). Returns the chat announcements (only for the announced
-  // awards), none if the month was already decided. One month at a time, oldest first: the one catch-up for every monthly award.
+  // awards), none if the month was already decided. One month at a time, oldest first; alarm() is its one caller.
   async grantMonthly(month: string, winners: Record<string, MonthlyWinner | null>): Promise<string[]> {
     const through = this.settings().champion_through;
     if (through !== null && month <= through) {
@@ -846,6 +901,27 @@ export class Museum extends DurableObject<Env> {
     return champion_through < lastFinished ? nextMonth(champion_through) : null;
   }
 
+  // The one alarm, for the monthly awards; current is getAlarm(), read before anything else in the calling method. Only
+  // once the museum is open and knows its chat. With its pointer current, the alarm is next month's (nextMonthlyAlarm).
+  // With a month due (a chat from before the alarm, or a missed or failed one), it's soon (soonAlarm), unless it's
+  // already set by then. Posting is always the alarm's: nothing that calls this decides or posts a month.
+  private async keepAlarm(current: number | null, now: number): Promise<void> {
+    const { opened_at, chat_id } = this.settings();
+    if (opened_at === null || chat_id === null) {
+      return;
+    }
+    if (this.monthDue(now) !== null) {
+      if (current === null || current > AWAKE.deadline(now + 60, 1) * 1000) {
+        await this.ctx.storage.setAlarm(soonAlarm(now, Math.random) * 1000);
+      }
+      return;
+    }
+    const next = nextMonthlyAlarm(now) * 1000;
+    if (current !== next) {
+      await this.ctx.storage.setAlarm(next);
+    }
+  }
+
   private backfilled(): Set<string> {
     return new Set(
       this.ctx.storage.sql.exec<{ set_id: string }>(`SELECT set_id FROM stat_backfills`).toArray().map((r) => r.set_id)
@@ -878,13 +954,27 @@ export class Museum extends DurableObject<Env> {
     );
   }
 
-  private settings(): { awards_version: number; opened_at: number | null; champion_through: string | null } {
+  private settings(): { awards_version: number; opened_at: number | null; champion_through: string | null; chat_id: number | null } {
     return this.ctx.storage.sql
-      .exec<{ awards_version: number; opened_at: number | null; champion_through: string | null }>(
-        `SELECT awards_version, opened_at, champion_through FROM settings WHERE id = 1`
+      .exec<{ awards_version: number; opened_at: number | null; champion_through: string | null; chat_id: number | null }>(
+        `SELECT awards_version, opened_at, champion_through, chat_id FROM settings WHERE id = 1`
       )
       .one();
   }
+}
+
+// When the monthly awards are next decided (epoch seconds): the 1st of next Eastern month, at the awake window's start
+// (10:00 ET), so the champion lands as the chat wakes up.
+export function nextMonthlyAlarm(epochSec: number): number {
+  const { year, month } = easternParts(new Date(epochSec * 1000));
+  const [y, m] = month === 12 ? [year + 1, 1] : [year, month + 1];
+  return easternToUtc(y, m, 1, AWAKE_WINDOW.START_HOUR_ET).getTime() / 1000;
+}
+
+// A month that's due, settled soon (epoch seconds): a random moment in the next awake hour, at least a minute out
+// (1-59 awake minutes after a minute from now; overnight, that's just after 10:00 ET).
+export function soonAlarm(epochSec: number, random: () => number): number {
+  return Math.ceil(AWAKE.deadline(epochSec + 60, (1 + 58 * random()) / 60));
 }
 
 // The Eastern month of an epoch-seconds time, as "2026-11".

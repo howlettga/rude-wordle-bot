@@ -11,7 +11,10 @@
     "sim:fishing": "node scripts/sim-fishing.mjs",
     "test:webapp": "node scripts/test-webapp.mjs",
     "test:museum": "node scripts/test-museum.mjs",
-    "test:poaching": "node scripts/test-poaching.mjs"
+    "test:poaching": "node scripts/test-poaching.mjs",
+    "test:spoilage": "node scripts/test-spoilage.mjs",
+    "test:pets": "node scripts/test-pets.mjs",
+    "test:flows": "node --no-warnings --experimental-transform-types --import ./scripts/harness/register.mjs scripts/harness/run.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260723.1",

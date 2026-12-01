@@ -319,7 +319,7 @@ export function tideMultiplier(tide: Tide): number {
   return TIDE_TIERS.find((tier) => tier.tide === tide)!.multiplier;
 }
 
-// The 🗺️ Tide chart (bought in the store page; see TIDE_CHART_ITEM in gear.ts): today plus the next DAYS - 1
+// The 🗺️ Tide chart (bought in the store page; see ITEMS.chart in src/gear.ts): today plus the next DAYS - 1
 // fishing days. Tides are deterministic, so the first EXACT_DAYS are simply the real thing, king tides included.
 // Past that the chart only forecasts: day 4 is right PREDICTED_ACCURACY[0] of the time, day 5 [1], and so on, and
 // otherwise shows a neighbouring tide, one step up or down (low can only miss upward, king only downward). Whether

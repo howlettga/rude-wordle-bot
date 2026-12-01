@@ -12,7 +12,7 @@ import { fishingSellButton } from "./store.js";
 import { castGear, licenseCasts, type AnglerGear } from "./gear.js";
 import { BOTTLE_DISTANCES } from "./bottles.js";
 import type { MuseumEvent } from "./awards.js";
-import { escapeHtml, weightArticle } from "./util.js";
+import { escapeHtml, nowSec, weightArticle } from "./util.js";
 import { liveTitles, postMuseumNews, recordMuseumEvent, type MuseumNews } from "./museum-events.js";
 
 // The "fishing" feature (see features.ts):
@@ -107,7 +107,7 @@ export class FishingComposer extends Composer<MyContext> {
     }
     if (useWorm) {
       // After the cast, so a cast that didn't happen never costs a worm. A failure here just means a free one.
-      await this.storage.useWorm(chatId, ctx.from.id).catch((err) => console.error("useWorm failed", err));
+      await this.storage.useStoreItem(chatId, ctx.from.id, "worms").catch((err) => console.error("useWorm failed", err));
     }
     // The museum hears about every cast (see museum-events.ts). Its trophy line goes at the end of the reply, outside
     // the one-flavor-line rule, and anything for the whole chat (a chat-first, a finished collection) is posted after. Records
@@ -235,10 +235,10 @@ export class FishingComposer extends Composer<MyContext> {
   // problem never costs anyone their catch reply: it just goes out without the button.
   private async sellButton(ctx: MyContext, catchId: number, fish: { species: string; weight: number }) {
     try {
-      if (!ctx.chat || !(await this.features(ctx)).store.enabled) {
+      if (!ctx.chat || !ctx.from || !(await this.features(ctx)).store.enabled) {
         return null;
       }
-      return fishingSellButton(catchId, await this.storage.quoteFish(ctx.chat.id, fish, { kind: "store" }));
+      return fishingSellButton(catchId, await this.storage.quoteFish(ctx.chat.id, ctx.from.id, { ...fish, caughtAt: nowSec() }, { kind: "store" }));
     } catch (err) {
       console.error(err);
       return null;

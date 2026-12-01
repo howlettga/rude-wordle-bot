@@ -85,7 +85,9 @@
         "PUBLIC_URL": "https://rude-bot-dev.howlettga.workers.dev",
         "FISHING_LOCATION": "35.8775,-78.7875",
         // Logs one line per warden hearing; watch with `wrangler tail --env dev`. Never set this in prod.
-        "WARDEN_DEBUG": "1"
+        "WARDEN_DEBUG": "1",
+        // Dev only: epoch seconds that replace the Store DO's spoilage_since, to test aging without waiting days. Never set in prod.
+        "SPOILAGE_SINCE_OVERRIDE": "1795881451"
       },
       "durable_objects": {
         "bindings": [

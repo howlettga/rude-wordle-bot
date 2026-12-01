@@ -241,6 +241,14 @@ for (const tier of GEAR_LINES.license.tiers.slice(1)) {
   );
 }
 
+// Coolers: each tier's price in days of a daily caster's beans, like the license. A Cooler should cost under about two
+// days of a daily caster's beans, and the tiers must climb in price while the spoil rate falls.
+const coolerTiers = GEAR_LINES.cooler.tiers;
+console.log(`\nCoolers (against ${dailyBeans.toFixed(1)} beans a day for a daily caster)   price   days of beans   spoil rate`);
+for (const tier of coolerTiers.slice(1)) {
+  console.log(`  ${tier.name.padEnd(36)} ${String(tier.price).padStart(8)}   ${(tier.price / dailyBeans).toFixed(1).padStart(12)}   ${String(tier.effect).padStart(9)}`);
+}
+
 // The same chat a year in, if everyone owns the top rod and boat and always has a worm.
 const geared365 = [];
 for (let run = 0; run < 1000; run++) {
@@ -294,7 +302,15 @@ check(yearlyBest[1] < yearlyBest[4], `casting daily isn't the best trophy strate
 check(pct(daysToBeat, 0.5) <= 10, `the old ${OLD_RECORD} lb record usually falls within 10 days (day ${pct(daysToBeat, 0.5)})`);
 check(pct(record365, 0.5) <= 185, `records don't run away: a year in, the record is at most 185 lb (${pct(record365, 0.5).toFixed(0)})`);
 check(pct(geared365, 0.5) <= 1.45 * pct(record365, 0.5), `gear helps but doesn't take over: top-gear records stay within 45% of ungeared (${pct(geared365, 0.5).toFixed(0)} vs ${pct(record365, 0.5).toFixed(0)} lb)`);
-check(pct(fishPerDay, 0.5) >= 1.5 * (foodPerDay / meanFood), `the chat catches at least 1.5x the fish the pet needs`);
+check(
+  coolerTiers.every((t, i) => i === 0 || (t.price > coolerTiers[i - 1].price && t.effect < coolerTiers[i - 1].effect)),
+  `cooler tiers climb strictly in price and fall strictly in spoil rate (${coolerTiers.map((t) => `${t.price}/${t.effect}`).join(", ")})`
+);
+check(
+  coolerTiers[1].price < 2 * dailyBeans,
+  `a ${coolerTiers[1].name} costs under about two days of a daily caster's beans (${(coolerTiers[1].price / dailyBeans).toFixed(1)} days, ${coolerTiers[1].price} vs ${dailyBeans.toFixed(1)} a day)`
+);
+check(pct(fishPerDay, 0.5) >= 1.5 *(foodPerDay / meanFood), `the chat catches at least 1.5x the fish the pet needs`);
 const rareShare = tiers.rare / fishCount;
 check(rareShare >= 0.08 && rareShare <= 0.12, `about 1 fish in 10 is rare (${(rareShare * 100).toFixed(1)}%)`);
 check(specials[specials.length - 1] === "megalodon", `the megalodon is the rarest rare-or-legendary fish (${specials[specials.length - 1]})`);

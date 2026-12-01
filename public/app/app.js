@@ -2,19 +2,20 @@
 //
 // Telegram opens this over the group chat from the /store card's "🛒 Open store" link. Everything comes from the
 // same-origin HTTP API (src/webapp/api.ts), authenticated with the Mini App's signed initData:
-//   GET  /app/api/state            the player's balance, bucket (with quotes), gear, and worms
+//   GET  /app/api/state            the player's balance, bucket (with quotes), gear, and goods
 //   GET  /app/api/museum          the Museum place's data, fetched the first time it opens (the state only says it's there)
 //   POST /app/api/sell { fishId }  sell one fish
-//   POST /app/api/buy  { item }    buy the next rod, boat, or license tier, or one worm
+//   POST /app/api/buy  { item }    buy the next rod, boat, or license tier, or a goods item (worms, chart, medicine, ...)
 //   POST /app/api/bottle { text, distance }  pay for a message in a bottle and throw it out to sea
 //   POST /app/api/fund { amount }  chip in to the pet fund (see docs/pet-fund-plan.md, package P)
-//   POST /app/api/chart            buy a 🗺️ tide chart, or add 7 days to one (see docs/tide-chart-plan.md, package P)
 //   POST /app/api/donate { fishId } or { junkId }  give it to the museum (see docs/museum-plan.md)
 //   POST /app/api/flair { awardId }  pin a trophy next to your name ({ awardId: null } unpins)
 //   POST /app/api/junk { junkId }  sell a piece of junk (once the museum's Junk Drawer is done)
 //   POST /app/api/fence { fishId }  fence one Stash fish at the 🕶️ Black Market: one visit, one warden roll
 //   POST /app/api/feed { fishId, petId }  feed a bucket fish or a Stash fish to a pet
-//   POST /app/api/buy  { item: "mustache" }  a 🥸 fake mustache, at the Black Market
+//   POST /app/api/lace { fishId }  ☠️ lace a Stash fish with a dose of rat poison
+//   POST /app/api/buy  { item: "worms" | "chart" | "medicine" | "mustache" | "rat_poison" }  a goods row (state.items)
+//   POST /app/api/medicine { petId }  💊 cure a sick pet (the state's pets[].sick, and items for the price)
 //   POST /app/api/tip  { userId }  call the warden with a tip on someone from the leaderboard (one a fishing day)
 // The page is a set of places (see PLACES): the 🏪 General Store, the 🏛️ Museum, the 🕶️ Black Market (only for a viewer
 // who has unlocked it: no pill, nothing, for anyone else), and later more (a garden).
@@ -28,23 +29,23 @@
 //
 // /app/?mock=1 runs on built-in fixture data with faked sell and buy responses, for reviewing the page in a normal
 // browser, and draws a stand-in for the bottom button (MainButton only renders inside Telegram). Extra mock switches:
-// &fishing=0 (fishing off), &empty=1 (empty bucket), &error=LINK_EXPIRED (or any error code: the state request fails),
+// &cooler=0..3 (the cooler tier; the bucket's marks follow it), &fishing=0 (fishing off), &empty=1 (empty bucket), &error=LINK_EXPIRED (or any error code: the state request fails),
 // &balance=3 (start with that many beans), &bottlelimit=1 (start with too many bottles out there). The 3rd bottle thrown
 // in a mock session is refused with a littering quip, the way the real API answers a player's 4th bottle in the water.
 // The pet fund starts at 🫘40 of 🫘100 and chipping in moves it for real (crossing a goal unlocks a slot); &fund=full
 // starts with every slot unlocked, &fund=almost with 🫘10 left in the whole fund (so bigger amounts are refused), and
-// &fund=off hides it, as with the pet feature off. The tide chart starts active with 5 days left; &chart=off starts without
-// one, and buying (or extending) it works. &sale=1 makes it a sale day: 25% off everything you can buy (rods, boats,
+// &fund=off hides it, as with the pet feature off. The tide chart starts active with 5 days left; &chart=N starts with N days left (&chart=off or 0: none)
+// and buying (or extending) it works. &worms=N starts with N worms (max 5), &med=N with N medicine doses (max 3). &sale=1 makes it a sale day: 25% off everything you can buy (rods, boats,
 // worms, the tide chart, bottles), with the faked purchases charging the sale price. The museum starts with a few cases
 // filled and a few trophies earned; &museum=off hides it (the museum feature off), &place=museum opens on it, and
 // &junkperk=1 starts with the Junk Drawer done, so junk sells. The 📜 license starts as the Basic license with its one cast
 // used; &license=0..3 picks the tier and &used=N how many of today's legal casts are used (there's no mock cast).
 // The warden (docs/poaching-execution.md, slice 3): &hot=1 puts the hot line in place of the sunrise line, &nudge=1 adds the cast-again nudge under the license row,
-// &suspended=1 suspends the license (1 cast a day, until Fri), and &notice=trail_lost|intro|tip_paid|false_report|false_report_broke|recovered (or
+// &suspended=1 suspends the license (1 cast a day, until Fri, with a status line), &feedban=1 shows the feed-ban status line, and &notice=trail_lost|intro|tip_paid|false_report|false_report_broke|recovered (or
 // several, comma-separated) gives one-time notices, which the first state load hands over and later loads don't.
 // The Black Market (slice 4): &bm=1 (or &market=1) unlocks it, with three Stash fish, two pets to feed, and the "eager"
-// line; &eager=0 drops that line, &stash=0 empties the Stash, &mustache=3 starts with that many mustache messages left,
-// and &place=black_market opens on it. Fencing works like the real thing: one visit prices each fish at the demand after
+// line; &eager=0 drops that line, &stash=0 empties the Stash, &sick=1 makes Bluey sick (medicine works once), &mustache=3 starts with that many mustache messages left,
+// &poison=2 starts with that many rat poison doses (a ☠️ Lace it chip on a Stash fish; buying more is refused until Dec 8), &laced=1 starts with the first Stash fish laced, and &place=black_market opens on it. Fencing works like the real thing: one visit prices each fish at the demand after
 // the ones before it, the demand drops for the next visit (which brings the "paying less" line), and every third visit ends with the warden waiting at the fence. A pet that ate once this session is too full
 // to eat again (COOLDOWN), and with &fund=off there are no pets. &stolen=1 adds a fish stolen off the dock: with &hot=1 the fence
 // holds it ("Too hot to move", no Fence chip, and a visit with it in is refused HELD), without it, it's fenced like the rest.
@@ -58,6 +59,8 @@
 // Evidence room (both public, so a viewer without the market sees them too; 0 is their empty state, which hides them).
 // &mostwanted=1 holds the 🦹 Most Wanted title, which pins like any title. Lawless trophies pin too (a brag).
 // The Museum has three tabs (Trophies, Leaderboard, Collections); &mtab=leaderboard|collections opens on one.
+// &origin=pet pretends the page was opened from a pet card's 🛒 Pick a fish button: it opens on the General Store, scrolled
+// to your fish. (From the /store card, the default, it opens at the top.)
 //
 // On a sale day the state has sale: { discount } and every purchasable price is already today's price, with the normal
 // one alongside as fullPrice. The page only shows the markdown; the server charges it.
@@ -67,9 +70,9 @@
 
 (function () {
   const BEAN = "🫘";
-  // Holding any fish this long shows a quiet note under the bucket (same threshold as the card's old Wallet pop-up hint
-  // in src/store.ts). Fish don't spoil yet; it's a nudge ahead of a planned cooler.
-  const OLD_FISH_DAYS = 7;
+  // A fish's mark in the bucket and the Stash, from the server's band. No numbers: the page never says how fast they go off.
+  const FRESH_MARKS = { fresh: "🟢 fresh", ripe: "🟡 ripe", rotten: "🤢 rotten" };
+  const freshMark = (fish) => FRESH_MARKS[fish.fresh] || "";
   const NOTICE_MS = 3500;
   const ERROR_NOTICE_MS = 6000;
   const NOTICE_MS_PER_CHAR = 55; // long errors (like the littering quip) stay up long enough to read in full
@@ -102,10 +105,10 @@
   let museumLoad = "idle"; // "idle" | "loading" | "error"
   let museumError = ""; // the message of the last failed fetch
   let museumStale = false; // a state refresh happened without the museum place open, so what it shows may be out of date
-  // { kind: "fish", id, how } (how: "sell", or a pet id to feed it to) | { kind: "gear", line } | { kind: "worms" } | { kind: "bottle" } | { kind: "fund", amount }
-  // | { kind: "chart" }
+  // { kind: "fish", id, how } (how: "sell", or a pet id to feed it to) | { kind: "gear", line } | { kind: "bottle" } | { kind: "fund", amount }
   // | { kind: "trophy", id } | { kind: "case", item } | { kind: "junk", id }
-  // | { kind: "stash", id, how } (how: "fence", or a pet id to feed it to) | { kind: "mustache" }
+  // | { kind: "stash", id, how } (how: "fence", or a pet id to feed it to)
+  // | { kind: "item", id, how } (a goods row; for medicine, how is the sick pet's id to give it to, or "buy" to buy one)
   // | { kind: "tip", id } (a tip line candidate's user id)
   let selected = null;
   let place = "store"; // a PLACES id; start() sets it from the link
@@ -289,7 +292,8 @@
   function currentAction() {
     if (!state || !selected) return null;
     if (selected.kind === "trophy" || selected.kind === "case" || selected.kind === "junk") return museumAction();
-    if (selected.kind === "stash" || selected.kind === "mustache") return blackMarketAction();
+    if (selected.kind === "stash") return blackMarketAction();
+    if (selected.kind === "item") return itemAction();
     if (!state.fishing) return null;
     if (selected.kind === "fish") {
       const fish = state.bucket.find((f) => f.id === selected.id);
@@ -364,36 +368,6 @@
             return "🎉 You unlocked room for another pet! Use /adopt.";
           }
           return "🐾 Thanks for chipping in.";
-        },
-      };
-    }
-    if (selected.kind === "chart") {
-      const chart = state.tideChart;
-      if (!chart) return null;
-      if (state.balance < chart.price) return { label: "Not enough beans", active: false };
-      return {
-        label: (chart.active ? "Add " + plural(chart.days, "day") : "Buy a tide chart") + " for " + beans(chart.price),
-        active: true,
-        path: "/app/api/chart",
-        clear: true,
-        done() {
-          return "🗺️ Here's your chart.";
-        },
-      };
-    }
-    if (selected.kind === "worms") {
-      const worms = state.worms;
-      if (worms.count >= worms.max) return { label: "Your worm can is full", active: false };
-      if (state.balance < worms.price) return { label: "Not enough beans", active: false };
-      return {
-        label: "Buy a worm for " + beans(worms.price),
-        active: true,
-        path: "/app/api/buy",
-        body: { item: "worms" },
-        clear: false, // keep it selected, so buying a few is a few taps
-        done(result) {
-          const count = typeof result.worms === "number" ? result.worms : worms.count + 1;
-          return "🪱 Bought a worm for " + beans(result.price) + ". " + plural(count, "worm") + " in the can.";
         },
       };
     }
@@ -559,32 +533,67 @@
     };
   }
 
-  // The Black Market's half of currentAction: fencing a Stash fish (or all of them, in one visit), feeding one to a pet,
-  // or buying a fake mustache.
-  function blackMarketAction() {
-    const market = state.blackMarket;
-    if (!market) return null;
-    if (selected.kind === "mustache") {
-      const mustache = market.mustache;
-      if (!mustache) return null;
-      if (state.balance < mustache.price) return { label: "Not enough beans", active: false };
+  // The goods rows' half of currentAction (state.items): every item is bought (POST /app/api/buy { item }), and medicine
+  // can also be given to the picked sick pet (POST /app/api/medicine, which spends a held dose first, else buys one).
+  function itemAction() {
+    const item = state.items.find((i) => i.id === selected.id);
+    if (!item || (item.place === "black_market" && !state.blackMarket)) return null;
+    const name = item.name.toLowerCase();
+    const pet = item.id === "medicine" ? state.pets.find((p) => p.id === selected.how && p.sick) : null;
+    if (pet) {
+      const held = item.held !== null;
+      if (!held && state.balance < item.price) return { label: "Not enough beans", active: false };
       return {
-        label: "Buy a fake mustache for " + beans(mustache.price),
+        label: "Give " + name + " to " + pet.name + (held ? "" : " for " + beans(item.price)),
         active: true,
-        path: "/app/api/buy",
-        body: { item: "mustache" },
+        path: "/app/api/medicine",
+        body: { petId: pet.id },
         clear: true,
         done(result) {
-          const left = typeof result.mustache === "number" ? result.mustache : mustache.left + mustache.messages;
-          return "🥸 Bought a fake mustache for " + beans(result.price) + ". " + unnoticed(left) + ".";
+          return typeof result.text === "string" && result.text ? result.text : item.emoji + " " + pet.name + " is feeling better.";
         },
       };
     }
+    if (item.nextAt) return { label: "Next " + name + " on " + item.nextAt, active: false };
+    if (item.full) return { label: "You can't hold any more " + name, active: false };
+    if (state.balance < item.price) return { label: "Not enough beans", active: false };
+    return {
+      label: "Buy " + name + " for " + beans(item.price),
+      active: true,
+      path: "/app/api/buy",
+      body: { item: item.id },
+      clear: item.id !== "worms" && item.id !== "medicine", // keep worms and medicine selected, so buying a few is a few taps
+      done(result) {
+        const price = typeof result.price === "number" ? result.price : item.price;
+        const left = typeof result.mustache === "number" ? result.mustache : null;
+        return item.emoji + " Bought " + name + " for " + beans(price) + "." + (left !== null && item.id === "mustache" ? " " + unnoticed(left) + "." : "");
+      },
+    };
+  }
+
+  // The Black Market's half of currentAction: fencing a Stash fish (or all of them, in one visit) or feeding one to a pet.
+  function blackMarketAction() {
+    const market = state.blackMarket;
+    if (!market) return null;
     const fish = market.stash.find((f) => f.id === selected.id);
     if (!fish) return null;
     const what = fish.emoji + " " + pounds(fish.weight) + " " + fish.species;
+    if (selected.how === "lace") {
+      if (fish.laced || !poisonDoses()) return { label: "Nothing to lace it with", active: false };
+      return {
+        label: "Lace " + what,
+        active: true,
+        path: "/app/api/lace",
+        body: { fishId: fish.id },
+        clear: true,
+        done(result) {
+          return typeof result.text === "string" && result.text ? result.text : "☠️ Laced " + what + ".";
+        },
+      };
+    }
     if (selected.how === "fence") {
-      // The fence won't take stolen goods while the warden is looking for you (the server says so too).
+      // A laced fish can't be fenced; neither can stolen goods while the warden is looking for you (the server says so too).
+      if (fish.laced) return { label: "Laced: not for sale", active: false };
       if (fish.held) return { label: HELD_NOTE, active: false };
       return {
         label: "Fence " + what + " for " + beans(fish.quote),
@@ -597,6 +606,12 @@
     }
     const pet = state.pets.find((p) => p.id === selected.how);
     return pet ? feedAction(fish, pet) : null;
+  }
+
+  // Rat poison doses held (0 with none, or with the item not in state.items).
+  function poisonDoses() {
+    const item = state.items.find((i) => i.id === "rat_poison");
+    return item && item.held ? item.held : 0;
   }
 
   // The Stash's private note on a fish the fence won't move right now (the server's FENCE_LINES.heldFish).
@@ -714,12 +729,22 @@
       mergeMuseum();
       wardenNotices = wardenNotices.concat(state.notices);
       render();
+      scrollToFishOnce();
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
       if (FATAL.has(err.code)) showFatal(err);
       else if (state) showNotice(err.message, true);
       else showMessage(err.message, true);
     }
+  }
+
+  // Opened from a pet card, the page starts at your fish (the section with the Feed Pet buttons), once: later refreshes
+  // after a sale or a feed leave the scroll where it is.
+  let scrolledToFish = false;
+  function scrollToFishOnce() {
+    if (scrolledToFish) return;
+    scrolledToFish = true;
+    if (state.origin === "pet" && state.fishing && place === "store") $("bucket-heading").scrollIntoView();
   }
 
   // Fetches the Museum's data (never throws: a failure is museumLoad "error", which the Museum place shows with a retry).
@@ -745,13 +770,19 @@
   // Whether state.museum has the Museum place's data, not just the flag.
   const museumLoaded = () => !!(state && state.museum && Array.isArray(state.museum.trophies));
 
+  // A fish row's fresh band: "fresh", "ripe" or "rotten", else "" (no mark).
+  function withFresh(fish) {
+    return fish && typeof fish === "object" ? { ...fish, fresh: FRESH_MARKS[fish.fresh] ? fish.fresh : "" } : fish;
+  }
+
   // Defensive copies, so a missing list can't break rendering. Heaviest fish first, as the API also sends them.
   function normalize(data) {
-    const bucket = Array.isArray(data.bucket) ? data.bucket.slice() : [];
+    const bucket = Array.isArray(data.bucket) ? data.bucket.map(withFresh) : [];
     bucket.sort((a, b) => b.weight - a.weight);
-    const worms = data.worms || { count: 0, max: 0, price: 0 };
     const gear = Array.isArray(data.gear) ? data.gear : [];
     return {
+      // Which card the page was opened from: "pet" (a pet card's Pick a fish) or "store". Pet feeds and medicine show on that card.
+      origin: data.origin === "pet" ? "pet" : "store",
       firstName: typeof data.firstName === "string" ? data.firstName : "",
       balance: typeof data.balance === "number" ? data.balance : 0,
       fishing: data.fishing === true,
@@ -759,7 +790,6 @@
       demand: data.demand && typeof data.demand.species === "string" && typeof data.demand.emoji === "string" ? data.demand : null,
       sale: data.sale && typeof data.sale.discount === "number" && data.sale.discount > 0 ? { discount: data.sale.discount } : null,
       bucket,
-      worms: { ...worms, fullPrice: fullPriceOf(worms) },
       gear: gear.map((g) => (g && g.next ? { ...g, next: { ...g.next, fullPrice: fullPriceOf(g.next) } } : g)),
       bottles: normalizeBottles(data.bottles),
       petFund: normalizePetFund(data.petFund),
@@ -770,10 +800,12 @@
       day: data.day && typeof data.day.nextAt === "number" ? { nextAt: data.day.nextAt, castToday: data.day.castToday === true } : null,
       // The warden: each is null, empty, or 0 with poaching off. warden is only there while this viewer is being watched,
       // and its line (the server's words) replaces the sunrise line. Nothing here says how hot, how likely, or how long.
+      status: Array.isArray(data.status) ? data.status.filter((t) => typeof t === "string" && t) : [],
       warden: data.warden && typeof data.warden.line === "string" && data.warden.line ? { line: data.warden.line } : null,
       notices: Array.isArray(data.notices) ? data.notices.filter((n) => typeof n === "string" && n) : [],
       nudge: typeof data.nudge === "string" && data.nudge ? data.nudge : null,
       blackMarket: normalizeBlackMarket(data.blackMarket),
+      items: normalizeItems(data.items),
       pets: normalizePets(data.pets),
       tipLine: normalizeTipLine(data.tipLine),
     };
@@ -799,29 +831,45 @@
   function normalizePets(pets) {
     return (Array.isArray(pets) ? pets : [])
       .filter((p) => p && typeof p === "object" && typeof p.id === "number" && typeof p.name === "string" && p.name)
-      .map((p) => ({ id: p.id, name: p.name, emoji: typeof p.emoji === "string" && p.emoji ? p.emoji : "🐾" }));
+      .map((p) => ({ id: p.id, name: p.name, emoji: typeof p.emoji === "string" && p.emoji ? p.emoji : "🐾", sick: p.sick === true }));
+  }
+
+  // The goods list (the server's ITEMS for this viewer): [] when missing. place is "store" or "black_market"; delivery is
+  // "inventory", "effect" or "pass"; held is how many are held (else null) and heldLine the server's words for it
+  // ("3 held", "5 held · full"); full means the holding cap is reached; fullPrice is there only on sale.
+  function normalizeItems(items) {
+    return (Array.isArray(items) ? items : [])
+      .filter((i) => i && typeof i === "object" && typeof i.id === "string" && typeof i.name === "string" && typeof i.price === "number")
+      .filter((i) => i.place === "store" || i.place === "black_market")
+      .map((i) => ({
+        id: i.id,
+        emoji: typeof i.emoji === "string" && i.emoji ? i.emoji : "🧳",
+        name: i.name,
+        blurb: typeof i.blurb === "string" ? i.blurb : "",
+        place: i.place,
+        price: i.price,
+        fullPrice: typeof i.fullPrice === "number" ? i.fullPrice : null,
+        delivery: i.delivery === "pass" || i.delivery === "effect" ? i.delivery : "inventory",
+        held: typeof i.held === "number" && i.held > 0 ? Math.floor(i.held) : null,
+        heldLine: typeof i.heldLine === "string" && i.heldLine ? i.heldLine : null,
+        nextAt: typeof i.nextAt === "string" && i.nextAt ? i.nextAt : null,
+        full: i.full === true,
+      }));
   }
 
   // null (no Black Market place, no pill) unless the state has a blackMarket block: it's only there for a viewer who has
   // unlocked it. The Stash is the viewer's poached fish with the fence's quotes, heaviest first; lines are the server's
-  // vague words about the fence ("The fence is eager to move these."); mustache is null if it's missing or malformed (no
-  // Goods row).
+  // vague words about the fence ("The fence is eager to move these.").
   function normalizeBlackMarket(market) {
     if (!market || typeof market !== "object") return null;
     const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
     const stash = list(market.stash)
-      .filter((f) => typeof f.id === "number" && typeof f.species === "string" && typeof f.weight === "number" && typeof f.quote === "number")
-      .map((f) => ({ id: f.id, species: f.species, emoji: typeof f.emoji === "string" ? f.emoji : "🐟", weight: f.weight, quote: f.quote, wanted: f.wanted === true, held: f.held === true }));
+      .filter((f) => typeof f.id === "number" && typeof f.species === "string" && typeof f.weight === "number" && (typeof f.quote === "number" || f.laced === true))
+      .map((f) => ({ id: f.id, species: f.species, emoji: typeof f.emoji === "string" ? f.emoji : "🐟", weight: f.weight, quote: typeof f.quote === "number" ? f.quote : 0, wanted: f.wanted === true && f.laced !== true, held: f.held === true, laced: f.laced === true, fresh: FRESH_MARKS[f.fresh] ? f.fresh : "" }));
     stash.sort((a, b) => b.weight - a.weight);
-    const m = market.mustache;
-    const mustache =
-      m && typeof m === "object" && typeof m.price === "number" && typeof m.messages === "number" && m.messages > 0
-        ? { price: m.price, messages: m.messages, left: typeof m.left === "number" && m.left > 0 ? Math.floor(m.left) : 0 }
-        : null;
     return {
       stash,
       lines: Array.isArray(market.lines) ? market.lines.filter((line) => typeof line === "string" && line) : [],
-      mustache,
     };
   }
 
@@ -831,7 +879,7 @@
 
   function normalizeBlotter(blotter) {
     if (!blotter || typeof blotter !== "object") return null;
-    const KEYS = ["poached", "stolen", "arrests", "getaways", "tips", "fines"];
+    const KEYS = ["poached", "stolen", "arrests", "getaways", "tips", "fines", "poisoned"];
     const totals = (value) => {
       const out = {};
       for (const key of KEYS) out[key] = value && Number.isFinite(value[key]) ? value[key] : 0;
@@ -881,15 +929,13 @@
     };
   }
 
-  // null (the license row shows no "used today") unless the state has a license block; it's null with fishing off.
-  // casts is today's legal casts (1 while suspended), used how many of them are gone, and suspendedUntil the weekday a
-  // suspension ends ("Fri"), or null.
+  // null (the license row shows no "casts used today") unless the state has a license block; it's null with fishing off.
+  // casts is today's legal casts (1 while suspended), and used how many of them are gone.
   function normalizeLicense(license) {
     if (!license || typeof license !== "object" || typeof license.casts !== "number" || !(license.casts >= 1)) return null;
     const casts = Math.floor(license.casts);
     const used = typeof license.used === "number" && license.used > 0 ? Math.min(Math.floor(license.used), casts) : 0;
-    const suspendedUntil = typeof license.suspendedUntil === "string" && license.suspendedUntil ? license.suspendedUntil : null;
-    return { casts, used, suspendedUntil };
+    return { casts, used };
   }
 
   // The normal price of something on sale today, or null when it isn't (fullPrice is absent, or equal to price).
@@ -1004,6 +1050,7 @@
     renderStats();
     renderDawn();
     renderWardenNotices();
+    renderStatusLines();
     $("store-off").hidden = state.fishing;
     $("store").hidden = !state.fishing;
     if (!state.fishing) {
@@ -1014,7 +1061,7 @@
     renderChart();
     renderBucket();
     renderGear();
-    renderWorms();
+    renderGoods();
     renderFund();
     renderBottle();
     renderTipLine();
@@ -1099,6 +1146,14 @@
     );
   }
 
+  // The server's private status lines (a suspended license, a feed ban), as quiet lines at the top of the store.
+  function renderStatusLines() {
+    const list = $("status-lines");
+    const lines = state.fishing ? state.status : [];
+    list.hidden = lines.length === 0;
+    list.replaceChildren(...lines.map((text) => el("li", "status-line", text)));
+  }
+
   function renderSale() {
     const sale = state.sale;
     $("sale-banner").hidden = !sale;
@@ -1112,7 +1167,7 @@
 
   // One row: emoji, title and subtitle, and a price on the right. A button when it can be selected. With fullPrice (a
   // number), the price is a sale price and the normal one shows struck through under it.
-  function row({ key, emoji, title, sub, subClass, price, fullPrice, priceClass, dim, label }) {
+  function row({ key, emoji, title, sub, sub2, subClass, price, fullPrice, priceClass, dim, label }) {
     const item = el("li");
     const node = el(key ? "button" : "div", "row" + (dim ? " dim" : ""));
     if (key) {
@@ -1125,6 +1180,8 @@
     const main = el("span", "row-main");
     main.append(el("span", "row-title", title));
     if (sub) main.append(el("span", "row-sub" + (subClass ? " " + subClass : ""), sub));
+    // A second sub line (what you hold), under the blurb.
+    if (sub2) main.append(el("span", "row-sub row-held", sub2));
     node.append(el("span", "row-emoji", emoji), main);
     if (price) {
       const onSale = typeof fullPrice === "number";
@@ -1142,7 +1199,6 @@
     $("bucket-count").textContent = bucket.length ? "· " + bucket.length.toLocaleString("en-US") : "";
     $("bucket-empty").hidden = bucket.length > 0;
     list.hidden = bucket.length === 0;
-    $("bucket-old").hidden = !bucket.some((fish) => typeof fish.daysHeld === "number" && fish.daysHeld >= OLD_FISH_DAYS);
     list.replaceChildren(
       ...bucket.map((fish) => {
         return row({
@@ -1150,7 +1206,7 @@
           emoji: fish.emoji,
           title: fish.species,
           // The museum would take it (see the Museum): it fills a case, or beats the fish on display.
-          sub: pounds(fish.weight) + (fish.wanted === true && state.museum ? " · 🏛️ Wanted" : ""),
+          sub: pounds(fish.weight) + (freshMark(fish) ? " · " + freshMark(fish) : "") + (fish.wanted === true && state.museum ? " · 🏛️ Wanted" : ""),
           price: beans(fish.quote),
           label: "Sell " + pounds(fish.weight) + " " + fish.species + " for " + beans(fish.quote),
         });
@@ -1201,42 +1257,24 @@
   }
 
   function renderGear() {
-    // The tide chart goes after the rods and boats. Buying one while it's active adds days to it.
-    const chart = state.tideChart;
-    const extend = !!chart && chart.active && chart.daysLeft > 0;
-    const chartRow = chart
-      ? [
-          row({
-            key: "chart",
-            emoji: "🗺️",
-            title: "Tide chart",
-            sub: extend ? plural(chart.daysLeft, "day") + " left · add " + chart.days + " more" : "This week's tides",
-            price: beans(chart.price),
-            fullPrice: chart.fullPrice,
-            dim: state.balance < chart.price,
-            label: (extend ? "Add " + plural(chart.days, "day") + " to your tide chart" : "Buy a tide chart") + " for " +
-              beans(chart.price) + saleLabel(chart.fullPrice),
-          }),
-        ]
-      : [];
-    // The license row leads with today's casts: "1 of 2 used today · Upgrade to ...". While suspended it says until when
-    // instead of the upgrade (which can still be bought).
+    // The license row reads like the other gear, with today's casts on a second line: "1 of 2 casts used today". A
+    // suspension is the status line's business at the top of the store, not this row's.
     const license = state.license;
-    const used = license ? license.used.toLocaleString("en-US") + " of " + license.casts.toLocaleString("en-US") + " used today · " : "";
-    const suspended = license && license.suspendedUntil ? "Suspended until " + license.suspendedUntil : null;
+    const used = license ? license.used.toLocaleString("en-US") + " of " + license.casts.toLocaleString("en-US") + " casts used today" : "";
     $("gear").replaceChildren(
       ...state.gear.flatMap((gear) => {
         const isLicense = gear.line === "license";
-        const lead = isLicense ? used : "";
+        const sub2 = isLicense ? used : "";
         let item;
         if (!gear.next) {
-          item = row({ emoji: gear.emoji, title: gear.current, sub: lead + (isLicense && suspended ? suspended : "Top of the line") });
+          item = row({ emoji: gear.emoji, title: gear.current, sub: "Top of the line", sub2 });
         } else {
           item = row({
             key: "gear:" + gear.line,
             emoji: gear.emoji,
             title: gear.current,
-            sub: lead + (isLicense && suspended ? suspended : "Upgrade to " + gear.next.name + ": " + gear.next.pitch),
+            sub: "Upgrade to " + gear.next.name + ": " + gear.next.pitch,
+            sub2,
             price: beans(gear.next.price),
             fullPrice: gear.next.fullPrice,
             dim: state.balance < gear.next.price,
@@ -1245,25 +1283,6 @@
         }
         // The cast-again nudge, on the day you got one, as a quiet line under the license row.
         return isLicense && state.nudge ? [item, el("li", "row-note", state.nudge)] : [item];
-      }),
-      ...chartRow
-    );
-  }
-
-  function renderWorms() {
-    const worms = state.worms;
-    const full = worms.count >= worms.max;
-    $("worms-count").textContent = "· " + worms.count.toLocaleString("en-US") + "/" + worms.max.toLocaleString("en-US");
-    $("worms").replaceChildren(
-      row({
-        key: "worms",
-        emoji: "🪱",
-        title: "Buy a worm",
-        sub: full ? "Your worm can is full. Go use some." : "Goes on your next cast",
-        price: beans(worms.price),
-        fullPrice: worms.fullPrice,
-        dim: full || state.balance < worms.price,
-        label: "Buy a worm for " + beans(worms.price) + saleLabel(worms.fullPrice),
       })
     );
   }
@@ -1439,14 +1458,13 @@
     if (selected.kind === "gear") return "gear:" + selected.line;
     if (selected.kind === "bottle") return "bottle";
     if (selected.kind === "fund") return "fund:" + selected.amount;
-    if (selected.kind === "chart") return "chart";
     if (selected.kind === "trophy") return "trophy:" + selected.id;
     if (selected.kind === "case") return "case:" + selected.item;
     if (selected.kind === "junk") return "junk:" + selected.id;
     if (selected.kind === "stash") return "stash:" + selected.id;
-    if (selected.kind === "mustache") return "mustache";
+    if (selected.kind === "item") return "item:" + selected.id;
     if (selected.kind === "tip") return "tip:" + selected.id;
-    return "worms";
+    return null;
   }
 
   function markSelection() {
@@ -1466,6 +1484,7 @@
     $("tip-candidates").value = key && key.startsWith("tip:") ? key.slice(4) : "";
     $("tip-box").classList.toggle("selected", !!key && key.startsWith("tip:"));
     syncFishChips();
+    syncMedicineChips();
   }
 
   // Tapping a row selects it; tapping it again deselects it.
@@ -1479,8 +1498,6 @@
       selected = { kind: "gear", line: key.slice(5) };
     } else if (key.startsWith("fund:")) {
       selected = { kind: "fund", amount: Number(key.slice(5)) };
-    } else if (key === "chart") {
-      selected = { kind: "chart" };
     } else if (key.startsWith("trophy:")) {
       selected = { kind: "trophy", id: key.slice(7) };
     } else if (key.startsWith("case:")) {
@@ -1489,12 +1506,15 @@
       selected = { kind: "junk", id: Number(key.slice(5)) };
     } else if (key.startsWith("stash:")) {
       selected = { kind: "stash", id: Number(key.slice(6)), how: "fence" };
-    } else if (key === "mustache") {
-      selected = { kind: "mustache" };
+    } else if (key.startsWith("item:")) {
+      const id = key.slice(5);
+      const item = state.items.find((i) => i.id === id);
+      const sick = item && item.id === "medicine" ? state.pets.find((p) => p.sick) : null;
+      selected = { kind: "item", id, how: sick ? sick.id : null };
     } else if (key.startsWith("tip:")) {
       selected = { kind: "tip", id: Number(key.slice(4)) };
     } else {
-      selected = { kind: "worms" };
+      return;
     }
     haptic("select");
     markSelection();
@@ -1816,6 +1836,7 @@
       ["🏃", "Getaways", "getaways"],
       ["📞", "Tips called in", "tips"],
       ["💰", "Collected in fines", "fines"],
+      ["☠️", "Pets poisoned", "poisoned"],
     ].map(([emoji, title, key]) =>
       row({ emoji, title, sub: "This month " + count(blotter.month[key], key) + " · All time " + count(blotter.allTime[key], key) })
     );
@@ -1968,9 +1989,9 @@
           emoji: fish.emoji,
           title: fish.species,
           // The museum would take it, like a bucket fish: it never asks where it came from.
-          sub: pounds(fish.weight) + (fish.held ? " · " + HELD_NOTE : "") + (fish.wanted && canDonateFish() ? " · 🏛️ Wanted" : ""),
-          price: fish.held ? "" : beans(fish.quote),
-          label: pounds(fish.weight) + " " + fish.species + (fish.held ? ", " + HELD_NOTE.toLowerCase() : ", the fence pays " + beans(fish.quote)),
+          sub: pounds(fish.weight) + (freshMark(fish) ? " · " + freshMark(fish) : "") + (fish.laced ? " · ☠️ Laced" : fish.held ? " · " + HELD_NOTE : "") + (fish.wanted && !fish.laced && canDonateFish() ? " · 🏛️ Wanted" : ""),
+          price: fish.held || fish.laced ? "" : beans(fish.quote),
+          label: pounds(fish.weight) + " " + fish.species + (fish.laced ? ", laced" : fish.held ? ", " + HELD_NOTE.toLowerCase() : ", the fence pays " + beans(fish.quote)),
         })
       )
     );
@@ -1981,14 +2002,19 @@
   // no pets there's only the default, so no chips.
   let fishChips = null;
 
-  function buildFishChips(key, defaultOption, pets) {
+  function buildFishChips(key, defaultOption, pets, extra = []) {
+    // defaultOption is null for a held Stash fish: no Fence chip, only Feed.
+    const options = [...(defaultOption ? [defaultOption] : []), ...extra, ...pets.map((pet) => ({ how: pet.id, emoji: "🍽️", label: "Feed " + pet.name }))];
+    return buildChips(key, options, "What to do with it", pickHow);
+  }
+
+  // The shared chips row: one chip per { how, emoji, label }, each calling onPick(how). Used under fish and under Medicine.
+  function buildChips(key, options, ariaLabel, onPick) {
     const item = el("li", "fish-chips");
     item.dataset.key = key;
     const group = el("div", "chips");
     group.setAttribute("role", "group");
-    group.setAttribute("aria-label", "What to do with it");
-    // defaultOption is null for a held Stash fish: no Fence chip, only Feed.
-    const options = [...(defaultOption ? [defaultOption] : []), ...pets.map((pet) => ({ how: pet.id, emoji: "🍽️", label: "Feed " + pet.name }))];
+    group.setAttribute("aria-label", ariaLabel);
     group.append(
       ...options.map((option) => {
         const chip = el("button", "chip");
@@ -1996,7 +2022,7 @@
         chip.dataset.how = String(option.how);
         chip.setAttribute("aria-pressed", "false");
         chip.append(el("span", "chip-emoji", option.emoji), el("span", "chip-label", option.label));
-        chip.addEventListener("click", () => pickHow(option.how));
+        chip.addEventListener("click", () => onPick(option.how));
         return chip;
       })
     );
@@ -2013,8 +2039,14 @@
         target = { list: $("bucket"), key: "fish:" + selected.id, fallback: { how: "sell", emoji: "💰", label: "Sell it" } };
       } else if (selected.kind === "stash" && place === "black_market" && state.blackMarket) {
         const fish = state.blackMarket.stash.find((f) => f.id === selected.id);
-        if (state.pets.length > 0) {
-          target = { list: $("stash"), key: "stash:" + selected.id, fallback: fish && fish.held ? null : { how: "fence", emoji: "💰", label: "Fence it" } };
+        const canLace = !!fish && !fish.laced && poisonDoses() > 0;
+        if (fish && (state.pets.length > 0 || canLace)) {
+          target = {
+            list: $("stash"),
+            key: "stash:" + selected.id,
+            fallback: fish.held || fish.laced ? null : { how: "fence", emoji: "💰", label: "Fence it" },
+            extra: canLace ? [{ how: "lace", emoji: "☠️", label: "Lace it" }] : [],
+          };
         }
       }
     }
@@ -2024,14 +2056,15 @@
       fishChips = null;
       return;
     }
-    if (target.fallback && selected.how !== target.fallback.how && !state.pets.some((p) => p.id === selected.how)) {
-      selected.how = target.fallback.how;
+    const extra = target.extra || [];
+    if (selected.how !== (target.fallback && target.fallback.how) && !extra.some((o) => o.how === selected.how) && !state.pets.some((p) => p.id === selected.how)) {
+      selected.how = target.fallback ? target.fallback.how : state.pets.length ? state.pets[0].id : extra.length ? extra[0].how : selected.how;
     }
     const host = rowNode.parentElement;
-    if (!fishChips || !fishChips.isConnected || fishChips.dataset.key !== target.key || fishChips.dataset.held !== (target.fallback ? "" : "1") || fishChips.previousElementSibling !== host) {
+    if (!fishChips || !fishChips.isConnected || fishChips.dataset.key !== target.key || fishChips.dataset.held !== (target.fallback ? "" : "1") + (extra.length ? "L" : "") || fishChips.previousElementSibling !== host) {
       if (fishChips) fishChips.remove();
-      fishChips = buildFishChips(target.key, target.fallback, state.pets);
-      fishChips.dataset.held = target.fallback ? "" : "1";
+      fishChips = buildFishChips(target.key, target.fallback, state.pets, extra);
+      fishChips.dataset.held = (target.fallback ? "" : "1") + (extra.length ? "L" : "");
       host.after(fishChips);
     }
     for (const chip of fishChips.querySelectorAll(".chip[data-how]")) {
@@ -2050,28 +2083,76 @@
     updateBottom();
   }
 
-  // The 🥸 fake mustache, a row like the tide chart's: "Your next 5 messages go unnoticed", or "3 messages left · add 5
-  // more" while some are left. Never on sale.
+  // One row per state.items entry, in its place: the General Store's under the gear, the Black Market's where the mustache
+  // was. The blurb is the sub line and what you hold (the server's heldLine, plus "Next on ..." for a limited item) is its
+  // own line under it. A full row (holding cap reached) is dimmed and can't be bought. Selecting one sets { kind: "item", id };
+  // see itemAction.
   function renderGoods() {
-    const mustache = state.blackMarket.mustache;
-    $("goods-section").hidden = !mustache;
-    if (!mustache) {
-      if (selected && selected.kind === "mustache") selected = null;
-      $("goods").replaceChildren();
+    for (const [where, listId, sectionId] of [["store", "store-goods", "store-goods-section"], ["black_market", "goods", "goods-section"]]) {
+      const items = state.items.filter((i) => i.place === where && (where === "store" || state.blackMarket));
+      $(sectionId).hidden = items.length === 0;
+      $(listId).replaceChildren(
+        ...items.map((item) => {
+          const held = [item.heldLine, item.nextAt ? "Next on " + item.nextAt : null].filter(Boolean).join(" · ");
+          return row({
+            key: "item:" + item.id,
+            emoji: item.emoji,
+            title: item.name,
+            sub: item.blurb,
+            sub2: held,
+            price: beans(item.price),
+            fullPrice: item.fullPrice !== null ? item.fullPrice : undefined,
+            dim: item.full || !!item.nextAt || state.balance < item.price,
+            label: "Buy " + item.name.toLowerCase() + " for " + beans(item.price) + (held ? ", " + held : ""),
+          });
+        })
+      );
+    }
+    if (selected && selected.kind === "item" && !state.items.some((i) => i.id === selected.id)) selected = null;
+  }
+
+  // The chips under a selected Medicine row: "💊 Bluey" for each sick pet (give it), then "🛒 Buy one". Like the fish
+  // chips, picking one keeps the row selected and changes what the bottom button does. With nobody sick there are no
+  // chips: the button just buys.
+  let medicineChips = null;
+
+  function syncMedicineChips() {
+    const item = state && selected && selected.kind === "item" && selected.id === "medicine" ? state.items.find((i) => i.id === "medicine") : null;
+    const sickPets = item ? state.pets.filter((p) => p.sick) : [];
+    const rowNode = sickPets.length ? document.querySelector('#store-goods .row[data-key="item:medicine"]') : null;
+    if (!rowNode) {
+      if (medicineChips) medicineChips.remove();
+      medicineChips = null;
+      if (item && selected.how !== "buy") selected.how = "buy";
       return;
     }
-    const left = mustache.left > 0;
-    $("goods").replaceChildren(
-      row({
-        key: "mustache",
-        emoji: "🥸",
-        title: "Fake mustache",
-        sub: left ? plural(mustache.left, "message") + " left · add " + mustache.messages.toLocaleString("en-US") + " more" : unnoticed(mustache.messages),
-        price: beans(mustache.price),
-        dim: state.balance < mustache.price,
-        label: "Buy a fake mustache for " + beans(mustache.price) + (left ? ", " + plural(mustache.left, "message") + " left" : ""),
-      })
-    );
+    if (selected.how !== "buy" && !sickPets.some((p) => p.id === selected.how)) selected.how = sickPets[0].id;
+    const host = rowNode.parentElement;
+    const sig = sickPets.map((p) => p.id).join(",");
+    if (!medicineChips || !medicineChips.isConnected || medicineChips.dataset.sig !== sig || medicineChips.previousElementSibling !== host) {
+      if (medicineChips) medicineChips.remove();
+      medicineChips = buildChips(
+        "item:medicine",
+        [...sickPets.map((pet) => ({ how: pet.id, emoji: "💊", label: pet.name })), { how: "buy", emoji: "🛒", label: "Buy one" }],
+        "Give it to a pet, or buy one",
+        pickMedicine
+      );
+      medicineChips.dataset.sig = sig;
+      host.after(medicineChips);
+    }
+    for (const chip of medicineChips.querySelectorAll(".chip[data-how]")) {
+      const on = chip.dataset.how === String(selected.how);
+      chip.classList.toggle("selected", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+
+  function pickMedicine(how) {
+    if (busy || !selected || selected.kind !== "item") return;
+    selected = { ...selected, how };
+    haptic("select");
+    markSelection();
+    updateBottom();
   }
 
   // ---- The notice (confirmations and errors) ----
@@ -2115,6 +2196,16 @@
         { name: "Rowboat", price: 60 },
         { name: "Bass boat", price: 600 },
         { name: "Yacht", price: 2500 },
+      ],
+    },
+    cooler: {
+      emoji: "🧊",
+      pitch: "fish keep longer",
+      tiers: [
+        { name: "Bucket", price: 0, rate: 1, pitch: "fish spoil at the usual speed" },
+        { name: "Cooler", price: 50, rate: 0.5, pitch: "fish spoil half as fast" },
+        { name: "Ice chest", price: 200, rate: 0.25, pitch: "fish spoil a quarter as fast" },
+        { name: "Deep freezer", price: 600, rate: 0, pitch: "fish never spoil" },
       ],
     },
     // effect: legal casts a day. Each tier has its own pitch, which the state sends as next.pitch.
@@ -2173,6 +2264,7 @@
 
   // Normal prices for the worm and the bottle (WORMS in src/gear.ts, BOTTLE_CONFIG.PRICE in src/bottles.ts).
   const MOCK_WORM_PRICE = 5;
+  const MOCK_WORM_MAX = 5;
   const MOCK_BOTTLE_PRICE = 10;
   // &sale=1: a sale day, with the server's markdown on every purchasable price (75% of it, rounded down, at least 1).
   const MOCK_SALE = params.get("sale") === "1" ? { discount: 25 } : null;
@@ -2282,6 +2374,9 @@
     { id: "adopter", emoji: "🍼", name: "Adopter", blurb: "Adopt a pet", earned: true, earnedAt: 1756000000 },
     { id: "designated_driver", emoji: "❔", name: "???", blurb: "A secret", secret: true },
     { id: "self_incriminating", emoji: "❔", name: "???", blurb: "A secret", secret: true },
+    { id: "nurse", emoji: "💊", name: "Nurse", blurb: "Cure a sick pet", group: "pet", earned: true, earnedAt: 1763800000 },
+    { id: "paramedic", emoji: "🚑", name: "Paramedic", blurb: "Cure a poisoned pet", group: "pet" },
+    { id: "food_critic", emoji: "❔", name: "???", blurb: "A secret", secret: true, group: "pet" },
     { id: "patron_of_the_arts", emoji: "🎟️", name: "Patron of the Arts", blurb: "Donate to the museum" },
     { id: "curator", emoji: "🖼️", name: "Curator", blurb: "Fill or upgrade 10 museum cases" },
   ];
@@ -2317,12 +2412,14 @@
     { id: "snitch", emoji: "🐀", name: "Snitch", blurb: "A tip of yours led to an arrest", earned: true, earnedAt: mockNow - 1 * DAY },
     { id: "prank_caller", emoji: "📟", name: "Prank Caller", blurb: "File 3 false reports" },
     { id: "long_arm", emoji: "🥇", name: "The Long Arm of the Law", blurb: "Be the chat's first arrest", takenBy: "Dan" },
+    { id: "cold_blooded", emoji: "☠️", name: "Cold Blooded", blurb: "A pet you poisoned died", earned: true, earnedAt: mockNow - 3 * DAY },
+    { id: "pulled_through", emoji: "🩺", name: "Pulled Through", blurb: "A pet you poisoned survived" },
   ];
   // The 🚨 Crime blotter (anonymous totals, as GET /app/api/museum sends them) and the 🗄️ Evidence room (seized fish, newest
   // first, with who they were seized from).
   const MOCK_BLOTTER = {
-    month: { poached: 14, stolen: 3, arrests: 4, getaways: 1, tips: 6, fines: 380 },
-    allTime: { poached: 52, stolen: 9, arrests: 15, getaways: 4, tips: 21, fines: 1_240 },
+    month: { poached: 14, stolen: 3, arrests: 4, getaways: 1, tips: 6, fines: 380, poisoned: 1 },
+    allTime: { poached: 52, stolen: 9, arrests: 15, getaways: 4, tips: 21, fines: 1_240, poisoned: 3 },
     hottestTier: "Most wanted",
     publicEnemy: { month: "2026-10", crimes: 17, poached: 11, stolen: 2, arrests: 3 },
   };
@@ -2383,6 +2480,8 @@
   };
   const MOCK_FEED_LINE = "🍽️ {pet} ate the evidence.";
   const MOCK_MUSTACHE = { price: 15, messages: 5 };
+  const MOCK_MEDICINE = { price: 50, max: 3 };
+  const MOCK_POISON = { price: 30 };
   const MOCK_STASH = [
     { id: 41, species: "tuna", emoji: "🐟", weight: 141.6, store: 54, daysHeld: 0.2 },
     { id: 43, species: "pike", emoji: "🐟", weight: 32.1, store: 12, daysHeld: 1.1 },
@@ -2390,6 +2489,7 @@
   ];
   // &stolen=1: one more, taken off someone's dock. The fence holds it while the viewer is hot (&hot=1).
   const MOCK_STOLEN = { id: 49, species: "bass", emoji: "🐟", weight: 14.2, store: 9, daysHeld: 0.1, stolen: true };
+  // &sick=1 makes Bluey sick (a 💊 chip on the Medicine row); medicine clears it, once.
   const MOCK_PETS = [
     { id: 3, name: "Bluey", emoji: "🐶" },
     { id: 5, name: "Mochi", emoji: "🐱" },
@@ -2419,6 +2519,12 @@
   const mockLicense = Number(params.get("license"));
   const mockUsed = Number(params.get("used"));
   const mockMustache = Number(params.get("mustache"));
+  const mockPoison = Number(params.get("poison"));
+  // A starting count from a switch: the default when it's missing or not a number, clamped to 0..max.
+  function mockCount(name, fallback, max) {
+    const n = Number(params.get(name));
+    return params.has(name) && params.get(name) !== "" && Number.isFinite(n) ? Math.min(max, Math.max(0, Math.floor(n))) : fallback;
+  }
   const mockFundStart = MOCK_FUND_START[params.get("fund")] || { slots: 1, raised: 40 };
 
   const mock = {
@@ -2430,30 +2536,36 @@
     demand: params.get("demand") === "0" ? null : { species: "salmon", emoji: "🐟" },
     rod: 1,
     boat: 0,
+    cooler: [0, 1, 2, 3].includes(Number(params.get("cooler"))) && params.get("cooler") !== "" ? Number(params.get("cooler")) : 0,
     license: params.has("license") && [0, 1, 2, 3].includes(mockLicense) ? mockLicense : 0,
     castsMine: params.has("used") && Number.isInteger(mockUsed) && mockUsed >= 0 ? mockUsed : 1, // this angler's casts today
     hot: params.get("hot") === "1",
     nudge: params.get("nudge") === "1",
     suspendedUntil: params.get("suspended") === "1" ? "Fri" : null,
+    feedBan: params.get("feedban") === "1",
     // Unseen notices: the first state load hands them over, as the server marks them seen.
     notices: (params.get("notice") || "").split(",").filter((kind) => MOCK_NOTICES[kind]).map((kind) => MOCK_NOTICES[kind]),
-    worms: 2,
+    worms: mockCount("worms", 2, 5), // worms held (max 5)
+    med: mockCount("med", 0, 3), // medicine doses held (max 3)
     bottleThrows: 0, // this session's throw attempts; the 3rd is refused as littering
     bottlesAtLimit: params.get("bottlelimit") === "1",
     pets: params.get("fund") !== "off", // the pet feature, which the fund needs
     fundSlots: mockFundStart.slots,
     fundRaised: mockFundStart.raised, // toward the next goal
-    chartDaysLeft: params.get("chart") === "off" ? 0 : 5, // 0 = no tide chart
+    chartDaysLeft: params.get("chart") === "off" ? 0 : mockCount("chart", 5, 99), // 0 = no tide chart
     museum: params.get("museum") !== "off",
     junkPerk: params.get("junkperk") === "1",
     // The Black Market: unlocked or not, the eager line, the Stash, fish fenced in the chat today (the demand), how many
     // visits this session (every third ends with the warden there), the pets fed this session, and mustache messages left.
     bm: MOCK_BM,
     eager: params.get("eager") !== "0",
-    stash: params.get("stash") === "0" ? [] : [...MOCK_STASH, ...(params.get("stolen") === "1" ? [MOCK_STOLEN] : [])].map((fish) => ({ ...fish })),
+    stash: params.get("stash") === "0" ? [] : [...MOCK_STASH, ...(params.get("stolen") === "1" ? [MOCK_STOLEN] : [])].map((fish, i) => ({ ...fish, laced: params.get("laced") === "1" && i === 0 })),
+    poison: params.has("poison") && Number.isInteger(mockPoison) && mockPoison > 0 ? mockPoison : 0, // rat poison doses held
+    poisonNextAt: null,
     fencedToday: 0,
     fenceVisits: 0,
     fedPets: [],
+    sick: params.get("sick") === "1" ? [3] : [], // the ids of the sick mock pets
     mustache: params.has("mustache") && Number.isInteger(mockMustache) && mockMustache > 0 ? mockMustache : 0,
     // The tip line: "open", "used" (called today), "nofish" (not on the leaderboard), "alone" (nobody else on it), "off".
     tipLine: MOCK_TIP_START[params.get("tip")] || "open",
@@ -2544,7 +2656,7 @@
   }
 
   function mockState() {
-    const gear = ["rod", "boat", "license"].map((line) => {
+    const gear = ["rod", "boat", "license", "cooler"].map((line) => {
       const spec = MOCK_GEAR[line];
       const tier = mock[line];
       const next = spec.tiers[tier + 1];
@@ -2562,26 +2674,30 @@
     mock.notices = [];
     return JSON.parse(
       JSON.stringify({
+        origin: params.get("origin") === "pet" ? "pet" : "store",
         firstName: mock.firstName,
         balance: mock.balance,
         fishing: mock.fishing,
         price: { perLb: mock.perLb, yesterdayPerLb: mock.yesterdayPerLb },
         demand: mock.demand,
         sale: MOCK_SALE,
-        bucket: mock.fishing ? mock.bucket.map((fish) => ({ ...fish, wanted: mock.museum && mockWantedFish(fish.species) === fish.id })) : [],
-        worms: { count: mock.worms, max: 5, ...mockPriceFields(MOCK_WORM_PRICE) },
+        bucket: mock.fishing ? mock.bucket.map((fish) => ({ ...fish, fresh: mockFresh(fish), wanted: mock.museum && mockWantedFish(fish.species) === fish.id })) : [],
         gear,
         bottles: { ...mockPriceFields(MOCK_BOTTLE_PRICE), maxChars: 200, maxLines: 3, atLimit: mock.bottlesAtLimit, distances: MOCK_BOTTLE_DISTANCES },
         petFund: mockPetFund(),
         tideChart: mockTideChart(),
         museum: mock.museum ? { canDonate: mock.fishing } : null,
-        license: mock.fishing ? { casts, used: Math.min(mock.castsMine, casts), suspendedUntil: mock.suspendedUntil } : null,
+        license: mock.fishing ? { casts, used: Math.min(mock.castsMine, casts) } : null,
         day: mock.fishing ? { nextAt: mockSunrise(), castToday: mock.castsMine >= casts } : null,
+        status: mock.fishing
+          ? [...(mock.suspendedUntil ? ["🚫 License suspended until " + mock.suspendedUntil + "."] : []), ...(mock.feedBan ? ["🚫 No feeding pets until Dec 8."] : [])]
+          : [],
         warden: mock.fishing && mock.hot ? { line: MOCK_HOT_LINE } : null,
         notices: mock.fishing ? notices : [],
         nudge: mock.fishing && mock.nudge ? MOCK_NUDGE : null,
         blackMarket: mockBlackMarket(),
-        pets: mock.pets ? MOCK_PETS : [],
+        items: mockItems(),
+        pets: mock.pets ? MOCK_PETS.map((pet) => ({ ...pet, sick: mock.sick.includes(pet.id) })) : [],
         tipLine: mockTipLine(),
       })
     );
@@ -2609,6 +2725,35 @@
     return Math.max(1, Math.round(store * heat * demand));
   }
 
+  // The band the server would send: days held, slowed by the cooler (under 2 days fresh, under 6 ripe, then rotten).
+  function mockFresh(fish) {
+    const age = fish.daysHeld * MOCK_GEAR.cooler.tiers[mock.cooler].rate;
+    return age < 2 ? "fresh" : age < 6 ? "ripe" : "rotten";
+  }
+
+  // "1 dose held" / "2 doses held", like the server's heldLine for medicine and rat poison.
+  const dosesHeld = (n) => n + (n === 1 ? " dose" : " doses") + " held";
+
+  // The state's items, as the server sends them (heldLine, full): worms, the tide chart and (with the pet feature on)
+  // medicine in the General Store, rat poison and the mustache in the Black Market (unlocked).
+  function mockItems() {
+    if (!mock.fishing) return [];
+    const wormsFull = mock.worms >= MOCK_WORM_MAX;
+    const items = [
+      { id: "worms", emoji: "🪱", name: "Worms", blurb: "Goes on your next cast", place: "store", ...mockPriceFields(MOCK_WORM_PRICE), delivery: "inventory", held: mock.worms || null, heldLine: mock.worms ? mock.worms + " held" + (wormsFull ? " · full" : "") : null, nextAt: null, ...(wormsFull ? { full: true } : {}) },
+      { id: "chart", emoji: "🗺️", name: "Tide chart", blurb: mock.chartDaysLeft ? "Add " + MOCK_CHART.days + " more days of tides" : "This week's tides", place: "store", ...mockPriceFields(MOCK_CHART.price), delivery: "pass", held: mock.chartDaysLeft || null, heldLine: mock.chartDaysLeft ? plural(mock.chartDaysLeft, "day") + " left" : null, nextAt: null },
+    ];
+    if (mock.pets) {
+      const full = mock.med >= MOCK_MEDICINE.max;
+      items.push({ id: "medicine", emoji: "💊", name: "Medicine", blurb: "Cures a sick pet", place: "store", price: MOCK_MEDICINE.price, delivery: "inventory", held: mock.med || null, heldLine: mock.med ? dosesHeld(mock.med) + (full ? " · full" : "") : null, nextAt: null, ...(full ? { full: true } : {}) });
+    }
+    if (mock.bm) {
+      items.push({ id: "rat_poison", emoji: "☠️", name: "Rat poison", blurb: "For the rats in your Stash", place: "black_market", price: MOCK_POISON.price, delivery: "inventory", held: mock.poison > 0 ? mock.poison : null, heldLine: mock.poison > 0 ? dosesHeld(mock.poison) : null, nextAt: mock.poisonNextAt });
+      items.push({ id: "mustache", emoji: "🥸", name: "Fake mustache", blurb: "Your next " + MOCK_MUSTACHE.messages + " messages go unnoticed", place: "black_market", price: MOCK_MUSTACHE.price, delivery: "effect", held: mock.mustache > 0 ? mock.mustache : null, heldLine: mock.mustache > 0 ? plural(mock.mustache, "message") + " left" : null, nextAt: null });
+    }
+    return items;
+  }
+
   // The state's blackMarket block: null unless unlocked (and with fishing off, which turns poaching off too).
   function mockBlackMarket() {
     if (!mock.bm || !mock.fishing) return null;
@@ -2616,14 +2761,12 @@
     if (mock.eager) lines.push(MOCK_FENCE_LINES.eager);
     if (mock.fencedToday > 0) lines.push(MOCK_FENCE_LINES.slow);
     return {
-      stash: mock.stash.map(({ store, stolen, ...fish }) => ({
-        ...fish,
-        held: stolen === true && mock.hot,
-        quote: mockFencePrice(store, mock.fencedToday),
-        wanted: mock.museum && mockWantedFish(fish.species) === fish.id,
-      })),
+      stash: mock.stash.map(({ store, stolen, laced, ...fish }) =>
+        laced === true
+          ? { ...fish, held: false, fresh: mockFresh(fish), laced: true, wanted: false }
+          : { ...fish, held: stolen === true && mock.hot, fresh: mockFresh(fish), quote: mockFencePrice(store, mock.fencedToday), wanted: mock.museum && mockWantedFish(fish.species) === fish.id, laced: false }
+      ),
       lines,
-      mustache: { ...MOCK_MUSTACHE, left: mock.mustache },
     };
   }
 
@@ -2749,6 +2892,7 @@
       if (!Number.isInteger(body && body.fishId)) fail(400, "BAD_REQUEST", "Pick a fish to fence.");
       if (!fish) fail(409, "GONE", "That fish is already gone.");
       // Stolen goods while hot: refused.
+      if (fish.laced === true) fail(409, "LACED", "That one isn't for sale.");
       if (fish.stolen === true && mock.hot) fail(409, "HELD", MOCK_FENCE_LINES.held);
       // One visit, one fish, at today's demand; the demand drops by one.
       const amount = mockFencePrice(fish.store, mock.fencedToday);
@@ -2781,6 +2925,39 @@
       }
       mock.stash.splice(mock.stash.indexOf(stash), 1);
       return { text: MOCK_FEED_LINE.replace("{pet}", pet.name), trophies: [] };
+    }
+    if (method === "POST" && path === "/app/api/lace") {
+      if (!market) fail(404, "NOT_FOUND", "There's nothing here.");
+      const fish = Number.isInteger(body && body.fishId) ? mock.stash.find((f) => f.id === body.fishId) : null;
+      if (!fish) fail(409, "GONE", "That fish is already gone.");
+      if (fish.laced === true) fail(409, "LACED", "That one's already laced.");
+      if (mock.poison < 1) fail(409, "NO_POISON", "You don't have any rat poison.");
+      mock.poison -= 1;
+      fish.laced = true;
+      return { text: "☠️ Laced. Don't eat it yourself.", doses: mock.poison };
+    }
+    if (method === "POST" && path === "/app/api/medicine") {
+      if (!mock.pets) fail(409, "PET_OFF", "Pets are off in this chat.");
+      const pet = MOCK_PETS.find((p) => p.id === (body && body.petId));
+      if (!pet) fail(409, "STALE", "That pet isn't around anymore.");
+      if (!mock.sick.includes(pet.id)) fail(409, "HEALTHY", pet.name + " doesn't need it.");
+      if (mock.med > 0) {
+        mock.med -= 1; // a held dose goes first
+      } else {
+        if (mock.balance < MOCK_MEDICINE.price) fail(409, "CANT_AFFORD", "Medicine costs " + beans(MOCK_MEDICINE.price) + ". You have " + beans(mock.balance) + ".");
+        mock.balance -= MOCK_MEDICINE.price;
+      }
+      mock.sick = mock.sick.filter((id) => id !== pet.id);
+      return { text: "💊 " + pet.name + " is feeling better.", balance: mock.balance, trophies: [] };
+    }
+    if (method === "POST" && path === "/app/api/buy" && body.item === "rat_poison") {
+      if (!market) fail(404, "NOT_FOUND", "There's nothing here.");
+      if (mock.poisonNextAt) fail(409, "LIMIT", "No more rat poison until " + mock.poisonNextAt + ".");
+      if (mock.balance < MOCK_POISON.price) fail(409, "CANT_AFFORD", "Rat poison costs " + beans(MOCK_POISON.price) + ". You have " + beans(mock.balance) + ".");
+      mock.balance -= MOCK_POISON.price;
+      mock.poison += 1;
+      mock.poisonNextAt = "Dec 8";
+      return { name: "Rat poison", price: MOCK_POISON.price, balance: mock.balance, trophies: [] };
     }
     if (method === "POST" && path === "/app/api/buy" && body.item === "mustache") {
       if (!market) fail(404, "NOT_FOUND", "There's nothing here.");
@@ -2815,7 +2992,7 @@
         // A bucket fish, or a Stash fish for a viewer with the Black Market (anyone else gets the same GONE).
         const legal = mock.bucket.find((f) => f.id === body.fishId);
         const fish = legal || (market ? mock.stash.find((f) => f.id === body.fishId) : null);
-        if (!fish) fail(409, "GONE", "That fish is already gone.");
+        if (!fish || fish.laced === true) fail(409, "GONE", "That fish is already gone.");
         const shown = mock.cases[fish.species];
         if (shown && fish.weight <= shown.weight) fail(409, "NOT_BIGGER", "The museum already has a bigger one (" + pounds(shown.weight) + ").");
         (legal ? mock.bucket : mock.stash).splice((legal ? mock.bucket : mock.stash).indexOf(fish), 1);
@@ -2857,11 +3034,26 @@
     if (method === "POST" && path === "/app/api/buy") {
       if (body.item === "worms") {
         const price = mockPrice(MOCK_WORM_PRICE);
-        if (mock.worms >= 5) fail(409, "FULL", "🪱 Your worm can is full (5). Go use some.");
+        if (mock.worms >= MOCK_WORM_MAX) fail(409, "FULL", "🪱 Your worm can is full (" + MOCK_WORM_MAX + "). Go use some.");
         if (mock.balance < price) fail(409, "CANT_AFFORD", "A worm costs " + beans(price) + ". You have " + beans(mock.balance) + ".");
         mock.balance -= price;
         mock.worms += 1;
-        return { name: "Worm", price, balance: mock.balance, worms: mock.worms };
+        return { name: "Worms", price, balance: mock.balance, trophies: [] };
+      }
+      if (body.item === "chart") {
+        const price = mockPrice(MOCK_CHART.price);
+        if (mock.balance < price) fail(409, "CANT_AFFORD", "A tide chart costs " + beans(price) + ". You have " + beans(mock.balance) + ". Sell some fish.");
+        mock.balance -= price;
+        mock.chartDaysLeft += MOCK_CHART.days; // buying while one is active adds days to it
+        return { name: "Tide chart", price, balance: mock.balance, trophies: [] };
+      }
+      if (body.item === "medicine") {
+        if (!mock.pets) fail(409, "PET_OFF", "Pets are off in this chat.");
+        if (mock.med >= MOCK_MEDICINE.max) fail(409, "FULL", "💊 You can't hold any more medicine.");
+        if (mock.balance < MOCK_MEDICINE.price) fail(409, "CANT_AFFORD", "Medicine costs " + beans(MOCK_MEDICINE.price) + ". You have " + beans(mock.balance) + ".");
+        mock.balance -= MOCK_MEDICINE.price;
+        mock.med += 1;
+        return { name: "Medicine", price: MOCK_MEDICINE.price, balance: mock.balance, trophies: [] };
       }
       const spec = MOCK_GEAR[body.item];
       if (!spec) fail(400, "BAD_REQUEST", "There's nothing like that for sale.");
@@ -2873,7 +3065,7 @@
       }
       mock.balance -= price;
       mock[body.item] += 1;
-      return { name: next.name, price, balance: mock.balance, worms: mock.worms };
+      return { name: next.name, price, balance: mock.balance };
     }
     if (method === "POST" && path === "/app/api/bottle") {
       if (!MOCK_BOTTLE_DISTANCES.some((d) => d.id === body.distance)) fail(400, "BAD_REQUEST", "Pick how far to throw it.");
@@ -2917,17 +3109,6 @@
         goal = MOCK_FUND_GOALS[mock.fundSlots - 1];
       }
       return { balance: mock.balance, fund: mockPetFund(), unlocked };
-    }
-    // Buying while one is active adds 7 days to it.
-    if (method === "POST" && path === "/app/api/chart") {
-      const price = mockPrice(MOCK_CHART.price);
-      if (mock.balance < price) {
-        const message = "A tide chart costs " + beans(price) + ". You have " + beans(mock.balance) + ". Sell some fish.";
-        fail(409, "CANT_AFFORD", message);
-      }
-      mock.balance -= price;
-      mock.chartDaysLeft += MOCK_CHART.days;
-      return { balance: mock.balance, until: mockChartUntil(), daysLeft: mock.chartDaysLeft };
     }
     return fail(404, "NOT_FOUND", "Not found.");
   }

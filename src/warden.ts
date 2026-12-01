@@ -4,20 +4,21 @@ import type { Env } from "./main.js";
 import { replyToMessage, type MyContext } from "./context.js";
 import type { StorageService } from "./storage-service.js";
 import type { ArrestNotice, ArrestResolution, DockedFish, WardenEffect } from "./durable-objects/fishing.js";
-import type { StoreFineResult } from "./durable-objects/store.js";
+import type { StoreFineResult, StockItemId } from "./durable-objects/store.js";
 import type { FineBase } from "./warden-math.js";
 import type { MuseumEvent } from "./awards.js";
 import { buildStorage } from "./build-storage.js";
 import { POPUP_MAX, postMuseumNews, recordMuseumEvent } from "./museum-events.js";
 import { crimeOn, type FeatureFlags } from "./features.js";
 import { SPECIES_CATALOGUE, rotatingLine } from "./fishing-math.js";
-import { WARDEN, classifyActivity, looseLipsPattern, type ActivityInput } from "./warden-math.js";
+import { OFFENSES, WARDEN, classifyActivity, looseLipsPattern, type ActivityInput } from "./warden-math.js";
 import {
   ARREST_FOOTER,
   ARREST_FOOTER_NO_RUN,
   ARREST_LINES,
   FISHING_THREAD_LINES,
   INTRO_LINE,
+  STEAL_INTRO_LINE,
   OUTCOME_LINES,
   PACK_LINES,
   PAY_POPUP,
@@ -25,6 +26,7 @@ import {
   PENALTY_LINE_BROKE,
   STEAL_LINES,
   STEAL_POPUP,
+  PARDON_LINES,
   VOID_LINE,
   fillLine,
 } from "./warden-lines.js";
@@ -227,6 +229,12 @@ export async function settleArrest(
   let fine: StoreFineResult | null = null;
   if (resolution.outcome !== "ran") {
     fine = await collectBust(storage, chatId, resolution);
+    // The offense's penalty names the held goods a bust takes (rat poison, for poisoning). A failure is logged, never fatal.
+    for (const item of OFFENSES[resolution.offense].penalty.seizeItems) {
+      await storage
+        .seizeStoreItems(chatId, resolution.userId, item as StockItemId)
+        .catch((err) => console.error("arrest seize failed", chatId, resolution.arrestId, item, err));
+    }
   }
 
   const first = shown ? (shown.split("\n\n")[0] ?? null) : resolution.lineKey === "loose_lips" ? null : arrestLine(chatId, resolution, null);
@@ -488,6 +496,44 @@ export async function runWardenEffects(env: Env, chatId: number, effects: Warden
   }
 }
 
+// The owner's /pardon, ungated: it works whether or not the crime switch is on. A reply to someone's message pardons that
+// person, otherwise the owner. Their open arrest's post, if there is one, is edited to VOID_LINE.
+export class PardonComposer extends Composer<MyContext> {
+  constructor(
+    private storage: StorageService,
+    private ownerChatId: number | undefined
+  ) {
+    super();
+    this.command("pardon", (ctx) => this.handlePardon(ctx));
+  }
+
+  private async handlePardon(ctx: MyContext) {
+    if (!ctx.from || !ctx.chat) {
+      return;
+    }
+    if (this.ownerChatId === undefined || ctx.from.id !== this.ownerChatId) {
+      await replyToMessage(ctx, PARDON_LINES.notOwner);
+      return;
+    }
+    const target = ctx.message?.reply_to_message?.from ?? ctx.from;
+    const result = await this.storage.pardon(ctx.chat.id, target.id);
+    if (!result.pardoned) {
+      await replyToMessage(ctx, PARDON_LINES.nothing);
+      return;
+    }
+    if (result.voided) {
+      await editOrPost(
+        ctx.api,
+        this.storage,
+        ctx.chat.id,
+        { messageId: result.voided.messageId, threadId: result.voided.threadId },
+        fillLine(VOID_LINE, { name: result.voided.firstName })
+      ).catch((err) => console.error("pardon void edit failed", ctx.chat?.id, err));
+    }
+    await replyToMessage(ctx, fillLine(PARDON_LINES.done, { name: target.first_name }));
+  }
+}
+
 // ---- The buttons ----
 
 // warden:<arrestId>:pay|run, whatever the offense. Only the arrested person can tap; the DO says so. The tap settles it
@@ -563,7 +609,7 @@ export class WardenComposer extends Composer<MyContext> {
         return;
       }
       await appendToFishReply(ctx.api, this.storage, chatId, here, original, dockLine(STEAL_LINES, "steal", chatId, result.dock));
-      await ctx.answerCallbackQuery({ text: popup([STEAL_POPUP.stolen, ...(result.intro ? [INTRO_LINE] : [])]), show_alert: true });
+      await ctx.answerCallbackQuery({ text: popup([STEAL_POPUP.stolen, ...(result.intro ? [STEAL_INTRO_LINE] : [])]), show_alert: true });
       return;
     }
 

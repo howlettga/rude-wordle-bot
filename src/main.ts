@@ -63,6 +63,9 @@ export interface Env {
   FISHING_LOCATION?: string;
   // "1" logs every warden hearing (see Fishing.wardenLog) for `wrangler tail --env dev`. Set only in env.dev.vars.
   WARDEN_DEBUG?: string;
+  // Dev only: epoch seconds that replace the Store DO's stored spoilage_since, so fish age on dev without waiting days (see
+  // Store.spoilingSince). Set only in env.dev.vars, never in prod.
+  SPOILAGE_SINCE_OVERRIDE?: string;
 }
 
 export default {
