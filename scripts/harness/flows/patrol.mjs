@@ -84,6 +84,8 @@ export async function run(w) {
   check(!!rhPost && JSON.parse(rhPost.other).reply_parameters?.message_id === replyOf(ANN).id, "the arrest replies to Ann's /fish message");
   check(tap.popup.startsWith("🚔 The warden saw that.") && tap.popup.includes("shopkeeper"), `the thief's pop-up (${JSON.stringify(tap.popup)})`);
   check(q(f.db, `SELECT owner_id FROM catches WHERE id = ?`, replyOf(ANN).catchId)[0].owner_id === GUS.id, "the fish is in Gus's Stash until the bust");
+  // Gus has a bust behind him, so this one suspends him past today (a first bust is only the rest of today) and step 9 can test it.
+  f.db.prepare(`UPDATE warden SET priors = 1, priors_at = ? WHERE user_id = ?`).run(nowS(), GUS.id);
   await fishing.resolveArrest({ arrestId: rh.id, userId: GUS.id, choice: "pay" });
   const back = q(f.db, `SELECT owner_id, stolen FROM catches WHERE id = ?`, replyOf(ANN).catchId)[0];
   check(back.owner_id === ANN.id && back.stolen === 0, "on Pay, the fish goes back to Ann");
@@ -102,7 +104,7 @@ export async function run(w) {
   log("== 9. a suspended person's steal is refused, nothing changes ==");
   const suspended = wardenOf(GUS);
   check(suspended.suspended_until_day !== null, "Gus is suspended after his bust");
-  // The same day as step 8 (his suspension runs a day or two), with Bob's fish on the dock: Ann's was just stolen.
+  // The same day as step 8 (a second bust's suspension runs two more days), with Bob's fish on the dock: Ann's was just stolen.
   w.setRand(() => 0.5);
   out = await sayFish2(BOB);
   const sent3 = out.find((p) => p.op === "send");

@@ -1,5 +1,10 @@
 # Release Notes
 
+## Unreleased - Lighter first bust
+
+- **A first bust is a warning.** It still costs the fine and your Stash, but you're only suspended for the rest of the day and nothing gets towed. The impound lot and multi-day suspensions start with your second bust.
+- **Records clear faster.** Busts are forgotten about three times as fast as before: stay clean for 2 weeks after a bust and the next one counts as a first again.
+
 ## Unreleased - General Store
 
 - **Licenses.** Buy a 📜 fishing license in the store for more casts a day (up to 4).

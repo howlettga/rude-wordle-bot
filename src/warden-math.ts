@@ -49,7 +49,7 @@ export interface WardenConfig {
   FINE_PENALTY: number;
   FINE_POACHED_SHARE: number;
   FINE_STOLEN_SHARE: number;
-  IMPOUND: { RATE_PER_PRIOR: number; MAX_RATE: number };
+  IMPOUND: { FROM_PRIORS: number; RATE_PER_PRIOR: number; MAX_RATE: number };
   FENCE: { HEAT_MIN: number; HEAT_MAX: number; DEMAND_STEP: number; DEMAND_FLOOR: number; EAGER_AT: number };
   TIP: { PER_DAY: number; EXPIRY_AWAKE_HOURS: number; REWARD: number; FALSE_REPORT_FINE: number; REPAY_DAYS: number };
   STEAL: { PER_DAY: number };
@@ -114,12 +114,14 @@ export const WARDEN: WardenConfig = {
   // Every modifier on a roll together (tips, on the run) is capped at this.
   MODIFIER_CAP: 8,
 
-  // Priors: one per bust, decaying slower than heat, so a repeat offender stays known. p = round(priors), at most
-  // PRIORS_CAP, picks the suspension (the last value repeats) and the fine: the beans fenced since the last bust plus
-  // FINE_PENALTY x (p + 1), from the wallet only (see chargeFine).
-  PRIORS_HALF_LIFE_DAYS: 45,
+  // Priors: one per bust, decaying slower than heat, so a repeat offender stays known for a while. p = round(priors), at most
+  // PRIORS_CAP, picks the suspension (the last value repeats), the impound and the fine: the beans fenced since the last bust plus
+  // FINE_PENALTY x (p + 1), from the wallet only (see chargeFine). With a 14-day half-life one bust is forgotten after 14 clean
+  // days (p is back to 0: a first bust again), and two drop back a step after about 6 days and are gone after 28.
+  PRIORS_HALF_LIFE_DAYS: 14,
   PRIORS_CAP: 3,
-  SUSPEND_DAYS: [1, 3, 5, 7],
+  // A first bust (p = 0) suspends only the rest of today: a fine and a bad afternoon, the real punishment is for repeat offenders.
+  SUSPEND_DAYS: [0, 2, 4, 7],
   FINE_PENALTY: 10,
   // A bust takes back this share of what poached fish fetched at the fence since the last bust, and FINE_STOLEN_SHARE of what
   // stolen fish fetched. Crime should pay: in the sim (12-01), half back with the impound below leaves a careful poacher about
@@ -127,10 +129,11 @@ export const WARDEN: WardenConfig = {
   FINE_POACHED_SHARE: 0.5,
   FINE_STOLEN_SHARE: 0.5,
 
-  // The impound lot: a bust impounds all of the person's gear (it works as the first tier until one release fee is paid). The fee
-  // is min(MAX_RATE, RATE_PER_PRIOR x (p + 1)) of the gear's list prices (their current tier on every line, summed), p being the
-  // same rounded, capped priors the fine and the suspension use. A fourth bust and later cost MAX_RATE.
-  IMPOUND: { RATE_PER_PRIOR: 0.05, MAX_RATE: 0.2 },
+  // The impound lot: a bust impounds all of the person's gear (it works as the first tier until one release fee is paid), except a
+  // first bust: nothing is towed until p reaches FROM_PRIORS. The fee is min(MAX_RATE, RATE_PER_PRIOR x (p + 1)) of the gear's list
+  // prices (their current tier on every line, summed), p being the same rounded, capped priors the fine and the suspension use.
+  // So a second bust costs 10%, a third 15%, and a fourth and later MAX_RATE.
+  IMPOUND: { FROM_PRIORS: 1, RATE_PER_PRIOR: 0.05, MAX_RATE: 0.2 },
 
   // The fence pays the General Store's price x heat factor x demand factor. Heat factor: HEAT_MIN cold, sliding up to
   // HEAT_MAX at most wanted (hot money moves fast). Demand: DEMAND_STEP off for each poached fish fenced in the chat
@@ -415,10 +418,14 @@ export function chargeFine(input: { base: FineBase; fenced: number; fencedStolen
 
 // The impound lot's release fee, set at the bust: round(min(MAX_RATE, RATE_PER_PRIOR x (p + 1)) x listed). listed: the list prices
 // of the tiers the person owns, summed over every gear line (see ownedListPrice in gear.ts; passed in so this file stays free
-// of runtime imports). p: the priors before this bust (rounded and capped here like the fine's). 0 when nothing is above tier 0,
-// which is also when nothing is impounded.
+// of runtime imports). p: the priors before this bust (rounded and capped here like the fine's). 0 on a first bust (p below
+// FROM_PRIORS) and when nothing is above tier 0, which is also when nothing is impounded.
 export function impoundFee(priors: number, listed: number): number {
-  const rate = Math.min(WARDEN.IMPOUND.MAX_RATE, WARDEN.IMPOUND.RATE_PER_PRIOR * (roundPriors(priors) + 1));
+  const p = roundPriors(priors);
+  if (p < WARDEN.IMPOUND.FROM_PRIORS) {
+    return 0;
+  }
+  const rate = Math.min(WARDEN.IMPOUND.MAX_RATE, WARDEN.IMPOUND.RATE_PER_PRIOR * (p + 1));
   return Math.round(rate * Math.max(0, listed));
 }
 

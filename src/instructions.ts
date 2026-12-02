@@ -53,7 +53,7 @@ It's a tab in the store page. Donate fish and junk to fill its cases, finish col
     on: crimeOn,
     text: () =>
       `🕶️ Crime
-Cast past your license and you're poaching. Anyone can 🫳 Steal a fish left on the dock, so 🎒 Pack up yours before someone does. While you're hot, the game warden is listening, so watch your mouth, especially about fish. Get busted and you pay a fine, maybe get suspended, and your gear gets towed until you pay to get it back at the store. Careful crime pays. Unload hot fish at the Black Market, or rat out your friends on the tip line for beans.`,
+Cast past your license and you're poaching. Anyone can 🫳 Steal a fish left on the dock, so 🎒 Pack up yours before someone does. While you're hot, the game warden is listening, so watch your mouth, especially about fish. Get busted and you pay a fine, lose your Stash, and sit out the rest of the day. Do it again and you're suspended for days, and your gear gets towed until you pay to get it back at the store. Careful crime pays. Unload hot fish at the Black Market, or rat out your friends on the tip line for beans.`,
   },
   {
     on: (f) => f.pet.enabled,
