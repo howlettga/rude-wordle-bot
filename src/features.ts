@@ -18,6 +18,14 @@ export const FEATURES = [
   // /store card (sell fish for beans, buy rod / boat upgrades and worms, check your wallet), the Sell
   // button on /fish replies, and gear counting on casts. Selling and gear need fishing on too.
   { key: "store", label: "General store", defaultEnabled: true },
+  // Trophies, the museum (donating fish and junk, collections, the record wall, the field guide, and the leaderboard)
+  // in the store page, /trophies, and pinned flair on /fishing. It keeps counting while switched off, so
+  // turning it back on misses nothing; it just shows nothing until then
+  { key: "museum", label: "Museum", defaultEnabled: true },
+  // Crime: poaching (casting past your license: poached fish, the Stash), stealing, the game warden (heat, arrests from chat,
+  // patrols, fines), the black market and the tip line. Needs fishing and the store on too (see crimeOn). With it off, a cast
+  // past the license is refused as before and the warden never rolls
+  { key: "crime", label: "Crime", defaultEnabled: true },
   // One shared pet per chat: /adopt, /pet, /graveyard, begging in /fish replies, plus scheduled dying
   // warnings and deaths
   { key: "pet", label: "Group pet", defaultEnabled: true },
@@ -51,6 +59,12 @@ export interface FeatureOverride {
 
 export function isFeatureKey(key: string): key is FeatureKey {
   return FEATURES.some((feature) => feature.key === key);
+}
+
+// The one place that decides whether crime is live: its own switch, and fishing and the store it lives in. Every
+// caller (the cast, the warden's hook and alarm, the page) uses this rather than the bare switch.
+export function crimeOn(flags: FeatureFlags): boolean {
+  return flags.crime.enabled && flags.fishing.enabled && flags.store.enabled;
 }
 
 // Overrides for keys that no longer exist (a retired feature) are ignored.

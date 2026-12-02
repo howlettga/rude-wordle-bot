@@ -6,39 +6,85 @@ import type { RudeMessages } from "./durable-objects/rude-messages.js";
 import type {
   AnglerStatus,
   BottleListing,
+  FishFilter,
   FishPick,
   FishUse,
   FishingLocation,
   Fishing,
   FishingCastResult,
+  CastInput,
+  PackResult,
+  StealInput,
+  StealResult,
   BucketFish,
+  WardenNoticeRow,
   FishingLeaderboard,
   HeldFish,
   TakeFishByIdResult,
+  TakeJunkResult,
   ThrowBottleResult,
+  HeldJunk,
+  SpeciesRecord,
+  ResolveArrestResult,
+  TipResult,
+  WardenHearing,
+  WardenView,
+  MostWanted,
+  CrimeBlotter,
+  EvidenceEntry,
 } from "./durable-objects/fishing.js";
+import type { FineBase, WardenTriggerKey } from "./warden-math.js";
+import type { WardenNoticeKind } from "./warden-lines.js";
 import type {
   Store,
   StoreBuyResult,
+  StoreFineResult,
+  StoreImpoundResult,
+  StoreReleaseResult,
+  FineReason,
   StoreCard,
   StoreChargeResult,
   StoreItem,
   StoreSaleResult,
   StoreTapResult,
-  TideChartBuyResult,
+  JunkSaleResult,
+  StorePerkPrices,
+  SaleVenue,
 } from "./durable-objects/store.js";
+import type {
+  Museum,
+  BackfillPart,
+  BackfillResult,
+  DonateResult,
+  MuseumCase,
+  MuseumRecordResult,
+  MuseumState,
+  MuseumView,
+  LiveTitle,
+  StatRow,
+  HonorRow,
+  TrophyEntry,
+} from "./durable-objects/museum.js";
+import type { FirstCatch, MuseumEvent } from "./awards.js";
+import type { PerkKey } from "./collections.js";
 import type { BottleDistance } from "./bottles.js";
 import type { AnglerGear } from "./gear.js";
-import type { CastGear, GeoLocation } from "./fishing-math.js";
+import type { PricedFish, StoreActivityInput, StockItemId, BuyableItemId, BuyItemResult, InventoryRow } from "./durable-objects/store.js";
+import type { CoolerStep, FishFreshness } from "./spoilage.js";
+import type { GeoLocation } from "./fishing-math.js";
 import type {
   Pet,
   PetAdoptResult,
+  PetRevealStart,
+  PetPassResult,
+  ExpiredReveal,
   PetFundDonateResult,
   PetFundStatus,
   PetGraveyardEntry,
   PetInteractResult,
   PetKillResult,
   PetLookup,
+  PetMedicateResult,
   PetPeek,
   PetStatus,
   PetTickResult,
@@ -81,7 +127,8 @@ export class StorageService {
     private fishingNs: DurableObjectNamespace<Fishing>,
     private petNs: DurableObjectNamespace<Pet>,
     private petRegistryNs: DurableObjectNamespace<PetRegistry>,
-    private storeNs: DurableObjectNamespace<Store>
+    private storeNs: DurableObjectNamespace<Store>,
+    private museumNs: DurableObjectNamespace<Museum>
   ) {}
 
   incrementBeenCounter(name: string, by: number = 1): Promise<number> {
@@ -373,8 +420,36 @@ export class StorageService {
     return this.rudeMessagesNs.get(this.rudeMessagesNs.idFromName(`rude_messages_${chatId}`));
   }
 
-  castFishing(chatId: number, input: { userId: number; username?: string; firstName: string; gear?: CastGear }): Promise<FishingCastResult> {
+  castFishing(chatId: number, input: Omit<CastInput, "chatId">): Promise<FishingCastResult> {
     return this.fishingStub(chatId).cast({ ...input, chatId });
+  }
+
+  // The /fish reply's message, recorded on its catch so a pack up can edit it (see Fishing.recordFishReply).
+  recordFishReply(chatId: number, catchId: number, messageId: number, threadId: number | null): Promise<void> {
+    return this.fishingStub(chatId).recordFishReply(catchId, messageId, threadId);
+  }
+
+  // Steal and Pack up on a /fish reply (see Fishing.steal and Fishing.packUp).
+  stealFish(chatId: number, input: Omit<StealInput, "chatId">): Promise<StealResult> {
+    return this.fishingStub(chatId).steal({ ...input, chatId });
+  }
+
+  packUp(chatId: number, input: { catchId: number; userId: number }): Promise<PackResult> {
+    return this.fishingStub(chatId).packUp(input);
+  }
+
+  // Where fresh warden posts go (see Fishing.wardenThread), and the owner's /setfishingthread.
+  getWardenThread(chatId: number): Promise<number | null> {
+    return this.fishingStub(chatId).wardenThread();
+  }
+
+  setFishingThread(chatId: number, threadId: number | null): Promise<void> {
+    return this.fishingStub(chatId).setFishingThread(threadId);
+  }
+
+  // The owner's /pardon (see Fishing.pardon).
+  pardon(chatId: number, userId: number) {
+    return this.fishingStub(chatId).pardon(userId);
   }
 
   getFishingLeaderboard(chatId: number): Promise<FishingLeaderboard> {
@@ -399,20 +474,68 @@ export class StorageService {
     return this.fishingStub(chatId).reset();
   }
 
-  takeFish(chatId: number, userId: number, size: FishPick, usedFor: string, use: FishUse = "eaten"): Promise<HeldFish | null> {
-    return this.fishingStub(chatId).takeFish(userId, size, usedFor, use);
+  takeFish(chatId: number, userId: number, size: FishPick, usedFor: string, use: FishUse, filter: FishFilter): Promise<HeldFish | null> {
+    return this.fishingStub(chatId).takeFish(userId, size, usedFor, use, filter);
   }
 
-  takeFishById(chatId: number, userId: number, fishId: number, usedFor: string, use: FishUse): Promise<TakeFishByIdResult> {
-    return this.fishingStub(chatId).takeFishById(userId, fishId, usedFor, use);
+  takeFishById(
+    chatId: number,
+    userId: number,
+    fishId: number,
+    usedFor: string,
+    use: FishUse,
+    filter: FishFilter,
+    fence = false
+  ): Promise<TakeFishByIdResult> {
+    return this.fishingStub(chatId).takeFishById(userId, fishId, usedFor, use, filter, fence);
   }
 
-  getFishBucket(chatId: number, userId: number): Promise<BucketFish[]> {
-    return this.fishingStub(chatId).bucket(userId);
+  getFishBucket(chatId: number, userId: number, filter: FishFilter): Promise<BucketFish[]> {
+    return this.fishingStub(chatId).bucket(userId, filter);
   }
 
   returnFish(chatId: number, fishId: number): Promise<void> {
     return this.fishingStub(chatId).returnFish(fishId);
+  }
+
+  paidFor(chatId: number, fishIds: number[]): Promise<number[]> {
+    return this.storeStub(chatId).paidFor(fishIds);
+  }
+
+  paidForJunk(chatId: number, junkIds: number[]): Promise<number[]> {
+    return this.storeStub(chatId).paidForJunk(junkIds);
+  }
+
+  // Puts fish taken from a bucket or the Stash back, for anything that didn't sell them (feeding, donating, a take that
+  // couldn't finish). A fish that won't go back is only logged: a lost fish is better than a broken tap.
+  async giveBackFish(chatId: number, fish: { id: number }[]): Promise<void> {
+    await Promise.all(fish.map((one) => this.returnFish(chatId, one.id).catch((err) => console.error("returnFish failed", one, err))));
+  }
+
+  async giveBackJunk(chatId: number, junkId: number): Promise<void> {
+    await this.returnJunk(chatId, junkId).catch((err) => console.error("returnJunk failed", junkId, err));
+  }
+
+  // Gives back, after a sale or fence call threw, only the fish the sale didn't commit for (the call may have written its
+  // rows before failing). If the paid-for check itself fails, nothing goes back and it's logged: a stuck fish beats a fish
+  // sold twice.
+  async giveBackUnpaidFish(chatId: number, fish: { id: number }[]): Promise<void> {
+    try {
+      const paid = new Set(await this.paidFor(chatId, fish.map((one) => one.id)));
+      await this.giveBackFish(chatId, fish.filter((one) => !paid.has(one.id)));
+    } catch (err) {
+      console.error("paidFor failed, not giving fish back", fish, err);
+    }
+  }
+
+  async giveBackUnpaidJunk(chatId: number, junkId: number): Promise<void> {
+    try {
+      if ((await this.paidForJunk(chatId, [junkId])).length === 0) {
+        await this.giveBackJunk(chatId, junkId);
+      }
+    } catch (err) {
+      console.error("paidForJunk failed, not giving junk back", junkId, err);
+    }
   }
 
   throwBottle(
@@ -442,6 +565,108 @@ export class StorageService {
     return this.fishingStub(chatId).anglerStatus(userId);
   }
 
+  getHeldJunk(chatId: number, userId: number): Promise<HeldJunk[]> {
+    return this.fishingStub(chatId).heldJunk(userId);
+  }
+
+  takeJunk(chatId: number, userId: number, junkId: number, use: "donated" | "sold"): Promise<TakeJunkResult> {
+    return this.fishingStub(chatId).takeJunk(userId, junkId, use);
+  }
+
+  returnJunk(chatId: number, junkId: number): Promise<void> {
+    return this.fishingStub(chatId).returnJunk(junkId);
+  }
+
+  getSpeciesRecords(chatId: number): Promise<SpeciesRecord[]> {
+    return this.fishingStub(chatId).speciesRecords();
+  }
+
+  getSpeciesSeen(chatId: number): Promise<{ species: string; caught: number }[]> {
+    return this.fishingStub(chatId).speciesSeen();
+  }
+
+  getAnglersFishedToday(chatId: number): Promise<number[]> {
+    return this.fishingStub(chatId).anglersFishedToday();
+  }
+
+  getFishingAwardSummary(chatId: number): Promise<{ fishing: StatRow[]; bottles: StatRow[] }> {
+    return this.fishingStub(chatId).awardSummary();
+  }
+
+  getFirstCatches(chatId: number, wanted: { awardId: string; first: FirstCatch }[]): Promise<HonorRow[]> {
+    return this.fishingStub(chatId).firstCatches(wanted);
+  }
+
+  getBiggestCatchBetween(chatId: number, from: string, to: string) {
+    return this.fishingStub(chatId).biggestCatchBetween(from, to);
+  }
+
+  // The game warden (see warden.ts, which is the Worker glue around these).
+  wardenHears(
+    chatId: number,
+    input: {
+      userId: number;
+      firstName: string;
+      trigger: WardenTriggerKey;
+      replyTo: { messageId: number; threadId: number | null } | null;
+    }
+  ): Promise<WardenHearing> {
+    return this.fishingStub(chatId).wardenHears({ ...input, chatId });
+  }
+
+  recordArrestMessage(chatId: number, arrestId: number, messageId: number, threadId: number | null): Promise<void> {
+    return this.fishingStub(chatId).recordArrestMessage(arrestId, messageId, threadId);
+  }
+
+  resolveArrest(chatId: number, input: { arrestId: number; userId: number; choice: "pay" | "run" | "default" }): Promise<ResolveArrestResult> {
+    return this.fishingStub(chatId).resolveArrest(input);
+  }
+
+  getWardenView(chatId: number, userId: number): Promise<WardenView> {
+    return this.fishingStub(chatId).wardenView(userId);
+  }
+
+  addMustache(chatId: number, userId: number, messages: number): Promise<number> {
+    return this.fishingStub(chatId).addMustache(userId, messages);
+  }
+
+  takeWardenNotices(chatId: number, userId: number): Promise<WardenNoticeRow[]> {
+    return this.fishingStub(chatId).takeNotices(userId);
+  }
+
+  addWardenNotice(chatId: number, userId: number, kind: WardenNoticeKind, amount: number | null): Promise<void> {
+    return this.fishingStub(chatId).addNotice(userId, kind, amount);
+  }
+
+  // The tip line (see Fishing.tip). A correct tip's reward is payTipReward, on the Store DO.
+  tipWarden(chatId: number, input: { tipsterId: number; tipsterName: string; targetId: number }): Promise<TipResult> {
+    return this.fishingStub(chatId).tip({ ...input, chatId });
+  }
+
+  // For the museum: the live 🦹 Most Wanted title's holder (see liveTitles in museum-events.ts), the 🚨 Crime blotter, and
+  // the 🗄️ Evidence room.
+  getMostWanted(chatId: number): Promise<MostWanted | null> {
+    return this.fishingStub(chatId).mostWanted();
+  }
+
+  getCrimeBlotter(chatId: number, month: string): Promise<CrimeBlotter> {
+    return this.fishingStub(chatId).crimeBlotter(month);
+  }
+
+  // The month's 🦹 Public Enemy ("2026-10"), for the museum's monthly awards.
+  getPublicEnemy(chatId: number, month: string) {
+    return this.fishingStub(chatId).publicEnemyOf(month);
+  }
+
+  // Beans collected in fines, in a span of epoch seconds and all time (the blotter's).
+  getFinesCollected(chatId: number, fromSec: number, toSec: number) {
+    return this.storeStub(chatId).finesCollected(fromSec, toSec);
+  }
+
+  getEvidenceRoom(chatId: number, limit: number): Promise<EvidenceEntry[]> {
+    return this.fishingStub(chatId).evidenceRoom(limit);
+  }
+
   private fishingStub(chatId: number) {
     return this.fishingNs.get(this.fishingNs.idFromName(`fishing_${chatId}`));
   }
@@ -450,16 +675,31 @@ export class StorageService {
     return this.storeStub(chatId).card(chatId);
   }
 
-  quoteFish(chatId: number, fish: { species: string; weight: number }): Promise<number> {
-    return this.storeStub(chatId).quoteFish(chatId, fish);
+  quoteFish(chatId: number, userId: number, fish: PricedFish, venue: SaleVenue): Promise<number> {
+    return this.storeStub(chatId).quoteFish(chatId, userId, fish, venue);
   }
 
-  quoteFishes(chatId: number, fish: { species: string; weight: number }[]): Promise<number[]> {
-    return this.storeStub(chatId).quoteFishes(chatId, fish);
+  quoteFishes(chatId: number, userId: number, fish: PricedFish[], venue: SaleVenue): Promise<number[]> {
+    return this.storeStub(chatId).quoteFishes(chatId, userId, fish, venue);
   }
 
-  sellFish(chatId: number, input: { userId: number; firstName: string; fish: HeldFish; bonus?: number }): Promise<StoreSaleResult> {
+  getFishFreshness(chatId: number, userId: number, caughtAts: number[]): Promise<FishFreshness[]> {
+    return this.storeStub(chatId).freshness(userId, caughtAts);
+  }
+
+  getCoolerLog(chatId: number, userId: number): Promise<CoolerStep[]> {
+    return this.storeStub(chatId).coolerLog(userId);
+  }
+
+  sellFish(
+    chatId: number,
+    input: { userId: number; firstName: string; fish: HeldFish; bonus?: number; venue: SaleVenue }
+  ): Promise<StoreSaleResult> {
     return this.storeStub(chatId).sellFish({ ...input, chatId });
+  }
+
+  getFenceDemand(chatId: number): Promise<number> {
+    return this.storeStub(chatId).fenceDemand();
   }
 
   getWallet(chatId: number, userId: number): Promise<{ balance: number; gear: AnglerGear }> {
@@ -468,10 +708,6 @@ export class StorageService {
 
   getGear(chatId: number, userId: number): Promise<AnglerGear> {
     return this.storeStub(chatId).gear(userId);
-  }
-
-  useWorm(chatId: number, userId: number): Promise<void> {
-    return this.storeStub(chatId).useWorm(userId);
   }
 
   tapStoreGear(chatId: number, input: { userId: number; firstName: string; item: StoreItem }): Promise<StoreTapResult> {
@@ -493,12 +729,12 @@ export class StorageService {
     return this.storeStub(chatId).refund(input);
   }
 
-  buyTideChart(chatId: number, input: { userId: number; firstName: string }): Promise<TideChartBuyResult> {
-    return this.storeStub(chatId).buyTideChart({ ...input, chatId });
-  }
-
   getChartUntil(chatId: number, userId: number): Promise<number | null> {
     return this.storeStub(chatId).chartUntil(userId);
+  }
+
+  recordStoreActivity(chatId: number, input: StoreActivityInput): Promise<void> {
+    return this.storeStub(chatId).recordStoreActivity(input);
   }
 
   recordStoreCard(chatId: number, messageId: number, threadId: number | null): Promise<void> {
@@ -507,6 +743,68 @@ export class StorageService {
 
   getLatestStoreCard(chatId: number): Promise<{ messageId: number; threadId: number | null } | null> {
     return this.storeStub(chatId).latestCard();
+  }
+
+  recordPetCard(chatId: number, card: { messageId: number; threadId: number | null; petId: number | null }): Promise<void> {
+    return this.petStub(chatId).recordCard(card);
+  }
+
+  getLatestPetCard(chatId: number): Promise<{ messageId: number; threadId: number | null; petId: number | null } | null> {
+    return this.petStub(chatId).latestCard();
+  }
+
+  getStorePerkPrices(chatId: number): Promise<StorePerkPrices> {
+    return this.storeStub(chatId).perkPrices();
+  }
+
+  setStorePerks(chatId: number, perks: PerkKey[]): Promise<void> {
+    return this.storeStub(chatId).setPerks(perks);
+  }
+
+  sellJunk(chatId: number, input: { userId: number; firstName: string; junkId: number; item: string }): Promise<JunkSaleResult> {
+    return this.storeStub(chatId).sellJunk(input);
+  }
+
+  getStoreAwardSummary(chatId: number): Promise<StatRow[]> {
+    return this.storeStub(chatId).awardSummary();
+  }
+
+  // The warden's fines, from the wallet only (see Store.collectFine).
+  collectFine(
+    chatId: number,
+    input: { userId: number; firstName: string; reason: FineReason; refId: number; base: FineBase }
+  ): Promise<StoreFineResult> {
+    return this.storeStub(chatId).collectFine(input);
+  }
+
+  // The impound lot (see Store.impound): a bust tows all of someone's gear. priors: the bust's p.
+  impoundGear(chatId: number, input: { userId: number; arrestId: number; priors: number }): Promise<StoreImpoundResult> {
+    return this.storeStub(chatId).impound(input);
+  }
+
+  // The store page's release (see Store.releaseImpound), and the owner's /pardon's free one (see Store.pardonImpound).
+  releaseImpound(chatId: number, input: { userId: number; firstName: string }): Promise<StoreReleaseResult> {
+    return this.storeStub(chatId).releaseImpound(input);
+  }
+
+  pardonImpound(chatId: number, userId: number): Promise<boolean> {
+    return this.storeStub(chatId).pardonImpound(userId);
+  }
+
+  getImpound(chatId: number, userId: number) {
+    return this.storeStub(chatId).impoundView(userId);
+  }
+
+  // The Worker's word that an arrest's or a false report's fine (and bounties) went through, so the DO stops retrying.
+  markFineDone(chatId: number, kind: "arrest" | "tip", id: number): Promise<void> {
+    return this.fishingStub(chatId).markFineDone(kind, id);
+  }
+
+  payTipReward(
+    chatId: number,
+    input: { userId: number; firstName: string; tipId: number; amount: number }
+  ): Promise<{ paid: boolean; balance: number }> {
+    return this.storeStub(chatId).payTipReward(input);
   }
 
   private storeStub(chatId: number) {
@@ -521,6 +819,26 @@ export class StorageService {
     return this.petStub(chatId).adopt(input);
   }
 
+  beginPetReveal(chatId: number, input: Parameters<Pet["beginReveal"]>[0]): Promise<PetRevealStart> {
+    return this.petStub(chatId).beginReveal(input);
+  }
+
+  setPetRevealMessage(chatId: number, input: Parameters<Pet["setRevealMessage"]>[0]): Promise<void> {
+    return this.petStub(chatId).setRevealMessage(input);
+  }
+
+  passPetReveal(chatId: number, userId: number): Promise<PetPassResult> {
+    return this.petStub(chatId).passReveal({ userId });
+  }
+
+  releasePetReveal(chatId: number, userId: number): Promise<void> {
+    return this.petStub(chatId).releaseReveal({ userId });
+  }
+
+  expirePetReveal(chatId: number): Promise<ExpiredReveal | null> {
+    return this.petStub(chatId).expireReveal();
+  }
+
   peekPet(chatId: number): Promise<PetPeek | null> {
     return this.petStub(chatId).peek();
   }
@@ -529,8 +847,50 @@ export class StorageService {
     return this.petStub(chatId).interact(input);
   }
 
-  tickPet(chatId: number, awake: boolean): Promise<PetTickResult> {
-    return this.petStub(chatId).tick(awake);
+  medicatePet(chatId: number, input: Parameters<Pet["medicate"]>[0]): Promise<PetMedicateResult> {
+    return this.petStub(chatId).medicate(input);
+  }
+
+  poisonPet(chatId: number, input: Parameters<Fishing["poison"]>[0]): Promise<void> {
+    return this.fishingStub(chatId).poison(input);
+  }
+
+  laceFish(chatId: number, userId: number, fishId: number): ReturnType<Fishing["lace"]> {
+    return this.fishingStub(chatId).lace(userId, fishId);
+  }
+
+  // The one buy path for goods the Store DO delivers: held goods (worms, medicine, rat poison) and the tide chart pass.
+  buyStoreItem(chatId: number, input: { userId: number; firstName: string; item: BuyableItemId }): Promise<BuyItemResult> {
+    return this.storeStub(chatId).buyItem({ chatId, ...input });
+  }
+
+  // The personal inventory, one look (see Store.inventory).
+  getInventory(chatId: number, userId: number): Promise<Partial<Record<StockItemId, InventoryRow>>> {
+    return this.storeStub(chatId).inventory(userId);
+  }
+
+  getItemCount(chatId: number, userId: number, item: StockItemId): Promise<number> {
+    return this.storeStub(chatId).itemCount(userId, item);
+  }
+
+  getItemLastBought(chatId: number, userId: number, item: StockItemId): Promise<number | null> {
+    return this.storeStub(chatId).itemLastBought(userId, item);
+  }
+
+  useStoreItem(chatId: number, userId: number, item: StockItemId): Promise<boolean> {
+    return this.storeStub(chatId).useItem(userId, item);
+  }
+
+  giveBackStoreItem(chatId: number, userId: number, item: StockItemId): Promise<void> {
+    return this.storeStub(chatId).giveItemBack(userId, item);
+  }
+
+  seizeStoreItems(chatId: number, userId: number, item: StockItemId): Promise<number> {
+    return this.storeStub(chatId).seizeItems(userId, item);
+  }
+
+  tickPet(chatId: number): Promise<PetTickResult> {
+    return this.petStub(chatId).tick();
   }
 
   freezePet(chatId: number): Promise<void> {
@@ -557,6 +917,10 @@ export class StorageService {
     return this.petStub(chatId).donateToFund(input);
   }
 
+  getPetAwardSummary(chatId: number): Promise<StatRow[]> {
+    return this.petStub(chatId).awardSummary();
+  }
+
   private petStub(chatId: number) {
     return this.petNs.get(this.petNs.idFromName(`pet_${chatId}`));
   }
@@ -567,5 +931,52 @@ export class StorageService {
 
   listPetChats(): Promise<number[]> {
     return this.petRegistryNs.get(this.petRegistryNs.idFromName("global")).list();
+  }
+
+  // The museum (see durable-objects/museum.ts). Recording events goes through museum-events.ts, which also runs the
+  // backfill and the monthly awards; these are the plain calls.
+  recordMuseumEvent(chatId: number, event: MuseumEvent): Promise<MuseumRecordResult> {
+    return this.museumStub(chatId).record(event);
+  }
+
+  getMuseumPending(chatId: number) {
+    return this.museumStub(chatId).pending();
+  }
+
+  backfillMuseum(chatId: number, parts: BackfillPart[]): Promise<BackfillResult> {
+    return this.museumStub(chatId).backfill(parts);
+  }
+
+  // Tells the museum its chat, for its monthly alarm (see Museum.arm).
+  armMuseum(chatId: number): Promise<void> {
+    return this.museumStub(chatId).arm(chatId);
+  }
+
+  donateToMuseum(chatId: number, input: Parameters<Museum["donate"]>[0]): Promise<DonateResult> {
+    return this.museumStub(chatId).donate(input);
+  }
+
+  getMuseumState(chatId: number, userId: number, view: MuseumView): Promise<MuseumState> {
+    return this.museumStub(chatId).state(userId, view);
+  }
+
+  getMuseumCases(chatId: number): Promise<MuseumCase[]> {
+    return this.museumStub(chatId).cases();
+  }
+
+  getTrophies(chatId: number, userId: number): Promise<{ firstName: string | null; trophies: TrophyEntry[] }> {
+    return this.museumStub(chatId).trophies(userId);
+  }
+
+  setMuseumFlair(chatId: number, userId: number, awardId: string | null, live: LiveTitle[]): Promise<boolean> {
+    return this.museumStub(chatId).setFlair(userId, awardId, live);
+  }
+
+  getMuseumFlair(chatId: number, userIds: number[], live: LiveTitle[]): Promise<Record<number, string>> {
+    return this.museumStub(chatId).flairFor(userIds, live);
+  }
+
+  private museumStub(chatId: number) {
+    return this.museumNs.get(this.museumNs.idFromName(`museum_${chatId}`));
   }
 }

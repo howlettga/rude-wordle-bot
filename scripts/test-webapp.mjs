@@ -106,6 +106,33 @@ check(
   `storeAppUrl builds the direct link (${storeAppUrl("rude_test_bot", base)})`
 );
 
+// Places: the bot no longer posts links to a place, but an old link still in a chat (good for a day) carries an optional
+// one-letter code inside the signed part. It still verifies, as the store.
+const legacyBody = `${chatPart}_${timePart}_m`;
+const legacySignature = createHmac("sha256", TOKEN).update(`store-link:${legacyBody}`).digest("base64url").slice(0, 16);
+const legacyResult = await verifyStoreLink(`${legacyBody}_${legacySignature}`, TOKEN, NOW);
+check(legacyResult.ok && legacyResult.chatId === -1001234567890, "an old link with a place code still verifies");
+check(PARAM.test(`${legacyBody}_${legacySignature}`), `an old place link stays within ${PARAM}`);
+const strippedTab = `${legacyBody.slice(0, -2)}_${legacySignature}`;
+check((await verifyStoreLink(strippedTab, TOKEN, NOW)).reason === "BAD_SIGNATURE", "removing the place breaks the signature");
+const addedTab = `${legacyBody}_${signature}`;
+check((await verifyStoreLink(addedTab, TOKEN, NOW)).reason === "BAD_SIGNATURE", "adding a place breaks the signature");
+check(
+  (await verifyStoreLink(`${legacyBody}x_${legacySignature}`, TOKEN, NOW)).reason === "MALFORMED",
+  "a two-letter place code is MALFORMED"
+);
+
+// Origin: a pet card's link says "pet", the /store card's says nothing and reads as "store". An old "_m" link is the store.
+const petParam = await signStoreLink(-1001234567890, NOW, TOKEN, "pet");
+const petResult = await verifyStoreLink(petParam, TOKEN, NOW);
+check(petResult.ok && petResult.origin === "pet" && petResult.chatId === -1001234567890, "a pet link round-trips with origin pet");
+check(PARAM.test(petParam), `a pet link stays within ${PARAM}`);
+const storeResult = await verifyStoreLink(base, TOKEN, NOW);
+check(storeResult.ok && storeResult.origin === "store", "a store link round-trips with origin store");
+check(legacyResult.ok && legacyResult.origin === "store", "an old _m link verifies as the store");
+const swappedOrigin = `${petParam.slice(0, petParam.lastIndexOf("_") - 1)}m${petParam.slice(petParam.lastIndexOf("_"))}`;
+check((await verifyStoreLink(swappedOrigin, TOKEN, NOW)).reason === "BAD_SIGNATURE", "changing the origin letter after signing gives BAD_SIGNATURE");
+
 // initData, signed the way Telegram describes: secret_key = HMAC_SHA256("WebAppData", token), then the hash
 // over every field but hash, key=value, sorted, joined by "\n". hashOver picks which fields go into the hash, so
 // a test can sign with the signature field included or left out.

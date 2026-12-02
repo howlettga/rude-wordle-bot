@@ -7,6 +7,13 @@
 // mornings don't always open the same way. Nothing is stored for it.
 import type { CatchHint, LakeTier } from "./fishing-math.js";
 
+// The refusals of a /fish with no cast left today (see FishingCastResult's ALREADY_FISHED reason). Packing up is public (its
+// line is posted), so "packed" leaks nothing; "done" covers the license's legal casts and the daily cap.
+export const ALREADY_FISHED_LINES = {
+  packed: "You already brought your boat back to the dock today. Come back tomorrow.",
+  done: "You already fished today. Come back tomorrow.",
+} as const;
+
 // The fallback flavor line when nothing more specific applies (see handleFish for which line wins), by how
 // many casts the chat has already made today (see lakeTier).
 export const LAKE_LINES: Record<LakeTier, string[]> = {

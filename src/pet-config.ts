@@ -37,15 +37,44 @@ export const PET_CONFIG = {
   STARVE_AFTER_EMPTY_HOURS: 24,
   RUN_AWAY_AFTER_MISERABLE_HOURS: 48,
 
-  // The hourly check's one warning ("it's dying": food at 0) only posts in this Eastern window (one due
-  // overnight waits until morning). Hunger and loneliness aren't posted on their own; the pet begs in
-  // people's /fish replies instead, below these levels (see petDesireLine in pet.ts).
-  WARN_FROM_HOUR_ET: 9,
-  WARN_UNTIL_HOUR_ET: 22,
+  // Status (see PET_STATUSES and pet-status.ts). A rotten fish makes the pet sick for SICK_HOURS from the feed; a
+  // poisoned pet starves POISONED_STARVE_HOURS after its food hits 0 instead of STARVE_AFTER_EMPTY_HOURS. Poison takes
+  // hold a random time POISON_ONSET_HOURS after the feed, and a pet younger than POISON_IMMUNE_HOURS can't be poisoned.
+  SICK_HOURS: 12,
+  POISONED_STARVE_HOURS: 4,
+  POISON_ONSET_HOURS: [1, 4],
+  POISON_IMMUNE_HOURS: 24,
+
+  // Nothing is posted about hunger or loneliness on its own; the pet begs in people's /fish replies
+  // instead, below these levels (see petDesireLine in pet.ts).
   HUNGRY_WARNING_AT: 25,
   STARVING_WARNING_AT: 10,
   MISERABLE_WARNING_AT: 15,
 } as const;
+
+// What the pet is, besides its meters. The status is never stored as a string: the Pet DO keeps two times (see
+// PetTimeline in pet-status.ts) and the status at any moment is worked out from them. Poisoned beats sick. Each status
+// scales the food and mood drain, what a meal adds, and how long the pet lasts at 0 food. The card shows cardLabel,
+// the same "🤢 Sick" for sick and poisoned, so nobody can tell poison from a bad fish. Ids are stored: never rename.
+export type PetStatusId = "healthy" | "sick" | "poisoned";
+export interface PetStatusDef {
+  emoji: string;
+  cardLabel: string | null; // "🤢 Sick" for sick AND poisoned; null for healthy
+  foodDrain: number; // × the food rate
+  moodDrain: number; // × the mood rate (both its pieces, fed and hungry)
+  meal: number; // × what a feed adds
+  starveAfterEmptyHours: number;
+}
+export const PET_STATUSES: Record<PetStatusId, PetStatusDef> = {
+  healthy: { emoji: "😊", cardLabel: null, foodDrain: 1, moodDrain: 1, meal: 1, starveAfterEmptyHours: PET_CONFIG.STARVE_AFTER_EMPTY_HOURS },
+  sick: { emoji: "🤢", cardLabel: "🤢 Sick", foodDrain: 2, moodDrain: 1.5, meal: 1, starveAfterEmptyHours: PET_CONFIG.STARVE_AFTER_EMPTY_HOURS },
+  poisoned: { emoji: "☠️", cardLabel: "🤢 Sick", foodDrain: 4, moodDrain: 2, meal: 0.5, starveAfterEmptyHours: PET_CONFIG.POISONED_STARVE_HOURS },
+};
+
+// Everything the status math reads, passed in as one argument so pet-status.ts has no runtime imports (Node tests it
+// with its own rules). pet-math.ts binds this one.
+export type PetRules = { config: typeof PET_CONFIG; statuses: typeof PET_STATUSES };
+export const PET_RULES: PetRules = { config: PET_CONFIG, statuses: PET_STATUSES };
 
 // The pet fund (store page): the chat pools beans for room for another pet. Every chat starts with one
 // slot (how many pets can be alive at once), and each goal reached unlocks one more, up to MAX_PET_SLOTS.

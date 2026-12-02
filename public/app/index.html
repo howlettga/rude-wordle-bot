@@ -4,140 +4,297 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <title>General Store</title>
+    <title>The Lake</title>
     <!-- Telegram's Mini App script: sets window.Telegram.WebApp and the --tg-theme-* CSS variables. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="app.css?v=d14159d4d7" />
   </head>
   <body>
     <main id="app" class="app">
-      <header class="header">
-        <h1 class="title">🏪 General Store <span class="mock-tag" id="mock-tag" hidden>Mock data</span></h1>
-        <p class="who" id="who" hidden></p>
-        <div class="stats" id="stats" hidden>
-          <div class="stat">
-            <span class="stat-label">Your beans</span>
-            <span class="stat-value" id="balance"></span>
-          </div>
-          <div class="stat">
-            <span class="stat-label">Market price</span>
-            <span class="stat-value" id="price"></span>
-            <span class="stat-note" id="price-change"></span>
-          </div>
-        </div>
-        <p class="demand" id="demand" hidden></p>
-      </header>
+      <!-- The app's frame, the same in every place: who you are, then a pill for each place this chat has
+           (see PLACES in app.js). Each place below has its own header. -->
+      <div class="topbar" id="topbar" hidden>
+        <span class="who" id="who"></span>
+        <span class="mock-tag" id="mock-tag" hidden>Mock data</span>
+      </div>
+      <nav class="places" id="places" role="tablist" aria-label="Places" hidden></nav>
 
-      <!-- Loading, error, and "fishing is off" messages. -->
+      <!-- Loading and session errors, before there's a place to show. -->
       <section class="message" id="message" hidden>
         <p class="message-text" id="message-text"></p>
         <button type="button" class="retry" id="retry" hidden>Try again</button>
       </section>
 
-      <div id="store" hidden>
-        <!-- Hidden unless the state has a sale (about 1 day in 10): everything you can buy is marked down. Selling fish and
-             the pet fund aren't. -->
-        <p class="sale-banner" id="sale-banner" hidden>
-          <span class="sale-emoji" aria-hidden="true">🏷️</span>
-          <span class="sale-text"><strong class="sale-lead">Sale today:</strong> <span id="sale-discount"></span></span>
-        </p>
+      <!-- 🏪 The General Store. -->
+      <div class="place" id="place-store" role="tabpanel" aria-labelledby="store-title" hidden>
+        <header class="place-header">
+          <h1 class="title" id="store-title">🏪 General Store</h1>
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-label">Your beans</span>
+              <span class="stat-value" id="balance"></span>
+            </div>
+            <div class="stat" id="price-stat">
+              <span class="stat-label">Market price</span>
+              <span class="stat-value" id="price"></span>
+              <span class="stat-note" id="price-change"></span>
+            </div>
+          </div>
+          <p class="demand" id="demand" hidden></p>
+          <!-- When the next fishing day starts (sunrise where the chat fishes), in the viewer's own time, with a countdown.
+               While the warden is watching you, the hot line instead. -->
+          <p class="dawn" id="dawn" hidden></p>
+          <!-- The viewer's own status lines (license suspended, feeding banned), while they apply: right under the sunrise line,
+               red like the warden's hot line. -->
+          <ul class="status-lines" id="status-lines" hidden></ul>
+          <!-- The warden's one-time notices (trail lost, a tip's reward, ...), kept while the page is open. -->
+          <ul class="warden-notices" id="warden-notices" hidden></ul>
+        </header>
+        <p class="message place-message" id="store-off" hidden>Fishing is off in this chat, so there's nothing to sell or buy.</p>
 
-        <!-- Hidden unless the player owns an active tide chart (the state only carries the forecast when they do). Seven
-             day columns, then their spot and the lake, then how long the chart lasts. -->
-        <section class="section" id="chart-section" aria-labelledby="chart-heading" hidden>
-          <h2 class="section-title" id="chart-heading">🗺️ Tide chart</h2>
-          <div class="chart">
-            <ol class="tides" id="chart-days" aria-label="This week's tides"></ol>
-            <div class="chart-facts">
-              <div class="chart-fact">
-                <span class="chart-fact-label">Your spot</span>
-                <div
-                  class="spot-meter"
-                  id="spot-meter"
-                  role="meter"
-                  aria-label="How rested your spot is"
-                  aria-valuemin="0"
-                  aria-valuemax="4"
-                >
-                  <span class="spot-square"></span><span class="spot-square"></span>
-                  <span class="spot-square"></span><span class="spot-square"></span>
+        <div id="store" hidden>
+          <!-- Hidden unless the state has a sale (about 1 day in 10): everything you can buy is marked down. Selling fish and
+               the pet fund aren't. -->
+          <p class="sale-banner" id="sale-banner" hidden>
+            <span class="sale-emoji" aria-hidden="true">🏷️</span>
+            <span class="sale-text"><strong class="sale-lead">Sale today:</strong> <span id="sale-discount"></span></span>
+          </p>
+
+          <!-- Hidden unless the player owns an active tide chart (the state only carries the forecast when they do). Seven
+               day columns, then their spot and the lake, then how long the chart lasts. -->
+          <section class="section" id="chart-section" aria-labelledby="chart-heading" hidden>
+            <h2 class="section-title" id="chart-heading">🗺️ Tide chart</h2>
+            <div class="chart">
+              <ol class="tides" id="chart-days" aria-label="This week's tides"></ol>
+              <div class="chart-facts">
+                <div class="chart-fact">
+                  <span class="chart-fact-label">Your spot</span>
+                  <div
+                    class="spot-meter"
+                    id="spot-meter"
+                    role="meter"
+                    aria-label="How rested your spot is"
+                    aria-valuemin="0"
+                    aria-valuemax="4"
+                  >
+                    <span class="spot-square"></span><span class="spot-square"></span>
+                    <span class="spot-square"></span><span class="spot-square"></span>
+                  </div>
+                  <span class="chart-fact-value" id="spot-label"></span>
+                  <span class="chart-fact-note" id="spot-rested" hidden></span>
                 </div>
-                <span class="chart-fact-value" id="spot-label"></span>
-                <span class="chart-fact-note" id="spot-rested" hidden></span>
+                <div class="chart-fact">
+                  <span class="chart-fact-label">The lake</span>
+                  <span class="chart-fact-value" id="lake-label"></span>
+                </div>
               </div>
-              <div class="chart-fact">
-                <span class="chart-fact-label">The lake</span>
-                <span class="chart-fact-value" id="lake-label"></span>
+              <p class="chart-footer" id="chart-left"></p>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="bucket-heading">
+            <h2 class="section-title" id="bucket-heading">🪣 Bucket <span class="count" id="bucket-count"></span></h2>
+            <ul class="list" id="bucket"></ul>
+            <p class="empty" id="bucket-empty" hidden>Your bucket's empty. Go /fish.</p>
+          </section>
+
+          <section class="section" aria-labelledby="gear-heading">
+            <h2 class="section-title" id="gear-heading">🧰 Gear</h2>
+            <ul class="list" id="gear"></ul>
+          </section>
+
+          <!-- The General Store's goods (state.items with place "store": worms, the tide chart, medicine). Hidden when there are none. -->
+          <section class="section" id="store-goods-section" aria-labelledby="store-goods-heading" hidden>
+            <h2 class="section-title" id="store-goods-heading">🧳 Goods</h2>
+            <ul class="list" id="store-goods"></ul>
+          </section>
+
+          <!-- Hidden until the state has a petFund block (it's null with the pet feature off). Once every slot is
+               unlocked, only the "Every pet slot is unlocked." line shows. -->
+          <section class="section" id="fund-section" aria-labelledby="fund-heading" hidden>
+            <h2 class="section-title" id="fund-heading">🐾 Pet fund</h2>
+            <div class="compose" id="fund-box">
+              <div class="fund-open" id="fund-open">
+                <div class="fund-bar" id="fund-bar" role="progressbar" aria-labelledby="fund-progress" aria-valuemin="0">
+                  <div class="fund-fill" id="fund-fill"></div>
+                </div>
+                <p class="fund-progress" id="fund-progress"></p>
+                <p class="fund-slots" id="fund-slots"></p>
+                <div class="chips fund-chips" id="fund-amounts" role="group" aria-label="How much to chip in"></div>
+              </div>
+              <p class="fund-done" id="fund-done" hidden>Every pet slot is unlocked.</p>
+            </div>
+          </section>
+
+          <!-- Hidden until the state has a bottles block. The distance options sit above the note, so they stay in view
+               while the on-screen keyboard is up, and the counter sits inside the note's box for the same reason. -->
+          <section class="section" id="bottle-section" aria-labelledby="bottle-heading" hidden>
+            <h2 class="section-title" id="bottle-heading">🍾 Message in a bottle <span class="count" id="bottle-price"></span></h2>
+            <div class="compose" id="bottle-compose">
+              <p class="compose-intro">
+                Write a note and throw it out to sea. No one will know it was you.
+              </p>
+              <p class="compose-limit" id="bottle-limit" hidden>
+                Too many of your bottles are out there already. Wait till someone finds one.
+              </p>
+              <div class="chips" id="bottle-distances" role="group" aria-label="How far to throw it"></div>
+              <div class="note-box">
+                <textarea
+                  class="note"
+                  id="bottle-text"
+                  rows="3"
+                  maxlength="200"
+                  placeholder="Your note…"
+                  aria-label="Your note"
+                  aria-describedby="bottle-meter"
+                ></textarea>
+                <div class="note-meter" id="bottle-meter">
+                  <span class="note-lines" id="bottle-lines" aria-live="polite"></span>
+                  <span class="note-count" id="bottle-count">0/200</span>
+                </div>
               </div>
             </div>
-            <p class="chart-footer" id="chart-left"></p>
-          </div>
-        </section>
+          </section>
 
-        <section class="section" aria-labelledby="bucket-heading">
-          <h2 class="section-title" id="bucket-heading">🪣 Bucket <span class="count" id="bucket-count"></span></h2>
-          <ul class="list" id="bucket"></ul>
-          <p class="empty" id="bucket-empty" hidden>Your bucket's empty. Go /fish.</p>
-          <p class="bucket-note" id="bucket-old" hidden>Some of these have been in there a while.</p>
-        </section>
-
-        <section class="section" aria-labelledby="gear-heading">
-          <h2 class="section-title" id="gear-heading">🧰 Gear</h2>
-          <ul class="list" id="gear"></ul>
-        </section>
-
-        <section class="section" aria-labelledby="worms-heading">
-          <h2 class="section-title" id="worms-heading">🪱 Worms <span class="count" id="worms-count"></span></h2>
-          <ul class="list" id="worms"></ul>
-        </section>
-
-        <!-- Hidden until the state has a petFund block (it's null with the pet feature off). Once every slot is
-             unlocked, only the "Every pet slot is unlocked." line shows. -->
-        <section class="section" id="fund-section" aria-labelledby="fund-heading" hidden>
-          <h2 class="section-title" id="fund-heading">🐾 Pet fund</h2>
-          <div class="compose" id="fund-box">
-            <div class="fund-open" id="fund-open">
-              <div class="fund-bar" id="fund-bar" role="progressbar" aria-labelledby="fund-progress" aria-valuemin="0">
-                <div class="fund-fill" id="fund-fill"></div>
-              </div>
-              <p class="fund-progress" id="fund-progress"></p>
-              <p class="fund-slots" id="fund-slots"></p>
-              <div class="chips fund-chips" id="fund-amounts" role="group" aria-label="How much to chip in"></div>
+          <!-- 📞 The tip line (docs/poaching-execution.md, slice 5). Hidden until the state has a tipLine block (it's null
+               with poaching off), then shown to everyone. A dropdown of the people on the leaderboard but you (those who fished today first); picking one
+               makes the bottom button call it in. Once you've called today (or before you've caught anything), the
+               dropdown goes and a line says why. The answer is the server's, and the same whoever you pick. -->
+          <section class="section" id="tip-section" aria-labelledby="tip-heading" hidden>
+            <h2 class="section-title" id="tip-heading">📞 Call the warden</h2>
+            <div class="compose" id="tip-box">
+              <p class="compose-intro">
+                Seen someone up to no good? Leave the warden an anonymous tip. One call a day.
+              </p>
+              <p class="tip-closed" id="tip-closed" hidden></p>
+              <select class="tip-select" id="tip-candidates" aria-label="Who to call in a tip on"></select>
             </div>
-            <p class="fund-done" id="fund-done" hidden>Every pet slot is unlocked.</p>
-          </div>
-        </section>
+          </section>
+        </div>
+      </div>
 
-        <!-- Hidden until the state has a bottles block. The distance options sit above the note, so they stay in view
-             while the on-screen keyboard is up, and the counter sits inside the note's box for the same reason. -->
-        <section class="section" id="bottle-section" aria-labelledby="bottle-heading" hidden>
-          <h2 class="section-title" id="bottle-heading">🍾 Message in a bottle <span class="count" id="bottle-price"></span></h2>
-          <div class="compose" id="bottle-compose">
-            <p class="compose-intro">
-              Write a note and throw it out to sea. No one will know it was you.
-            </p>
-            <p class="compose-limit" id="bottle-limit" hidden>
-              Too many of your bottles are out there already. Wait till someone finds one.
-            </p>
-            <div class="chips" id="bottle-distances" role="group" aria-label="How far to throw it"></div>
-            <div class="note-box">
-              <textarea
-                class="note"
-                id="bottle-text"
-                rows="3"
-                maxlength="200"
-                placeholder="Your note…"
-                aria-label="Your note"
-                aria-describedby="bottle-meter"
-              ></textarea>
-              <div class="note-meter" id="bottle-meter">
-                <span class="note-lines" id="bottle-lines" aria-live="polite"></span>
-                <span class="note-count" id="bottle-count">0/200</span>
-              </div>
+      <!-- 🏛️ The Museum (see docs/museum-plan.md). Tapping a trophy, a case, or a piece of junk selects it, and the bottom
+           button pins the trophy or makes the donation, like the store's rows. -->
+      <div class="place" id="place-museum" role="tabpanel" aria-labelledby="museum-title" hidden>
+        <header class="place-header">
+          <h1 class="title" id="museum-title">🏛️ Museum</h1>
+        </header>
+
+        <!-- Shown until the Museum's data arrives (GET /app/api/museum), or the error when it didn't. -->
+        <p class="empty" id="museum-loading" role="status" hidden>Loading…</p>
+
+        <!-- The Museum's three tabs (MUSEUM_TABS in app.js): only the selected one's panel shows. -->
+        <div class="subtabs" id="museum-tabs"></div>
+
+        <div id="museum-tab-trophies">
+          <!-- Titles you hold right now (the server only sends those: a title is a mystery until you have one). Hidden when
+               you hold none. Tap one to pin its emoji. -->
+          <section class="section" id="titles-section" aria-labelledby="titles-heading" hidden>
+            <h2 class="section-title" id="titles-heading">👑 Titles</h2>
+            <p class="section-sub" id="title-detail" aria-live="polite"></p>
+            <ul class="tiles titles-grid" id="titles"></ul>
+          </section>
+
+          <section class="section" aria-labelledby="trophies-heading">
+            <h2 class="section-title" id="trophies-heading">🏅 Your trophies <span class="count" id="trophies-count"></span></h2>
+            <!-- How to earn the selected trophy, or a hint to tap one. -->
+            <p class="section-sub" id="trophy-detail" aria-live="polite"></p>
+            <ul class="tiles" id="trophies"></ul>
+            <!-- Only when there are more than TROPHIES_SHOWN: shows every trophy, and back. -->
+            <button type="button" class="more" id="trophies-more" hidden></button>
+          </section>
+
+          <!-- 🦹 Lawless trophies, their own group after the rest. Only a viewer who has unlocked the Black Market gets them
+               (the server sends them to nobody else), so it's hidden when there are none. They never pin. -->
+          <section class="section" id="lawless-section" aria-labelledby="lawless-heading" hidden>
+            <h2 class="section-title" id="lawless-heading">🦹 Lawless <span class="count" id="lawless-count"></span></h2>
+            <p class="section-sub" id="lawless-detail" aria-live="polite"></p>
+            <ul class="tiles" id="lawless"></ul>
+            <button type="button" class="more" id="lawless-more" hidden></button>
+          </section>
+        </div>
+
+        <div id="museum-tab-leaderboard" hidden>
+          <section class="section" id="leaderboard-section" aria-labelledby="leaderboard-heading" hidden>
+            <h2 class="section-title" id="leaderboard-heading">🎣 Leaderboard <span class="count" id="leaderboard-window"></span></h2>
+            <ul class="list" id="leaderboard"></ul>
+            <p class="empty" id="leaderboard-empty" hidden>Nobody's caught anything yet.</p>
+          </section>
+
+          <section class="section" id="records-section" aria-labelledby="records-heading" hidden>
+            <h2 class="section-title" id="records-heading">📏 Record wall <span class="count" id="records-count"></span></h2>
+            <ul class="list" id="records"></ul>
+            <!-- Only when there are more than RECORDS_SHOWN: expands the wall to every record, and back. -->
+            <button type="button" class="more" id="records-more" hidden></button>
+          </section>
+
+          <!-- 🚨 The crime blotter: anonymous chat-wide totals, this month and all time, and last month's Public Enemy
+               (never a name). Hidden with poaching off, or while there's nothing to report. -->
+          <section class="section" id="blotter-section" aria-labelledby="blotter-heading" hidden>
+            <h2 class="section-title" id="blotter-heading">🚨 Crime blotter</h2>
+            <p class="section-sub">Anonymous, chat-wide totals.</p>
+            <ul class="list" id="blotter"></ul>
+            <p class="section-sub" id="blotter-enemy" hidden></p>
+          </section>
+
+          <!-- 🗄️ Fish the warden seized, newest first, with who they were seized from. Hidden when empty. -->
+          <section class="section" id="evidence-section" aria-labelledby="evidence-heading" hidden>
+            <h2 class="section-title" id="evidence-heading">🗄️ Evidence room <span class="count" id="evidence-count"></span></h2>
+            <ul class="list" id="evidence"></ul>
+            <button type="button" class="more" id="evidence-more" hidden></button>
+          </section>
+        </div>
+
+        <div id="museum-tab-collections" hidden>
+          <section class="section" aria-labelledby="collections-heading">
+            <h2 class="section-title" id="collections-heading">🏛️ Collections <span class="count" id="collections-count"></span></h2>
+            <p class="bucket-note" id="donate-off" hidden>Fishing is off in this chat, so the museum isn't taking donations.</p>
+            <div class="collections" id="collections"></div>
+          </section>
+
+          <section class="section" id="junk-section" aria-labelledby="junk-heading" hidden>
+            <h2 class="section-title" id="junk-heading">🗑️ Junk drawer <span class="count" id="junk-count"></span></h2>
+            <ul class="list" id="junk"></ul>
+          </section>
+
+          <section class="section" id="guide-section" aria-labelledby="guide-heading" hidden>
+            <h2 class="section-title" id="guide-heading">📖 Field guide <span class="count" id="guide-count"></span></h2>
+            <ul class="tiles guide" id="guide"></ul>
+          </section>
+        </div>
+      </div>
+
+      <!-- 🕶️ The Black Market (see docs/poaching-execution.md, slice 4). Only for a viewer who has unlocked it: nobody
+           else gets a pill, and a link to it opens the store. Tapping a Stash fish opens its chips (fence it, feed it to a
+           pet) under it, and the bottom button does the picked one. One row under the list fences the whole Stash. -->
+      <div class="place" id="place-black_market" role="tabpanel" aria-labelledby="market-title" hidden>
+        <header class="place-header">
+          <h1 class="title" id="market-title">🕶️ Black Market</h1>
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-label">Your beans</span>
+              <span class="stat-value" id="market-balance"></span>
             </div>
           </div>
+          <!-- The warden's hot line, while you're being watched. -->
+          <p class="dawn hot" id="market-hot" hidden></p>
+          <!-- The server's words about the fence today ("The fence is eager to move these."). -->
+          <ul class="warden-notices" id="market-lines" hidden></ul>
+        </header>
+
+        <section class="section" aria-labelledby="stash-heading">
+          <h2 class="section-title" id="stash-heading">🌙 Stash <span class="count" id="stash-count"></span></h2>
+          <ul class="list" id="stash"></ul>
+          <p class="empty" id="stash-empty" hidden>Nothing to move.</p>
+        </section>
+
+        <section class="section" id="goods-section" aria-labelledby="goods-heading" hidden>
+          <h2 class="section-title" id="goods-heading">🧳 Goods</h2>
+          <ul class="list" id="goods"></ul>
         </section>
       </div>
+      <!-- Which build this is (the script's content hash), to tell a stale cached page from a new one. -->
+      <p class="build" id="build" hidden></p>
     </main>
 
     <!-- Short confirmations and errors after a sale or purchase. -->
@@ -148,6 +305,6 @@
       <button type="button" class="mock-main" id="mock-main"></button>
     </div>
 
-    <script src="app.js"></script>
+    <script src="app.js?v=a977098b18"></script>
   </body>
 </html>

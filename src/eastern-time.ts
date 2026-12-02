@@ -56,15 +56,31 @@ export function easternToUtc(year: number, month: number, day: number, hour: num
   return new Date(wallClockAsUtc - easternOffsetMs(new Date(guess)));
 }
 
+// The Eastern clock the awake window counts in (awakeWindow in awake-hours.ts takes it as an argument, so that module stays
+// free of runtime imports). Checked structurally against EasternClock where it's used.
+export const EASTERN_CLOCK = { parts: easternParts, toUtc: easternToUtc };
+
 // SQLite's own datetime() format ("YYYY-MM-DD HH:MM:SS", UTC), so results compare correctly as plain
 // strings against created_at/expires_at columns.
 export function toSqliteDatetime(date: Date): string {
   return date.toISOString().slice(0, 19).replace("T", " ");
 }
 
+// The Eastern calendar month of an epoch-seconds time, as "2026-11".
+export function easternMonth(epochSec: number): string {
+  const { year, month } = easternParts(new Date(epochSec * 1000));
+  return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+// The UTC span of an Eastern calendar month ("2026-11"): from (inclusive) to the start of the next month (exclusive).
+export function easternMonthRange(month: string): { from: Date; to: Date } {
+  const [year, m] = month.split("-").map(Number) as [number, number];
+  return { from: easternToUtc(year, m, 1, 0), to: m === 12 ? easternToUtc(year + 1, 1, 1, 0) : easternToUtc(year, m + 1, 1, 0) };
+}
+
 // Human-readable Eastern times for messages, from epoch seconds. One set of formatters so every reply reads the same.
 const EASTERN_DATE = new Intl.DateTimeFormat("en-US", { timeZone: EASTERN, month: "short", day: "numeric" });
-const EASTERN_CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: EASTERN, hour: "numeric", minute: "2-digit" });
+const EASTERN_TIME_OF_DAY = new Intl.DateTimeFormat("en-US", { timeZone: EASTERN, hour: "numeric", minute: "2-digit" });
 const EASTERN_DATE_TIME = new Intl.DateTimeFormat("en-US", {
   timeZone: EASTERN,
   month: "short",
@@ -80,7 +96,7 @@ export function formatEasternDate(epochSec: number): string {
 
 // "7:03 AM"
 export function formatEasternClock(epochSec: number): string {
-  return EASTERN_CLOCK.format(new Date(epochSec * 1000));
+  return EASTERN_TIME_OF_DAY.format(new Date(epochSec * 1000));
 }
 
 // "Nov 26, 3:42 PM"

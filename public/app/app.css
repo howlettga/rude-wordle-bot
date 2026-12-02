@@ -361,7 +361,7 @@ body {
   overflow: hidden;
 }
 
-/* The quiet "been in there a while" note under the bucket. */
+/* A quiet note under a list. */
 .bucket-note {
   margin: 8px 2px 0;
   font-size: 13px;
@@ -375,6 +375,10 @@ body {
   background: var(--card);
   border-radius: var(--radius);
   color: var(--hint);
+}
+
+.empty.error {
+  color: var(--down);
 }
 
 .row {
@@ -653,6 +657,37 @@ button.row:focus-visible {
   color: var(--hint);
 }
 
+/* The tip line: a dropdown of names (the phone's own picker), or a line saying why the line is closed. */
+.tip-closed {
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.tip-select {
+  display: block;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--hint) 40%, transparent);
+  border-radius: 10px;
+}
+
+.tip-select[hidden] {
+  display: none;
+}
+
+.tip-select:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
+}
+
 /* The confirmation/error toast, above Telegram's bottom button (or the mock stand-in). */
 
 .notice {
@@ -719,10 +754,432 @@ body.mock {
   --mock-bar-height: 64px;
 }
 
+/* When the next fishing day starts, under the species of the day. */
+.dawn {
+  margin: 6px 2px 0;
+  font-size: 13px;
+  color: var(--hint);
+}
+
+/* The warden's hot line, in the sunrise line's place. */
+.dawn.hot {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--down);
+}
+
+/* The warden's one-time notices: quiet lines at the top of the store. */
+/* The viewer's status lines (suspended, feeding banned): an alert like .dawn.hot, under the sunrise line. */
+.status-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.status-line {
+  margin: 6px 2px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--down);
+}
+
+.warden-notices {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.warden-notice {
+  margin: 4px 2px 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+
+/* An amount like "🫘12", kept on one line. */
+.nowrap {
+  white-space: nowrap;
+}
+
+/* A quiet line that belongs to the row above it (the nudge under the license), indented to the row's text. */
+.row-note {
+  margin-top: -6px;
+  padding: 0 14px 10px 52px;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+
+/* The chips under a selected bucket or Stash fish, tinted like the selected row so they read as part of it. */
+.fish-chips {
+  padding: 0 14px 12px 52px;
+  background: color-mix(in srgb, var(--button) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--button);
+}
+
+.fish-chips .chips {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
 /* The store's species of the day, under the header stats. */
 .demand {
   margin: 10px 2px 0;
   font-size: 14px;
   font-weight: 600;
   color: var(--accent, var(--tg-theme-link-color, #2481cc));
+}
+
+/* The frame: who you are, then a pill per place. The pills scroll sideways once there are more places
+   than fit across a phone. */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.topbar .who {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.places {
+  display: flex;
+  gap: 6px;
+  margin: 10px -16px 0;
+  padding: 2px 16px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-padding: 0 16px;
+}
+
+.places::-webkit-scrollbar {
+  display: none;
+}
+
+.place-pill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid color-mix(in srgb, var(--hint) 30%, transparent);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.place-pill.active {
+  border-color: var(--button);
+  background: var(--button);
+  color: var(--button-text);
+}
+
+.place-pill:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 2px;
+}
+
+/* A place's own tabs (the Museum's three): a small segmented control, quieter than the place pills above it. */
+.subtabs {
+  display: flex;
+  margin-top: 12px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--hint) 15%, transparent);
+}
+
+.subtab {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hint);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.subtab.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.subtab:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
+}
+
+.place-emoji {
+  font-size: 17px;
+  line-height: 1;
+}
+
+/* Each place's own header: its title, then whatever it shows up top. */
+.place-header {
+  margin-top: 16px;
+}
+
+.place-message {
+  margin-top: 16px;
+}
+
+/* The Museum. */
+
+/* Tiles: trophies, cases, and the field guide, five across on a phone. */
+.tiles {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  background: var(--card);
+  border-radius: var(--radius);
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 8px 2px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  position: relative;
+}
+
+button.tile {
+  cursor: pointer;
+}
+
+button.tile:active {
+  background: color-mix(in srgb, var(--hint) 12%, var(--bg));
+}
+
+button.tile:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
+}
+
+.tile-emoji {
+  font-size: 24px;
+  line-height: 1.15;
+}
+
+/* Long one-word names (Cartographer) hyphenate rather than break anywhere. */
+.tile-label {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+  -webkit-hyphens: auto;
+  hyphens: auto;
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tile.locked .tile-emoji {
+  filter: grayscale(1);
+  opacity: 0.35;
+}
+
+.tile.locked .tile-label {
+  font-weight: 500;
+  color: var(--hint);
+}
+
+/* Something of yours could go in this case. */
+.tile.wanted {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.tile.wanted .tile-emoji {
+  filter: none;
+  opacity: 0.75;
+}
+
+.tile.pinned::after {
+  content: "📌";
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 11px;
+}
+
+.tile.selected {
+  background: color-mix(in srgb, var(--button) 18%, var(--bg));
+  box-shadow: inset 0 0 0 1.5px var(--button);
+}
+
+/* Who holds a title, under its name. */
+.tile-note {
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.titles-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.build {
+  margin: 28px 0 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--hint);
+  opacity: 0.7;
+}
+
+/* Trophy names are the longest labels, so they get four across (the lawless ones too). */
+#trophies,
+#lawless {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+#trophies .tile-label,
+#lawless .tile-label {
+  font-size: 10.5px;
+  letter-spacing: -0.01em;
+}
+
+.guide .tile-label {
+  font-weight: 500;
+}
+
+/* One card per collection: name and count, a progress bar, the reward, and its cases. */
+.collections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collection {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 10px 10px 8px;
+}
+
+.collection.done {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--up) 55%, transparent);
+}
+
+.collection-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.collection-count {
+  color: var(--hint);
+  font-variant-numeric: tabular-nums;
+}
+
+.bar {
+  height: 6px;
+  margin: 6px 2px 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--hint) 22%, transparent);
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--button);
+  transition: width 0.4s ease;
+}
+
+.collection.done .bar-fill {
+  background: var(--up);
+}
+
+.collection-reward {
+  margin: 6px 2px 8px;
+  font-size: 13px;
+  color: var(--hint);
+}
+
+.collection .tiles {
+  padding: 0;
+  background: transparent;
+}
+
+/* Under a section title: how to earn the selected trophy (a hint until one's picked). */
+.section-sub {
+  margin: -2px 2px 8px;
+  font-size: 13px;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+
+.section-sub.active {
+  color: var(--text);
+}
+
+/* "Show all 27" under a long list. */
+.more {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--accent);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.more:active {
+  background: color-mix(in srgb, var(--hint) 12%, var(--card));
+}
+
+.more:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
+}
+
+/* What the selected case is. */
+.detail {
+  margin: 8px 2px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }

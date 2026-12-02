@@ -79,11 +79,19 @@ This prints a random `https://<something>.trycloudflare.com` URL each time it st
 Whether it's the dev tunnel URL or the production deploy URL, registering a webhook is the same call:
 
 ```sh
-curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=<URL>"
+curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
+  --data-urlencode "url=<URL>" \
+  --data-urlencode 'allowed_updates=["message","edited_message","callback_query","inline_query","chosen_inline_result","poll","poll_answer","my_chat_member","chat_join_request","message_reaction"]'
 ```
 
-- For dev: `<TOKEN>` = test bot token, `<URL>` = the `trycloudflare.com` URL from step 3.
+- For dev: `<TOKEN>` = test bot token, `<URL>` = the `trycloudflare.com` URL from step 3 (or the `rude-bot-dev` Worker URL).
 - For prod: `<TOKEN>` = real bot token, `<URL>` = the deployed `*.workers.dev` URL from step 5.
+
+**Reactions:**
+- **Why the list:** `allowed_updates` has to name `message_reaction`, because Telegram leaves reactions out by default. The game warden counts them (a reaction while hot can get you caught), and so does the stock market.
+- **Admin rights:** Telegram also only sends reactions in a group if **the bot is an admin there**. It needs no special admin rights.
+- **What happens without them:** reactions never arrive, and everything else still works.
+- **Keep the list:** re-running `setWebhook` without `allowed_updates` keeps the last list; passing a shorter one drops reactions again.
 
 Useful checks:
 
@@ -179,9 +187,66 @@ How it knows which group you're in: Telegram doesn't tell a Mini App which chat 
 
 **Pet fund:** the page also has a 🐾 section where the chat pools beans (never refunded) in amounts that grow with the goal: 🫘10–100 toward the 2nd pet, 🫘50–500 toward the 3rd, 🫘100–1,000 toward the 4th (`DONATION_OPTIONS`) toward room for another pet. Every chat starts with one pet slot. Each goal reached unlocks one more, up to 4: 🫘100 for the 2nd, 🫘2,000 for the 3rd, 🫘6,000 for the 4th (`PET_FUND` in `src/pet-config.ts`). Anything past a goal carries into the next. A donation puts "Galen chipped in 🫘50 to the pet fund." on the card, and reaching a goal posts one message to the chat naming the top 3 donors toward it. A slot is how many pets can be alive at once, so when a pet dies its slot is free for the next `/adopt`. The fund is hidden while the pet feature is off.
 
-**Tide chart:** 🫘40 in the page's Gear section buys a 🗺️ chart for 7 days (buying again adds 7 more). While it's running, the owner sees, privately at the top of the page: the next 7 days' tides (today and the next 2 exact, king tides included; days 4–7 predicted, right 80% / 70% / 60% / 50% of the time, sharpening as the day gets closer), how rested their spot is (Fished out → Overfished → Recovering → Almost rested → Fully rested, and when it will be), how busy the lake is today, and a ★ on the best day to cast. Without a chart the page's data carries none of it. The forecast math is `tideForecast` / `bestCastDay` in `src/fishing-math.ts`, the price is `TIDE_CHART_ITEM` in `src/gear.ts`, and `npm run sim:fishing` checks the exact days and the prediction hit rates.
+**Goods:** the General Store's Goods section sells 🪱 worms (🫘5 each, hold up to 5; each `/fish` uses one and halves the junk chance), the 🗺️ tide chart, and 💊 medicine (🫘50 a dose, held until you give it to a sick pet). Gear is only the rod, boat, license and cooler lines. Every good is one entry in `ITEMS` in `src/gear.ts` (price, cap, days per buy), held goods live in the Store DO's `items` table (your personal inventory: worms, medicine, rat poison), and every buy goes through one Store DO step that applies the museum's perks and the sale and refuses a buy past the cap. Each goods row shows what you hold ("3 held", "5 held · full", "5 days left").
+
+**Tide chart:** 🫘40 in the page's Goods section buys a 🗺️ chart for 7 days (buying again adds 7 more). While it's running, the owner sees, privately at the top of the page: the next 7 days' tides (today and the next 2 exact, king tides included; days 4–7 predicted, right 80% / 70% / 60% / 50% of the time, sharpening as the day gets closer), how rested their spot is (Fished out → Overfished → Recovering → Almost rested → Fully rested, and when it will be), how busy the lake is today, and a ★ on the best day to cast. Without a chart the page's data carries none of it. The forecast math is `tideForecast` / `bestCastDay` in `src/fishing-math.ts`, the price and days are `ITEMS.chart` in `src/gear.ts`, and `npm run sim:fishing` checks the exact days and the prediction hit rates.
+
+**New day line:** under the species of the day, the store shows when the next fishing day starts, in the viewer's own time zone: "🌅 Sunrise 7:03 AM · new day in 3h 12m" ("next cast in…" once you've cast today). It's the next sunrise where the chat fishes (`nextFishingDayStart` in `src/fishing-math.ts`, which `npm run sim:fishing` checks against the day turnover), and the page fetches fresh prices on its own once it passes.
+
+**Licenses and crime:** a 📜 license (Gear) sets how many casts a day are legal: Basic 1, Fishing 🫘250 for 2, Angler's 🫘1,000 for 3, Master angler's 🫘3,000 for 4. Nobody casts more than 4 a day.
+- **Poaching:** with the `crime` switch on (the default), a cast past your license is *poached*.
+  - It looks exactly like a legal cast in the chat.
+  - The fish goes to a hidden 🌙 Stash, and you get heat.
+  - Your first crime ever is free (a crime against nature only) and unlocks the 🕶️ Black Market place.
+- **Steal and Pack up:** every fish reply has 🫳 Steal (anyone else; one a day; until sunrise) and 🎒 Pack up (the angler; secures the day's fish and ends your fishing for the day).
+- **The warden:** while you're hot (8 awake hours after a crime), what you say and react to in the chat can get you arrested. Talking about fish is riskier. An arrest replies to the message that gave you away, with Pay or Run.
+  - **Patrols:** staying quiet isn't safe. While you're watched (hot or on the run), the warden also rolls once every awake hour, a small chance each time, and an arrest from one is a fresh post.
+  - **Red-handed:** a steal rolls once on the spot. A hit arrests the thief right there, as a reply to the fish's message, and a bust sends the fish back.
+  - **Suspended people can't steal.**
+  - **Pay:** seizes the Stash, fines what you've fenced since your last bust plus a flat penalty (from your wallet, never below 0), and suspends you 1 to 7 days. Poached and stolen fish each count at half (`WARDEN.FINE_POACHED_SHARE`, `WARDEN.FINE_STOLEN_SHARE`), so careful crime pays. The Store DO's fence rows carry a nullable `ledger.stolen` (migration 15) that the fence sets.
+  - **The impound lot:** every bust but a good run tows all your gear (rod, boat, license, cooler). It all works as the first tier until you pay one release fee, `min(20%, 5% x (priors + 1))` of the list prices of the tiers you own (a Fishing license, Carbon rod, Rowboat and Cooler is 🫘710, so 🫘36 the first time, 🫘71 the second, up to 🫘142). A bust while impounded sets the fee to the larger of the two, never both. Nothing is impounded if you own nothing above the first tier. Pay on the store page (the 🚚 Impound lot row at the top of Gear; `POST /app/api/impound`) or the owner's `/pardon` lets it out free. Buying gear is refused (`IMPOUNDED`) until then. Your owned tiers stay stored; the Store DO's `gearOf` shows tier 0 while the `impound` row exists, and the cooler's timeline gets a tier 0 row, then an owned-tier row at release, so spoilage needs no special case. The status line "🔒 Your gear is in the impound lot." shows on the page.
+  - **Run:** works 25% of the time and puts you on the run.
+- **The Black Market:** the 🌙 Stash and its fence (stolen goods are held while the thief is hot), 🥸 fake mustaches and ☠️ rat poison.
+- **The tip line:** the General Store has 📞 Call the warden, one free anonymous tip a day. It pays 🫘50 if right and costs 🫘10 if wrong, both 8 awake hours later. A victim's tip on their own thief arrests them on the spot.
+- **Where it lives:**
+  - The rules: `OFFENSES` in `src/warden-math.ts` (crimes against nature, a player, or the chat) and the lines in `src/warden-lines.ts`.
+  - The design: `docs/poaching-plan.md`.
+  - The checks: `npm run test:poaching`.
+- **Dev only:** `WARDEN_DEBUG` logs every roll (`wrangler tail --env dev`).
+
+**Spoilage and coolers:** fish go off.
+- **How fast:** fresh for 2 days, then ripe (worth and feeding less, down to 25%) until day 6, then rotten. A rotten fish sells for 🫘1 at either venue and makes a pet sick. The museum turns rotten fish down.
+- **What's affected:** bucket, Stash and dock fish all age. Rows show 🟢 / 🟡 / 🤢.
+- **Coolers:** the 🧊 cooler line in Gear (🫘50 / 🫘200 / 🫘600) slows it to ½, ¼, then never. A cooler slows aging from the day you buy it and doesn't refresh fish that are already aging.
+- **When it starts:** a chat's clock starts when the new code first runs there (`spoilage_since`), so fish already held start fresh.
+- **Where it lives:** freshness is worked out from the catch time and the holder's cooler history, in the Store DO's one price function (`src/spoilage.ts`, `npm run test:spoilage`).
+- **Dev only:** `SPOILAGE_SINCE_OVERRIDE` in `wrangler.jsonc`'s `env.dev.vars` backdates the clock. Never set it in prod.
+
+**Pet status and medicine:** pets keep their two meters (food and mood) and have a status.
+- **🤢 Sick** (a rotten fish): meters drain faster for 12 hours.
+- **☠️ Poisoned** (a laced fish, taking hold 1 to 4 hours later): food drains 4×, meals fill half, and it starves after 4 hours empty instead of 24, until someone cures it.
+- **Hidden:** the card shows "🤢 Sick" for both, and nothing is posted.
+- **💊 Medicine** (🫘50, the pet card or the store page) cures either and posts who gave it.
+- **☠️ Rat poison** (🫘20 at the Black Market, one a week) laces a Stash fish. Feeding it is a crime against the chat: never free, high heat, and on a bust no feeding pets for 7 days.
+- **Where it lives:** the status math is in `src/pet-status.ts`, with numbers in `PET_STATUSES` / `PET_CONFIG` (`npm run test:pets`).
+
+**Where an action shows up:** a public action shows on the card of the place it was taken.
+- **The pet card's line:** pet card actions (feed, pet, play, medicine), and a feed or medicine made in the page when the page was opened from the pet card (its 🛒 Pick a fish button). That card is edited live.
+- **The `/store` card's line:** sales, upgrades, bottles, fund donations and museum donations, always, and a feed or medicine made in the page when the page was opened from the `/store` card. They come from one `store_activity` log in the Store DO. That card is edited live too.
+- **The impound lot** is a `/store` card line too: "🚚 {name} got their gear out of impound". Getting towed is private (a pop-up to the busted person) except for one line on the arrest message.
+- **No card at all:** Black Market actions.
+
+Which card a page was opened from is the origin in its signed link (`StoreOrigin` in `src/webapp/store-link.ts`: an optional `_p` for a pet card, nothing for the `/store` card). The Pet and Store DOs each remember the chat's latest card (`card-registry.ts`): `/pet` and every tap on a pet card record the pet card, and `/store` records the store card.
+
+Facts (who fed a pet last, cooldowns) are recorded wherever the action happened. Only the display line depends on the card.
 
 **Sales:** on about 1 fishing day in 10 per chat (`SALE_EVERY_DAYS`, picked at random from `TIDE_SECRET` like the tide, so it's the same all day and starts at sunrise), everything you buy in the store (rods, boats, worms, the tide chart, bottles) is 25% off (`SALE_DISCOUNT`), rounded down. The page shows a sale banner at the top and each price next to its struck-through normal price, and the `/store` card says "🏷️ Sale today: 25% off everything!". The Store DO applies the discount at purchase, so the page can't be used to fake a price. Selling fish and pet fund donations aren't affected.
+
+**Places:** the page is a set of places, each with its own header, under a top bar showing who you are and your beans: the 🏪 General Store and the 🏛️ Museum so far (`PLACES` in `public/app/app.js`). A row of pills switches between them, listing only the places the chat has (none at all if that's only the store). A link always opens the General Store (an older link's place letter is ignored); from a pet card it opens scrolled to your fish. A new place is an entry in `PLACES`, a `<div class="place">` in `index.html`, and its block in the state.
+
+**Museum:** with the `museum` feature on, the page has a 🏛️ Museum place. It has three tabs under its header (a small segmented control, `MUSEUM_TABS` in `public/app/app.js`; it remembers the last one for the session and a reload goes back to Trophies; switching clears any selection). **Trophies** has, top to bottom: your titles (👑 Most Decorated for the most trophies, 🏛️ Head Curator for the most cases credited, 🐾 Pet's Favorite for the most feeds this month; each has one holder at a time, kept only while held, and a title is a mystery until you hold one: the page only ever shows the ones you have), your trophies (the first 12, earned first, with a Show all button; tap an earned one, or a title you hold, to pin its emoji next to your name on `/fishing` and the leaderboard, with your 🦹 lawless trophies after them when you have the Black Market, which pin too, as a brag: they stay private, and the pinned emoji is the only way anyone else sees one; trophies like 🏆 Record Breaker are yours forever, and a pinned title you lose stops showing until you win it back). **Collections** has six collections of cases (tap a case to donate your best fish or a piece of junk to it), your junk drawer, and the field guide (undiscovered species show only their weight range). **Leaderboard** has the fishing leaderboard, the record wall (the heaviest of each species ever caught here, newest record first: the latest 12, with a Show all button for the rest), and, with poaching on, the 🚨 Crime blotter and the evidence room. The blotter is anonymous and chat-wide: this month's and all-time fish poached, fish stolen, arrests opened, getaways, tips called in and beans collected in fines, the hottest tier anyone reached this month by name only (never a person), and a line about last month's 🦹 Public Enemy that names nobody ("October's Public Enemy: 9 fish poached, 3 stolen, 2 arrests. You know who you are."). Records are records: poached fish count for the record wall, the trophies and the champion like any catch. `GET /app/api/museum` carries it as `blotter: { month: { poached, stolen, arrests, getaways, tips, fines }, allTime: { same }, hottestTier: string | null, publicEnemy: { month: "2026-10", crimes, poached, stolen, arrests } | null }` (`null` with poaching off). A fish fills an empty case or replaces a lighter one; junk only fills an empty one; donations pay nothing. Bucket fish the museum would take are tagged "🏛️ Wanted". Finishing a collection posts a plaque naming its donors, gives each a pinnable badge, and turns on its reward: Pond Life makes worms 🫘2 cheaper, Mid-Water takes 25% off tide charts, Hall of Legends puts a 🦈 on the `/store` card, Junk Drawer lets the store buy junk for 🫘1, and Big Game and Rare Finds are badges only. None of them touch the catch odds.
+
+Trophies (51 of them in `src/awards.ts`, plus monthly awards, which are one registry, `MONTHLY_AWARDS`: 🎖️ Champion and the private 🦹 Public Enemy, and collection badges) are earned by casting, selling, buying, bottles, feeding and adopting pets, the pet fund, and donating. A trophy earned on `/fish` adds a "🏅 Trophy:" line to the reply, one earned from a button goes in its pop-up, and one earned in the page shows in its notice. Only chat-wide news is posted to the chat: a chat-first (the first megalodon, the first coelacanth, the first 200 lb fish), a finished collection, and each month's champion (the biggest catch that month, poached ones included, decided by the Museum DO's own alarm on the 1st at 10:00 ET and posted as a message of its own in the fishing thread, never as a reply; a chat whose alarm was missed has it set for within the next awake hour by its next museum activity; the Public Enemy, whoever committed the most crimes, is decided in the same step but never announced: only they see it, unless they pin it). The first time a chat's museum is touched, it backfills from history (every catch, the store's ledger, bottles, and the pets), silently: people find the Museum tab on their own; junk, random sells, and casting streaks weren't recorded before, so those trophies count from launch. The museum keeps counting while its switch is off and just shows nothing. To add a trophy, add it to `awardsFor` (and a counter to `statUpdates` if it needs one) and bump `AWARDS_VERSION`; every chat re-checks everyone once, silently. `npm run test:museum` checks the catalogue, trophies, and collections. The store page's first load (`GET /app/api/state`) carries only whether the museum is on and the "Wanted" marks (read from the museum's cases); the Museum's own data is `GET /app/api/museum` (404 with the museum off), fetched the first time the Museum is opened, which also settles the backfill and posts its news. The page keeps it for the session, refreshes it after a donation or pin, and quietly after a store action once you come back to it. There's no `/museum` command: the Museum is a tab in the store page.
 
 To look at the page's layout without Telegram, open `/app/?mock=1` (for example under `npm run dev`). It uses built-in sample data. `npm run test:webapp` checks the link signing and `initData` validation.
 
@@ -221,6 +286,7 @@ Registering a command with `bot.command()` in `src/bot.ts` only wires up the han
 | `fish` | cast a line |
 | `fishing` | biggest catches |
 | `store` | spend ya beans |
+| `trophies` | show off |
 | `adopt` | get a group pet |
 | `pet` | check on the pet |
 | `graveyard` | pets we've lost |
@@ -248,6 +314,7 @@ curl "https://api.telegram.org/bot<TOKEN>/setMyCommands" \
   {"command":"fish","description":"cast a line"},
   {"command":"fishing","description":"biggest catches"},
   {"command":"store","description":"spend ya beans"},
+  {"command":"trophies","description":"show off"},
   {"command":"adopt","description":"get a group pet"},
   {"command":"pet","description":"check on the pet"},
   {"command":"graveyard","description":"pets we've lost"}
@@ -276,6 +343,7 @@ instructions - how's this work?
 fish - cast a line
 fishing - biggest catches
 store - spend ya beans
+trophies - show off
 adopt - get a group pet
 pet - check on the pet
 graveyard - pets we've lost
@@ -292,6 +360,7 @@ Still real commands — grammY dispatches on `bot.command()` regardless of what'
 | `/setmarketthread` | Owner-only: pins market announcements (trading halts, etc.) to whichever topic you run it in | Admin config, not gameplay |
 | `/setoptionsguard` | Owner-only: `on`/`off` toggle for the anti-pump guard (blocks trading shares of anyone you hold an option on) | Admin config, not gameplay |
 | `/stimulus` | Owner-only: `/stimulus <amount>` gives every active player in the market a flat cash injection | Destructive to game balance and owner-only, no reason to advertise it |
+| `/pardon` | Owner-only: clears the warden's current hold on someone: reply to their message (or send it bare to pardon yourself). Ends their suspension, feed ban, heat, hot window and run, lets their gear out of the impound lot, and voids any open arrest. Priors, offense count, Black Market unlock, Stash and fish stay. Works with the crime switch off | Testing and fixing things, not gameplay |
 | `/fishingwindow` | Owner-only: `/fishingwindow <days>` or `/fishingwindow forever` sets how far back the fishing leaderboard looks (default forever). Applies retroactively, since every catch is kept | Admin config, not gameplay |
 | `/resetfishing` | Owner-only: starts the fishing leaderboard over. Soft reset: earlier catches stay stored but stop counting; nobody's daily cast, waiting bonus, or bucket changes | Admin control, not gameplay |
 | `/setlocation` | Owner-only: `/setlocation <lat>, <lon>` sets where this chat fishes; the fishing day (your one cast, the lake, the tide, the store's price) turns over at sunrise there. `/setlocation default` goes back to the default (the `FISHING_LOCATION` var in `wrangler.jsonc`, RDU airport), and `/setlocation` alone shows the current one and today's sunrise. Replies show the location rounded to about a kilometre | Admin config, not gameplay |
@@ -314,8 +383,10 @@ Every feature can be turned on or off per chat by the owner, with `/features` ru
 | `wordle` | Wordle Golf | Rounds, score submissions, nightly reminders | on |
 | `market` | Stock market | Every market command, price tracking, and the market's scheduled jobs | on |
 | `fishing` | Fishing | `/fish` (at most once a fishing day, which starts at sunrise where the chat fishes; catches are best when you've waited 4+ days and the chat hasn't cast much yet today, since everyone shares one lake), the `/fishing` leaderboard (everyone's best catch), and the owner's fishing commands. Every fish caught goes into the catcher's hidden bucket, which is what the pet eats. Every tuning number is in `FISHING_CONFIG` in `src/fishing-math.ts`; `npm run sim:fishing` checks the odds after a change | on |
-| `pet` | Group pet | One shared pet per chat to start (more once the chat unlocks pet slots through the [pet fund](#store-mini-app), up to 4): `/adopt`, the `/pet` card with Feed / Pet / Play buttons (with several pets, `/pet` shows a summary with a 🔍 Check on button per pet, and each pet's card has ◀ All pets to go back), `/graveyard`, the pet begging in `/fish` replies when it's hungry or lonely, and a scheduled warning when it's dying and its eulogy when it dies. While fishing is on, feeding costs one of your own fish (small, medium, or large; bigger fish fill it more). Switching it off freezes the pet rather than letting it starve. Every tuning number (how fast it gets hungry, cooldowns, how long until it dies) is in `src/pet-config.ts` | on |
+| `pet` | Group pet | One shared pet per chat to start (more once the chat unlocks pet slots through the [pet fund](#store-mini-app), up to 4): `/adopt` (reveals an animal to name; the 🙅 Pass button, an exit word, or five minutes without a name sends it back to the shelter, gone, and blocks that person from `/adopt` until someone else adopts; the next `/adopt` rolls a fresh animal; a second `/adopt` while one is being named is told to wait), the `/pet` card with Feed / Pet / Play buttons (with fishing on, Feed gives the pet your oldest fish, and 🛒 Pick a fish opens the store page to choose one; with several pets, `/pet` shows a summary with a 🔍 Check on button per pet, and each pet's card has ◀ All pets to go back), `/graveyard`, the pet begging in `/fish` replies when it's hungry or lonely, and its eulogy when it dies. While fishing is on, feeding costs one of your own fish (the card's Feed takes your oldest; bigger fish fill it more, and old ones less). Switching it off freezes the pet rather than letting it starve. Every tuning number (how fast it gets hungry, cooldowns, how long until it dies) is in `src/pet-config.ts` | on |
 | `store` | General store | The `/store` card: today's fish price, the latest sale or upgrade, and two buttons: Sell a fish (a random one from your bucket, with a secret 10% bonus for taking the gamble, `RANDOM_SELL_BONUS`, never shown to players; the pop-up says which fish) and Open store, which opens the [store Mini App](#store-mini-app), where you pick which fish to sell, buy rods, boats, worms and a weekly tide chart, see your beans, and pay 🫘10 to throw a message in a bottle out to sea (an anonymous note, at most 5 at a time; days later it washes up, and someone's `/fish` may reel it in instead of a fish and read it to the chat). Fish replies from `/fish` also get a Sell button that only the catcher can use. Rods mean bigger fish, boats soften the busy-lake penalty, and a worm halves the junk chance on your next cast. Gear only counts while the store is on. The money is beans, written with 🫘 as the currency sign (🫘18). A fish sells for a hidden flat dock fee (`FISH_DOCK_FEE`, 🫘5) plus its weight times the day's price per lb, times a hidden multiplier for rare species, and three times as much if it's the store's species of the day (shown on the card and in the page as "📈 Buying salmon today", picked at random per chat each day; the multiplier isn't shown). Only the per-lb price is ever displayed. A player selling their catch earns about 🫘25 a day. Selling, gear, and throwing bottles need `fishing` on too (bottles already out there still turn up while the store is off, as long as fishing is on). Price numbers are in `STORE_CONFIG` in `src/store-math.ts`, gear in `src/gear.ts`, and `npm run sim:fishing` checks both | on |
+| `museum` | Museum | Trophies, the museum (collections of donated fish and junk, the record wall, the field guide, and the fishing leaderboard) in the store page's Museum tab, `/trophies`, trophy lines on replies, and pinned flair on `/fishing` (see [Store Mini App](#store-mini-app)). It keeps counting while off, so nothing is missed; it just shows nothing until it's back on | on |
+| `crime` | Crime | Casting past your fishing license (poaching), stealing fish off other anglers' docks, the game warden (heat, arrests, fines), the black market, and the tip line. Needs fishing and the store on too. With it off, a cast past the license is refused, nothing can be stolen, and the warden never rolls; licenses still work | on |
 | `beans` | Been/bean counter | Counts "been", posts the tally on "bean". Reply to that post with a question (anything with a "?") to get the bean count | on |
 | `replies` | Talk-back | Replies when someone names the bot, replies to one of its jokes, or says "galen" | on |
 | `eastereggs` | Easter eggs | Keyword jokes in normal conversation (gas, commute, raise, ...) | on |
@@ -339,6 +410,11 @@ Only switches the owner has flipped are stored; everything else uses its default
 | Live production logs | `npx wrangler tail rude-bot` |
 | Live dev logs | `npx wrangler tail rude-bot-dev` |
 | Store Mini App tests | `npm run test:webapp` |
+| Museum catalogue, trophy, and collection checks | `npm run test:museum` |
+| Crime: the warden, heat, tips, fines, and lines | `npm run test:poaching` |
+| Spoilage and coolers | `npm run test:spoilage` |
+| Pet status math | `npm run test:pets` |
+| Flows across the Durable Objects (in memory, real DO classes; see `scripts/harness/setup.mjs` to add one) | `npm run test:flows` |
 | Fishing, store, and bottle odds | `npm run sim:fishing` |
 | List/update secrets | `npx wrangler secret list` / `npx wrangler secret put <NAME>` |
 | Check webhook status | `curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"` |

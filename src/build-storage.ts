@@ -17,6 +17,7 @@ export function buildStorage(env: Env): StorageService {
     env.FISHING,
     env.PET,
     env.PET_REGISTRY,
-    env.STORE
+    env.STORE,
+    env.MUSEUM
   );
 }

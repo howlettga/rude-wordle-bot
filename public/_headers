@@ -1,0 +1,21 @@
+# Cloudflare static-asset headers (not served itself). Caching per release:
+#   - The page's script and stylesheet are linked with a hash of their contents (app.js?v=…, see
+#     scripts/stamp-assets.mjs), so a release that changes either gives it a new URL. They're cached for a year and never
+#     rechecked: the same release is never downloaded twice.
+#   - The page itself (index.html, a few KB) is never stored, so opening the store always gets the current release's
+#     links. Telegram's in-app browser was seen holding on to an old copy of it even when told to revalidate.
+/app/
+  ! Cache-Control
+  Cache-Control: no-store
+
+/app/index.html
+  ! Cache-Control
+  Cache-Control: no-store
+
+/app/app.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/app/app.css
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable

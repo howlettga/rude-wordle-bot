@@ -12,6 +12,8 @@ import { BeanCounterComposer } from "./beans.js";
 import { FishingComposer } from "./fishing.js";
 import { PetComposer } from "./pet.js";
 import { StoreComposer, buildStoreLinks } from "./store.js";
+import { MuseumComposer } from "./museum.js";
+import { PardonComposer, WardenComposer, wardenHook } from "./warden.js";
 import { SpicyComposer, EasterEggComposer, RepliesComposer } from "./rude.js";
 
 export class RudeBot {
@@ -32,6 +34,13 @@ export class RudeBot {
     // /features itself, which has to sit ahead of every gate so it can never switch off its own controls.
     this.bot.use(conversations({ storage: this.conversationStorage() }));
     this.bot.use(new FeatureControlComposer(this.storage, ownerChatId));
+    // The game warden hears every message and reaction (see wardenHook), so it sits here, ahead of every gate: the
+    // conversations plugin above always calls next(), but a conversation's waitFor (registered inside the Wordle,
+    // market and pet composers) would swallow a message before anything after it saw it. It checks the poaching switch
+    // itself, so with poaching off it never calls the warden, and it always calls next().
+    this.bot.use(wardenHook(this.storage, (ctx) => this.features(ctx)));
+    // The owner's /pardon works with crime on or off, so it is not behind the crime gate.
+    this.bot.use(new PardonComposer(this.storage, ownerChatId));
 
     // Handler order matters: whichever handler answers first without calling next() ends the update. The
     // market has to see every message early (activity tracking always calls next()); the been/bean counter
@@ -40,11 +49,15 @@ export class RudeBot {
     this.gate("wordle", new WordleGolfComposer(this.storage), /^wordle_/);
     this.gate("market", new StockMarketComposer(this.storage, ownerChatId), /^(buy|sell|delist|reset|option_\w+):/);
     this.gate("fishing", new FishingComposer(this.storage, ownerChatId, (ctx) => this.features(ctx)));
-    this.gate("pet", new PetComposer(this.storage, ownerChatId), /^pet:/);
-    // The store card's Open store button needs the bot's username for its t.me link, and a link signed with the
-    // token at the moment the card is posted or edited (see webapp/store-link.ts). Its banner needs this Worker's URL.
+    // The store card's Open store button (and the pet card's Pick a fish) needs the bot's username for its t.me link, and
+    // a link signed with the token at the moment the card is posted or edited (see webapp/store-link.ts). The store card's
+    // banner needs this Worker's URL.
     const storeLinks = buildStoreLinks({ token, botUsername: botInfo.username, publicUrl });
+    this.gate("pet", new PetComposer(this.storage, ownerChatId, storeLinks), /^pet:/);
     this.gate("store", new StoreComposer(this.storage, storeLinks), /^store:/);
+    // The arrest buttons (Pay up / Run for it), the /fish reply's Steal and Pack up buttons, and /setfishingthread.
+    this.gate("crime", new WardenComposer(this.storage, ownerChatId), /^(warden|fish):/);
+    this.gate("museum", new MuseumComposer(this.storage));
 
     this.registerStart();
     this.registerMentionForwarding();

@@ -3,11 +3,17 @@ import type { MyContext } from "./context.js";
 import type { StorageService } from "./storage-service.js";
 import type { HeldFish } from "./durable-objects/fishing.js";
 import type { StoreCard, StoreItem, StoreTapResult } from "./durable-objects/store.js";
-import { GEAR_LINES, WORMS, type AnglerGear } from "./gear.js";
+import { GEAR_LINES, ITEMS, type AnglerGear } from "./gear.js";
 import { SALE_PERCENT, STORE_CONFIG, formatBeanPrice, formatBeans } from "./store-math.js";
 import type { LinkPreviewOptions } from "grammy/types";
 import { escapeHtml, nowSec, random, weightArticle } from "./util.js";
-import { signStoreLink, storeAppUrl } from "./webapp/store-link.js";
+import { signStoreLink, storeAppUrl, type StoreOrigin } from "./webapp/store-link.js";
+import type { MuseumEvent } from "./awards.js";
+import { IMPOUNDED_REFUSAL } from "./warden-lines.js";
+import { POPUP_MAX, postMuseumNews, recordMuseumEvent, trophyLines, withTrophyLines, type MuseumNews } from "./museum-events.js";
+
+// Omit over each member of a union, so an event without its "who" keeps its kind-specific fields.
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 // The "store" feature (see features.ts): a shared General Store card, built like the pet card, so the
 // chat only ever sees one message whose buttons update it in place. Anything personal comes back as a pop-up
@@ -22,15 +28,14 @@ import { signStoreLink, storeAppUrl } from "./webapp/store-link.js";
 //             the price, a second within BUY_CONFIRM_SECONDS buys) and Wallet buttons. Those still work, and the
 //             card switches to the two-button layout the next time it's edited.
 // /fish replies also get a Sell button for that exact fish (see fishingSellButton), which only its catcher
-// can use. Selling and gear need fishing on too. Prices live in store-math.ts and gear.ts, and the money is
+// can use. Poached fish are stolen or fenced, never sold here (a button that outlives poaching being switched off just
+// says the fish is gone). Selling and gear need fishing on too. Prices live in store-math.ts and gear.ts, and the money is
 // beans, always written with 🫘 as the currency sign.
 //
 // Fish don't spoil yet, but a cooler is planned, so the shopkeeper drops the odd hint that they might
 // (FRESHNESS_LINES), and the wallet mentions it when someone's been holding a fish for a while.
 const SELL_CAUGHT = /^store:sell:fish:(\d+)$/;
 const GEAR_BUTTON = /^store:gear:(rod|boat|worms)$/;
-// Telegram rejects pop-ups longer than this.
-const POPUP_MAX = 200;
 const FRESHNESS_CHANCE = 1 / 3;
 const FRESHNESS_LINES = [
   "The shopkeeper sniffs it. Still fresh.",
@@ -39,11 +44,33 @@ const FRESHNESS_LINES = [
   "The shopkeeper mutters that fish don't keep forever.",
   "Smells fine. Today.",
 ];
-const OLD_FISH_DAYS = 7;
 
 // The button under a /fish reply, for selling that catch on the spot.
 export function fishingSellButton(catchId: number, quote: number): InlineKeyboard {
   return new InlineKeyboard().text(`💰 Sell for ${formatBeans(quote)}`, `store:sell:fish:${catchId}`);
+}
+
+type Recorder = (event: DistributiveOmit<MuseumEvent, "userId" | "firstName">) => Promise<MuseumNews>;
+
+// The flow behind every store sale, for a fish already taken from the bucket (marked sold): pay for it, put it back only
+// if the sale didn't commit when the payout fails (see giveBackUnpaidFish), then tell the museum about the sale. The callers
+// differ only in how they show the result: record is how each reports to the museum.
+export async function sellTakenFish(
+  storage: StorageService,
+  chatId: number,
+  from: { id: number; first_name: string },
+  fish: HeldFish,
+  options: { random: boolean; bonus?: number; record: Recorder }
+): Promise<{ sale: Awaited<ReturnType<StorageService["sellFish"]>>; news: MuseumNews }> {
+  let sale;
+  try {
+    sale = await storage.sellFish(chatId, { userId: from.id, firstName: from.first_name, fish, bonus: options.bonus ?? 0, venue: { kind: "store" } });
+  } catch (err) {
+    await storage.giveBackUnpaidFish(chatId, [fish]);
+    throw err;
+  }
+  const news = await options.record({ kind: "sale", amount: sale.amount, random: options.random });
+  return { sale, news };
 }
 
 // What it takes to put the Open store button on a card: the bot's username (for the t.me link) and a way to sign
@@ -51,7 +78,7 @@ export function fishingSellButton(catchId: number, quote: number): InlineKeyboar
 // bannerUrl is the card's banner image (see storeBannerUrl), or null for a plain text card.
 export interface StoreLinks {
   botUsername: string | undefined;
-  signLink: (chatId: number) => Promise<string>;
+  signLink: (chatId: number, origin?: StoreOrigin) => Promise<string>;
   bannerUrl: string | null;
 }
 
@@ -71,19 +98,19 @@ export function storeBannerUrl(publicUrl: string | undefined): string | null {
 export function buildStoreLinks(input: { token: string; botUsername: string | undefined; publicUrl: string | undefined }): StoreLinks {
   return {
     botUsername: input.botUsername,
-    signLink: (chatId) => signStoreLink(chatId, nowSec(), input.token),
+    signLink: (chatId, origin) => signStoreLink(chatId, nowSec(), input.token, origin),
     bannerUrl: storeBannerUrl(input.publicUrl),
   };
 }
 
 // The Open store button's URL for this chat, or null (no button) if the bot has no username or signing fails, so
 // a broken link never stops the card itself from going out.
-export async function storeUrlFor(chatId: number, links: StoreLinks): Promise<string | null> {
+export async function storeUrlFor(chatId: number, links: StoreLinks, origin?: StoreOrigin): Promise<string | null> {
   if (!links.botUsername) {
     return null;
   }
   try {
-    return storeAppUrl(links.botUsername, await links.signLink(chatId));
+    return storeAppUrl(links.botUsername, await links.signLink(chatId, origin));
   } catch (err) {
     console.error("store link signing failed", chatId, err);
     return null;
@@ -154,10 +181,17 @@ export class StoreComposer extends Composer<MyContext> {
       await ctx.answerCallbackQuery({ text: "Fishing is turned off in this chat." });
       return;
     }
-    const taken = await this.storage.takeFishById(chatId, ctx.from.id, Number(match[1]), "store", "sold");
+    const catchId = Number(match[1]);
+    const taken = await this.storage.takeFishById(chatId, ctx.from.id, catchId, "store", "sold", "legal");
     if (!taken.ok) {
       if (taken.reason === "NOT_YOURS") {
         await ctx.answerCallbackQuery({ text: "That's not your fish.", show_alert: true });
+        return;
+      }
+      if (taken.reason === "POACHED") {
+        // Only reachable when poaching was switched off after a poach: the General Store only takes legal fish, and the
+        // fish is no longer anyone's to sell. Private, and the reply and its button stay as they are.
+        await ctx.answerCallbackQuery({ text: "That fish is already gone.", show_alert: true });
         return;
       }
       await ctx.editMessageReplyMarkup().catch((err) => console.error(err));
@@ -165,14 +199,28 @@ export class StoreComposer extends Composer<MyContext> {
       return;
     }
 
-    const sale = await this.sell(chatId, ctx.from, taken.fish);
+    const { sale, news } = await sellTakenFish(this.storage, chatId, ctx.from, taken.fish, { random: false, record: (event) => this.museum(ctx, chatId, event) });
     const original = ctx.callbackQuery?.message?.text;
     const sold = `💰 Sold for ${formatBeans(sale.amount)}.`;
     // Edit first, then the pop-up, same order as the pet card (see PetComposer.handleButton).
     await (original !== undefined ? ctx.editMessageText(`${original}\n${sold}`) : ctx.editMessageReplyMarkup()).catch((err) =>
       console.error(err)
     );
-    await ctx.answerCallbackQuery({ text: withFreshness(`${sold} You have ${formatBeans(sale.balance)}.`), show_alert: true });
+    await ctx.answerCallbackQuery({
+      text: withTrophyLines(withFreshness(`${sold} You have ${formatBeans(sale.balance)}.`), news.lines),
+      show_alert: true,
+    });
+    await this.postNews(ctx, chatId, news.posts);
+  }
+
+  // Tells the museum (see museum-events.ts) about something done from a button, and returns its news: trophy lines go
+  // in the tapper's pop-up (see withTrophies), posts go to the chat after it (see postNews).
+  private async museum(ctx: MyContext, chatId: number, event: DistributiveOmit<MuseumEvent, "userId" | "firstName">): Promise<MuseumNews> {
+    return recordMuseumEvent(this.storage, chatId, { ...event, userId: ctx.from!.id, firstName: ctx.from!.first_name } as MuseumEvent);
+  }
+
+  private async postNews(ctx: MyContext, chatId: number, posts: string[]) {
+    await postMuseumNews(ctx.api, chatId, ctx.callbackQuery?.message?.message_thread_id ?? null, posts);
   }
 
   private async sellFromCard(ctx: MyContext) {
@@ -184,7 +232,7 @@ export class StoreComposer extends Composer<MyContext> {
       await ctx.answerCallbackQuery({ text: "Fishing is turned off in this chat." });
       return;
     }
-    const fish = await this.storage.takeFish(chatId, ctx.from.id, "random", "store", "sold");
+    const fish = await this.storage.takeFish(chatId, ctx.from.id, "random", "store", "sold", "legal");
     if (!fish) {
       await ctx.answerCallbackQuery({ text: "🪣 Your bucket's empty. Go /fish first.", show_alert: true });
       return;
@@ -192,27 +240,24 @@ export class StoreComposer extends Composer<MyContext> {
 
     // Taking the gamble on a random fish quietly pays RANDOM_SELL_BONUS extra. It's never mentioned: the pop-up just
     // shows the (higher) total.
-    const sale = await this.sell(chatId, ctx.from, fish, STORE_CONFIG.RANDOM_SELL_BONUS);
+    const { sale, news } = await sellTakenFish(this.storage, chatId, ctx.from, fish, {
+      random: true,
+      bonus: STORE_CONFIG.RANDOM_SELL_BONUS,
+      record: (event) => this.museum(ctx, chatId, event),
+    });
     await this.refreshCard(ctx, chatId);
     const weight = fish.weight.toFixed(1);
     await ctx.answerCallbackQuery({
-      text: withFreshness(
-        `${fish.emoji} The shopkeeper reached into your bucket and pulled out ${weightArticle(weight)} ${weight} lb ${fish.species}. ` +
-          `Sold for ${formatBeans(sale.amount)}. You have ${formatBeans(sale.balance)}.`
+      text: withTrophyLines(
+        withFreshness(
+          `${fish.emoji} The shopkeeper reached into your bucket and pulled out ${weightArticle(weight)} ${weight} lb ${fish.species}. ` +
+            `Sold for ${formatBeans(sale.amount)}. You have ${formatBeans(sale.balance)}.`
+        ),
+        news.lines
       ),
       show_alert: true,
     });
-  }
-
-  // Pays for a fish already taken from the bucket, and puts the fish back if the payout fails, so a
-  // broken sale never just eats someone's fish.
-  private async sell(chatId: number, from: { id: number; first_name: string }, fish: HeldFish, bonus = 0) {
-    try {
-      return await this.storage.sellFish(chatId, { userId: from.id, firstName: from.first_name, fish, bonus });
-    } catch (err) {
-      await this.storage.returnFish(chatId, fish.id).catch((refundErr) => console.error("returnFish failed", fish, refundErr));
-      throw err;
-    }
+    await this.postNews(ctx, chatId, news.posts);
   }
 
   // Rod / Boat / Worms. Everything about the purchase is in the tapper's pop-up; only a finished rod or
@@ -232,10 +277,17 @@ export class StoreComposer extends Composer<MyContext> {
       firstName: ctx.from.first_name,
       item: match[1] as StoreItem,
     });
+    const news =
+      result.kind === "BOUGHT"
+        ? await this.museum(ctx, chatId, { kind: "buy", item: result.item, onSale: result.onSale, rod: result.gear.rod, boat: result.gear.boat })
+        : null;
     if (result.kind === "BOUGHT" && result.item !== "worms") {
       await this.refreshCard(ctx, chatId);
     }
-    await ctx.answerCallbackQuery({ text: gearPopup(result), show_alert: true });
+    await ctx.answerCallbackQuery({ text: withTrophyLines(gearPopup(result), news?.lines ?? []), show_alert: true });
+    if (news) {
+      await this.postNews(ctx, chatId, news.posts);
+    }
   }
 
   private async showWallet(ctx: MyContext) {
@@ -245,7 +297,7 @@ export class StoreComposer extends Composer<MyContext> {
     const chatId = ctx.chat.id;
     const fishing = await this.fishingOn(chatId);
     const [bucket, wallet] = await Promise.all([
-      fishing ? this.storage.getFishBucket(chatId, ctx.from.id) : Promise.resolve([]),
+      fishing ? this.storage.getFishBucket(chatId, ctx.from.id, "legal") : Promise.resolve([]),
       this.storage.getWallet(chatId, ctx.from.id),
     ]);
     const lines = [`👛 You have ${formatBeans(wallet.balance)}.`];
@@ -255,8 +307,10 @@ export class StoreComposer extends Composer<MyContext> {
         wormsLine(wallet.gear.worms),
         gearLine(wallet.gear)
       );
-      if (bucket.some((fish) => fish.daysHeld >= OLD_FISH_DAYS)) {
-        lines.push(`\nSome of those fish have been in there a while.`); // after a blank line
+      const states = bucket.length > 0 ? await this.storage.getFishFreshness(chatId, ctx.from.id, bucket.map((fish) => fish.caughtAt)) : [];
+      const past = states.filter((state) => state.band !== "fresh").length;
+      if (past > 0) {
+        lines.push(`\n${past} of those are past their best.`); // after a blank line
       }
     }
     await ctx.answerCallbackQuery({ text: fitPopup(lines), show_alert: true });
@@ -265,7 +319,7 @@ export class StoreComposer extends Composer<MyContext> {
 
 // Plain text: Telegram pop-ups don't render HTML.
 function gearPopup(result: StoreTapResult): string {
-  const emoji = result.item === "worms" ? WORMS.emoji : GEAR_LINES[result.item].emoji;
+  const emoji = result.item === "worms" ? ITEMS.worms.emoji : GEAR_LINES[result.item].emoji;
   const pitch = result.item === "worms" ? "half the junk on your next cast" : GEAR_LINES[result.item].pitch;
   switch (result.kind) {
     case "CONFIRM":
@@ -275,7 +329,9 @@ function gearPopup(result: StoreTapResult): string {
     case "MAXED":
       return `${emoji} You already have the ${result.name}. It doesn't get better than this.`;
     case "FULL":
-      return `${WORMS.emoji} Your worm can is full (${result.worms}). Go use some.`;
+      return `${ITEMS.worms.emoji} Your worm can is full (${result.worms}). Go use some.`;
+    case "IMPOUNDED":
+      return `🚚 ${IMPOUNDED_REFUSAL}`;
     case "BOUGHT":
       return result.item === "worms"
         ? `${emoji} Bought a worm. It goes on your next cast. Worms: ${result.gear.worms}. ${formatBeans(result.balance)} left.`
@@ -290,7 +346,7 @@ function gearLine(gear: AnglerGear): string {
 }
 
 function wormsLine(worms: number): string {
-  return worms === 0 ? `${WORMS.emoji} No worms.` : `${WORMS.emoji} ${worms} worm${worms === 1 ? "" : "s"}.`;
+  return worms === 0 ? `${ITEMS.worms.emoji} No worms.` : `${ITEMS.worms.emoji} ${worms} worm${worms === 1 ? "" : "s"}.`;
 }
 
 // Now and then, the shopkeeper hints that fish might not keep (see FRESHNESS_LINES), if it fits.
@@ -348,7 +404,8 @@ export function renderStoreCard(
 //
 //   💰 Galen sold an 8.1 lb koi for 🫘9.
 function formatCard(card: StoreCard, fishing: boolean): string {
-  const sections = [`🏪 <b>General Store</b>`];
+  // The museum's Hall of Legends, once complete, puts its 🦈 on the card for good (see collections.ts).
+  const sections = [`🏪 <b>General Store</b>${card.legend ? " 🦈" : ""}`];
   if (card.sale) {
     // The one public nudge on a sale day; the details (what costs what) are in the store page.
     sections.push(`🏷️ <b>Sale today: ${SALE_PERCENT}% off everything!</b>`);
@@ -374,6 +431,15 @@ function formatCard(card: StoreCard, fishing: boolean): string {
   } else if (activity?.kind === "fund") {
     const { firstName, amount } = activity;
     sections.push(`<i>🐾 ${escapeHtml(firstName)} chipped in ${formatBeans(amount)} to the pet fund.</i>`);
+  } else if (activity?.kind === "feed") {
+    sections.push(`<i>🍽️ ${escapeHtml(activity.firstName)} fed ${escapeHtml(activity.pet)}.</i>`);
+  } else if (activity?.kind === "donate") {
+    const { firstName, label } = activity;
+    sections.push(`<i>🏛️ ${escapeHtml(firstName)} donated ${weightArticle(label)} ${escapeHtml(label)}.</i>`);
+  } else if (activity?.kind === "medicine") {
+    sections.push(`<i>💊 ${escapeHtml(activity.firstName)} gave ${escapeHtml(activity.pet)} medicine.</i>`);
+  } else if (activity?.kind === "impound") {
+    sections.push(`<i>🚚 ${escapeHtml(activity.firstName)} got their gear out of impound</i>`);
   }
   return sections.join("\n\n");
 }
