@@ -48,6 +48,8 @@ import {
   shouldNudge,
   tipAutoCatches,
   tipExpiresAt,
+  patrolAt,
+  roundPriors,
   tipPayable,
   trailLostHeat,
   type ArrestLineKey,
@@ -176,7 +178,7 @@ export interface BucketFish extends FishingCatch {
 
 // POACHED: asked for a legal fish, and this one's poached. LEGAL: the reverse. LACED: the fish is laced, and the use wasn't "eaten".
 export type TakeFishByIdResult =
-  | { ok: true; fish: HeldFish }
+  | { ok: true; fish: HeldFish; stolen: boolean } // stolen: taken from another angler (the fence records it, see SaleVenue)
   | { ok: false; reason: "NOT_YOURS" | "GONE" | "POACHED" | "LEGAL" | "HELD" | "LACED" };
 
 // A one-time line for the page: its kind, a beans amount, and a fish ("32.1 lb pike") for the ones that name one.
@@ -275,11 +277,22 @@ export interface ArrestResolution {
   suspendDays: number;
   backOn: string | null; // the fishing date (YYYY-MM-DD) the suspension ends and they can fish again; null for "ran"
   fine: FineBase;
+  priors: number; // p: the rounded, capped priors from before this bust, the one the fine and suspension used (the impound fee's too)
 }
 export type ResolveArrestResult = { ok: true; resolution: ArrestResolution } | { ok: false; reason: "NOT_YOURS" | "SETTLED" };
 
 // Steal and Pack up (see steal and packUp). dock: the fish and its reply, for the edit.
-export type StealResult = { ok: true; dock: DockedFish; intro: boolean } | { ok: false; reason: "OWN" | "PACKED" | "LATE" | "LIMIT" };
+// arrest: the red-handed roll's arrest (a reply to the dock message), null on a miss.
+export interface StealInput {
+  chatId: number;
+  catchId: number;
+  userId: number;
+  firstName: string;
+  replyTo: ArrestNotice["replyTo"]; // the dock message the Steal was tapped on
+}
+export type StealResult =
+  | { ok: true; dock: DockedFish; intro: boolean; arrest: ArrestNotice | null }
+  | { ok: false; reason: "OWN" | "PACKED" | "LATE" | "LIMIT" | "SUSPENDED" };
 export type PackResult =
   | { ok: true; tapped: DockedFish; others: DockedFish[]; intro: boolean }
   | { ok: false; reason: "NOT_YOURS" | "PACKED" | "GONE" };
@@ -356,14 +369,16 @@ export type WardenEffect =
   | { kind: "tip_reward"; tipId: number; userId: number; firstName: string }
   // A settled bust's fine whose effect hasn't been marked done (markFineDone): charged again, safe because collectFine is
   // idempotent by id. No message, no museum.
-  | { kind: "collect_fine"; arrestId: number; userId: number; firstName: string; fine: FineBase }
+  // priors: the bust's p, for the impound (undefined on a row from before it was stored: no impound then).
+  | { kind: "collect_fine"; arrestId: number; userId: number; firstName: string; fine: FineBase; priors?: number }
   // A fish nobody packed or stole, packed by its dock time running out: its reply loses its buttons.
 
 // Everything the warden schedules is a row in warden_timers. Kinds are stored: never rename them. arrest_fine / tip_fine
 // (ref_id the arrest or tip id) are the fine outbox's retries (see retryFine); tip_fine covers a tip's reward as well as its
-// fine. A leftover 'patrol' row (there are no patrols any more) is deleted by the
-// version 11 migration, and would be ignored anyway.
-type WardenTimerKind = "hot_end" | "run_end" | "arrest_default" | "tip_expiry" | "arrest_fine" | "tip_fine";
+// fine. patrol (ref_id 0) is the warden's hourly roll on someone watched: set when they become watched, re-armed after a roll that
+// doesn't arrest, deleted when watching ends. (An older 'patrol' kind was deleted by the version 11 migration; this one
+// is new, and only ever exists for someone watched.)
+type WardenTimerKind = "hot_end" | "run_end" | "patrol" | "arrest_default" | "tip_expiry" | "arrest_fine" | "tip_fine";
 
 // A settled bust's or false report's fine (or a tip's reward) not marked done is charged again after FINE_RETRY_AFTER seconds, then every
 // FINE_RETRY_EVERY, until FINE_RETRY_GIVE_UP after it was settled.
@@ -1145,7 +1160,7 @@ export class Fishing extends DurableObject<Env> {
       usedFor,
       id
     );
-    return { ok: true, fish: { id: fish.id, species: fish.species, emoji: fish.emoji, weight: fish.weight, caughtAt: fish.caughtAt, laced: fish.laced === 1 } };
+    return { ok: true, fish: { id: fish.id, species: fish.species, emoji: fish.emoji, weight: fish.weight, caughtAt: fish.caughtAt, laced: fish.laced === 1 }, stolen: fish.stolen === 1 };
   }
 
   // Whether the fence holds a fish of this holder's right now (fenceHolds): taken by a crime against a player, and the holder watched.
@@ -1709,32 +1724,33 @@ export class Fishing extends DurableObject<Env> {
       sql.exec(`UPDATE warden SET pending_arrest_id = NULL, on_the_run_until = ? WHERE user_id = ?`, until, userId);
       this.deleteTimer("arrest_default", userId, arrestId);
       this.setTimer("run_end", userId, 0, until);
+      this.setTimer("patrol", userId, 0, patrolAt(now, AWAKE));
       return {
         ok: true,
-        resolution: { ...base, outcome: "ran", seized: [], suspendDays: 0, backOn: null, fine: { flat: 0 } },
+        resolution: { ...base, outcome: "ran", seized: [], suspendDays: 0, backOn: null, fine: { flat: 0 }, priors: 0 },
       };
     }
 
     const outcome = running ? "run_failed" : choice === "default" ? "defaulted" : "paid";
-    const { seized, suspendDays, backOn, fine } = this.bust(arrest, now);
+    const { seized, suspendDays, backOn, fine, priors } = this.bust(arrest, now);
     sql.exec(
       `UPDATE arrests SET status = ?, seized = ?, suspend_days = ?, settled_at = ?, fine_base = ? WHERE id = ?`,
       outcome,
       seized.length,
       suspendDays,
       now,
-      JSON.stringify(fine),
+      JSON.stringify({ ...fine, priors }), // the retry (see retryFine) needs p for the impound fee as well
       arrestId
     );
     this.setTimer("arrest_fine", userId, arrestId, now + FINE_RETRY_AFTER);
-    return { ok: true, resolution: { ...base, outcome, seized, suspendDays, backOn, fine } };
+    return { ok: true, resolution: { ...base, outcome, seized, suspendDays, backOn, fine, priors } };
   }
 
   // The offense's penalty (OFFENSES[offense].penalty): seize what it says (the whole Stash), suspend by the priors before
   // this bust (suspensionDays: the rest of today plus SUSPEND_DAYS fishing days), and the fine base for collectFine (charged
   // by the Worker; see settleArrest). Then heat to BUST_HEAT, the window and any run over, the person's timers gone, and a
   // prior added.
-  private bust(arrest: ArrestRow, now: number): Pick<ArrestResolution, "seized" | "suspendDays" | "backOn" | "fine"> {
+  private bust(arrest: ArrestRow, now: number): Pick<ArrestResolution, "seized" | "suspendDays" | "backOn" | "fine" | "priors"> {
     const sql = this.ctx.storage.sql;
     const row = this.wardenRow(arrest.user_id)!;
     const { penalty } = OFFENSES[arrest.offense];
@@ -1759,6 +1775,7 @@ export class Fishing extends DurableObject<Env> {
         : [];
     const suspendDays = penalty.suspendDays(priors);
     const fine = penalty.fine(priors);
+    const p = roundPriors(priors); // the same rounding and cap penalty.fine / suspendDays use, for the impound fee
     const { date, dayNumber } = this.today();
     // The rest of today, plus suspendDays fishing days (suspended_until_day is exclusive). A longer one already running stays.
     sql.exec(
@@ -1775,7 +1792,7 @@ export class Fishing extends DurableObject<Env> {
       arrest.user_id
     );
     sql.exec(
-      `DELETE FROM warden_timers WHERE user_id = ? AND kind IN ('hot_end', 'run_end', 'arrest_default')`,
+      `DELETE FROM warden_timers WHERE user_id = ? AND kind IN ('hot_end', 'run_end', 'patrol', 'arrest_default')`,
       arrest.user_id
     );
     // The offense's feed ban (poisoning's; 0 days for the rest), from this bust. A longer one already running stays.
@@ -1789,7 +1806,7 @@ export class Fishing extends DurableObject<Env> {
     }
     // A longer suspension already running is the one that counts.
     const until = this.wardenRow(arrest.user_id)?.suspended_until_day ?? dayNumber + 1 + suspendDays;
-    return { seized, suspendDays, backOn: addDays(date, until - dayNumber), fine };
+    return { seized, suspendDays, backOn: addDays(date, until - dayNumber), fine, priors: p };
   }
 
   // Every fish this thief holds that was taken from someone else (stolen = 1), back to the angler who caught it: owner_id is
@@ -1843,6 +1860,7 @@ export class Fishing extends DurableObject<Env> {
       userId
     );
     this.setTimer("hot_end", userId, 0, until);
+    this.setTimer("patrol", userId, 0, patrolAt(now, AWAKE));
     return false;
   }
 
@@ -1958,6 +1976,7 @@ export class Fishing extends DurableObject<Env> {
     );
     this.deleteTimer("hot_end", userId, 0);
     this.deleteTimer("run_end", userId, 0);
+    this.deleteTimer("patrol", userId, 0);
     let voided: { messageId: number; threadId: number | null; firstName: string } | null = null;
     if (row.pending_arrest_id !== null) {
       const arrestId = row.pending_arrest_id;
@@ -2033,15 +2052,15 @@ export class Fishing extends DurableObject<Env> {
   // shopkeeper's first word (STEAL_INTRO_LINE), true if they've never heard it, on the same show-once flag as the poach intro
   // (takeIntro), so a thief whose first crime is a steal still learns there's a Black Market. One synchronous step, so two
   // thieves at once can't both take it.
-  async steal(input: { catchId: number; userId: number; firstName: string }): Promise<StealResult> {
-    const result = this.stealNow(input, nowSec());
+  async steal(input: StealInput, random: () => number = Math.random): Promise<StealResult> {
+    const result = this.stealNow(input, nowSec(), random);
     if (result.ok) {
       await this.scheduleAlarm();
     }
     return result;
   }
 
-  private stealNow(input: { catchId: number; userId: number; firstName: string }, now: number): StealResult {
+  private stealNow(input: StealInput, now: number, random: () => number): StealResult {
     const sql = this.ctx.storage.sql;
     const { date, dayNumber } = this.today();
     const row = this.dockRow(input.catchId);
@@ -2056,6 +2075,10 @@ export class Fishing extends DurableObject<Env> {
       const late = row.status === "held" && row.owner_id === row.user_id && row.packed === 0 && row.dock_until !== null;
       return { ok: false, reason: late ? "LATE" : "PACKED" };
     }
+    // A suspended thief can't steal (the same day check as the cast path), refused before anything changes.
+    if ((this.wardenRow(input.userId)?.suspended_until_day ?? 0) > dayNumber) {
+      return { ok: false, reason: "SUSPENDED" };
+    }
     const stolenToday = sql
       .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM catches WHERE stolen_by = ? AND stolen_day = ?`, input.userId, dayNumber)
       .one().n;
@@ -2064,7 +2087,14 @@ export class Fishing extends DurableObject<Env> {
     }
     sql.exec(`UPDATE catches SET owner_id = ?, stolen = 1, stolen_by = ?, stolen_day = ?, stolen_at = ? WHERE id = ?`, input.userId, input.userId, dayNumber, now, row.id);
     this.commitOffense(input.userId, input.firstName, "theft", { priorToday: 0, lake: lakeTier(this.castsOn(date)) }, now, dayNumber);
-    return { ok: true, dock: dockedFish(row), intro: this.takeIntro(input.userId) };
+    // Caught red-handed: the warden rolls on the spot with the heat the theft just added. Not a chat trigger, so the grace
+    // period doesn't cover it; the arrest replies to the dock message the fish came from and, being a theft, gives it back on a bust.
+    const hearing = this.hear(
+      { chatId: input.chatId, userId: input.userId, firstName: input.firstName, trigger: "red_handed", replyTo: input.replyTo },
+      now,
+      random
+    );
+    return { ok: true, dock: dockedFish(row), intro: this.takeIntro(input.userId), arrest: hearing.kind === "arrest" ? hearing.notice : null };
   }
 
   // Pack up tapped on a /fish reply: only the angler. Packs every fish of theirs still on the dock (its dock time ends now),
@@ -2328,8 +2358,8 @@ export class Fishing extends DurableObject<Env> {
       if (!arrest || arrest.fine_done === 1 || arrest.fine_base === null || age > FINE_RETRY_GIVE_UP) {
         return;
       }
-      const fine = JSON.parse(arrest.fine_base) as FineBase;
-      effects.push({ kind: "collect_fine", arrestId: id, userId, firstName: arrest.first_name, fine });
+      const { priors, ...fine } = JSON.parse(arrest.fine_base) as FineBase & { priors?: number };
+      effects.push({ kind: "collect_fine", arrestId: id, userId, firstName: arrest.first_name, fine, ...(priors !== undefined && { priors }) });
     } else {
       const tip = sql
         .exec<{ tipster_name: string; status: string; fine_done: number; expires_at: number }>(
@@ -2413,6 +2443,9 @@ export class Fishing extends DurableObject<Env> {
           sql.exec(`UPDATE warden SET on_the_run_until = NULL WHERE user_id = ? AND on_the_run_until <= ?`, timer.user_id, now);
           this.watchEnded(timer.user_id, now, effects);
           break;
+        case "patrol":
+          this.patrol(timer.user_id, crime, now, random, effects);
+          break;
         case "arrest_default": {
           const open = sql
             .exec<{ message_id: number | null; status: string }>(`SELECT message_id, status FROM arrests WHERE id = ?`, timer.ref_id)
@@ -2441,6 +2474,24 @@ export class Fishing extends DurableObject<Env> {
     return effects;
   }
 
+  // The hourly patrol: one roll of the patrol trigger through hear (heat, modifiers, an open arrest and the debug log all apply).
+  // Only for someone still watched, and only while crime is on. A hit is an arrest posted fresh (an "arrest" effect, like a tip's);
+  // anything else re-arms it, as long as they're still watched. An arrest's settlement owns the timer after that: a bust deletes it
+  // and a good run sets it again.
+  private patrol(userId: number, crime: boolean, now: number, random: () => number, effects: WardenEffect[]): void {
+    const row = this.wardenRow(userId);
+    if (!crime || !row || !isWatched(row, now)) {
+      return;
+    }
+    const chatId = this.ctx.storage.sql.exec<{ chat_id: number | null }>(`SELECT chat_id FROM settings WHERE id = 1`).one().chat_id ?? 0;
+    const hearing = this.hear({ chatId, userId, firstName: row.first_name, trigger: "patrol", replyTo: null }, now, random);
+    if (hearing.kind === "arrest") {
+      effects.push({ kind: "arrest", notice: hearing.notice });
+      return;
+    }
+    this.setTimer("patrol", userId, 0, patrolAt(now, AWAKE));
+  }
+
   // A hot window's end or a run's end. Nothing while still watched (a later offense or run has its own timer) or while
   // an arrest is open (its settlement decides). Otherwise, if a hot window just ran out, the trail is lost: heat down
   // (trailLostHeat, on top of decay), the notice, and the effect.
@@ -2449,6 +2500,7 @@ export class Fishing extends DurableObject<Env> {
     if (!row || row.pending_arrest_id !== null || isWatched(row, now)) {
       return;
     }
+    this.deleteTimer("patrol", userId, 0);
     if (row.hot_until !== null) {
       const heat = trailLostHeat(decayHeat(row.heat, now - row.heat_at));
       this.ctx.storage.sql.exec(

@@ -9,11 +9,11 @@
 //   heat   - each offense adds some (OFFENSES[id].heat), and it decays with a half-life of HEAT_HALF_LIFE_DAYS.
 //   hot    - an offense makes you hot for HOT_AWAKE_HOURS of the awake window (10am-10pm ET). A second one restarts it.
 //   a roll - while hot (or on the run), each trigger rolls 1 - exp(-K_MSG x heat x multiplier). At heat 2 / 4.35 / 11
-//            an ordinary message is about 5% / 10% / 23%, and ten messages at heat 4.35 is about 65%. Silence is 0%. The
-//            fence rolls once a visit, and a visit is one fish.
+//            an ordinary message is about 5% / 10% / 23%, and ten messages at heat 4.35 is about 65%. Silence is not safe: a patrol rolls once an awake hour while watched (PATROL_EVERY_AWAKE_HOURS, x0.15). The
+//            fence rolls once a visit, and a visit is one fish; a steal rolls once on the spot (red_handed).
 //   tips   - a tip on someone hot is settled later (a flat TIP.REWARD if right, a flat TIP.FALSE_REPORT_FINE if wrong); a tip
-//            on someone on the run, or a victim's tip on their thief, is an automatic catch (see tipAutoCatches). There are no patrols: tips are the backstop.
-// A bust's fine is what the person fenced since their last bust plus FINE_PENALTY x (priors + 1), taken from the wallet only,
+//            on someone on the run, or a victim's tip on their thief, is an automatic catch (see tipAutoCatches).
+// A bust's fine is what the person fenced since their last bust (stolen fish at FINE_STOLEN_SHARE) plus FINE_PENALTY x (priors + 1), taken from the wallet only,
 // down to 0 and never lower: no debt (see chargeFine). Priors count at most PRIORS_CAP. A suspension leaves 1 legal cast a day
 // and no poaching (castLegality in fishing-math.ts).
 // Nobody is ever shown heat, tiers or odds.
@@ -38,6 +38,7 @@ export interface WardenConfig {
   ARREST_WINDOW_SECONDS: number;
   RUN_ODDS: number;
   ON_THE_RUN_AWAKE_HOURS: number;
+  PATROL_EVERY_AWAKE_HOURS: number;
   THEFT_HEAT: number;
   POISON_HEAT: number;
   POISON_FEED_BAN_DAYS: number;
@@ -46,6 +47,9 @@ export interface WardenConfig {
   PRIORS_CAP: number;
   SUSPEND_DAYS: number[];
   FINE_PENALTY: number;
+  FINE_POACHED_SHARE: number;
+  FINE_STOLEN_SHARE: number;
+  IMPOUND: { RATE_PER_PRIOR: number; MAX_RATE: number };
   FENCE: { HEAT_MIN: number; HEAT_MAX: number; DEMAND_STEP: number; DEMAND_FLOOR: number; EAGER_AT: number };
   TIP: { PER_DAY: number; EXPIRY_AWAKE_HOURS: number; REWARD: number; FALSE_REPORT_FINE: number; REPAY_DAYS: number };
   STEAL: { PER_DAY: number };
@@ -93,6 +97,11 @@ export const WARDEN: WardenConfig = {
   RUN_ODDS: 0.25,
   ON_THE_RUN_AWAKE_HOURS: 2,
 
+  // Silence is not immunity: while someone is watched (hot or on the run), the warden rolls the patrol trigger for them once
+  // every PATROL_EVERY_AWAKE_HOURS of the awake window. Calibrated in the simulator with the trigger's 0.15 multiplier: one outing
+  // at heat about 4.35 comes to roughly a 12% chance over the 8-hour window, so a quiet lie-low is a risk, not a guarantee.
+  PATROL_EVERY_AWAKE_HOURS: 1,
+
   // Stealing (see OFFENSES.theft) is a flat heat, enough on its own to make a thief wanted (the tier floor is 3): the same
   // warden, a different crime. A decayed 4 is still about 2.8 when the hot window ends, a person of interest.
   THEFT_HEAT: 4,
@@ -112,6 +121,16 @@ export const WARDEN: WardenConfig = {
   PRIORS_CAP: 3,
   SUSPEND_DAYS: [1, 3, 5, 7],
   FINE_PENALTY: 10,
+  // A bust takes back this share of what poached fish fetched at the fence since the last bust, and FINE_STOLEN_SHARE of what
+  // stolen fish fetched. Crime should pay: in the sim (12-01), half back with the impound below leaves a careful poacher about
+  // 35-70% ahead of legal play, while daily or chatty crime still loses.
+  FINE_POACHED_SHARE: 0.5,
+  FINE_STOLEN_SHARE: 0.5,
+
+  // The impound lot: a bust impounds all of the person's gear (it works as the first tier until one release fee is paid). The fee
+  // is min(MAX_RATE, RATE_PER_PRIOR x (p + 1)) of the gear's list prices (their current tier on every line, summed), p being the
+  // same rounded, capped priors the fine and the suspension use. A fourth bust and later cost MAX_RATE.
+  IMPOUND: { RATE_PER_PRIOR: 0.05, MAX_RATE: 0.2 },
 
   // The fence pays the General Store's price x heat factor x demand factor. Heat factor: HEAT_MIN cold, sliding up to
   // HEAT_MAX at most wanted (hot money moves fast). Demand: DEMAND_STEP off for each poached fish fenced in the chat
@@ -138,7 +157,7 @@ const FENCE_MIN_PRICE = 1;
 
 // ---- Triggers: data, one row each. The key picks the multiplier, the arrest line set, and the museum event's trigger. ----
 // Keys are stored (arrests.line_key, museum stats): never rename them.
-export type WardenTriggerKey = "message" | "reaction" | "loose_lips" | "at_the_lake" | "fence" | "tip";
+export type WardenTriggerKey = "message" | "reaction" | "loose_lips" | "at_the_lake" | "fence" | "tip" | "patrol" | "red_handed";
 export interface WardenTrigger {
   multiplier: number;
   chat: boolean; // a chat message or reaction: grace, burst, and the mustache apply, and it counts as a message while hot
@@ -151,6 +170,8 @@ export const WARDEN_TRIGGERS: Record<WardenTriggerKey, WardenTrigger> = {
   at_the_lake: { multiplier: 2, chat: true, post: "reply" }, // a fishing command: seen at the dock
   fence: { multiplier: 2, chat: false, post: "fresh" }, // a visit to the fence while watched: one fish, one roll
   tip: { multiplier: 2, chat: false, post: "fresh" }, // the one roll a correct tip makes at once
+  patrol: { multiplier: 0.15, chat: false, post: "fresh" }, // the warden checks on someone watched, once an awake hour, however quiet they are
+  red_handed: { multiplier: 1, chat: false, post: "reply" }, // a steal's roll on the spot: replies to the dock message the fish was taken from
 };
 export const WARDEN_MODIFIERS = {
   tipped: { multiplier: 2, cap: 4 }, // per correct active tip on you
@@ -205,7 +226,7 @@ export interface OffenseDef extends OffenseRules {
   tipCorrect: "watched"; // what makes a tip about it correct: the target is hot or on the run right now
 }
 
-// What a bust takes, shared by every offense: the fine (see chargeFine) and the whole Stash.
+// What a bust takes, shared by every offense: the fine (see chargeFine), the whole Stash and the impound lot (see impoundFee).
 const SHARED_PENALTY: OffenseDef["penalty"] = {
   seize: "poached_fish",
   seizeItems: [],
@@ -353,6 +374,10 @@ export function onTheRunUntil(now: number, awake: AwakeWindow): number {
   return awake.deadline(now, WARDEN.ON_THE_RUN_AWAKE_HOURS);
 }
 
+export function patrolAt(now: number, awake: AwakeWindow): number {
+  return awake.deadline(now, WARDEN.PATROL_EVERY_AWAKE_HOURS);
+}
+
 export function tipExpiresAt(now: number, awake: AwakeWindow): number {
   return awake.deadline(now, WARDEN.TIP.EXPIRY_AWAKE_HOURS);
 }
@@ -360,7 +385,7 @@ export function tipExpiresAt(now: number, awake: AwakeWindow): number {
 // ---- Penalties ----
 
 // The priors a penalty counts: round(priors), 0 to PRIORS_CAP.
-function roundPriors(priors: number): number {
+export function roundPriors(priors: number): number {
   return Math.min(WARDEN.PRIORS_CAP, Math.max(0, Math.round(priors)));
 }
 
@@ -378,10 +403,23 @@ export interface FineCharge {
   paid: number; // from the wallet now
   forgiven: number; // amount - paid: what the wallet couldn't cover
 }
-export function chargeFine(input: { base: FineBase; fenced: number; balance: number }): FineCharge {
-  const amount = Math.max(0, Math.round(input.fenced)) + Math.max(0, input.base.flat);
+// fenced: what poached fish fetched since the last bust, counted at FINE_POACHED_SHARE. fencedStolen: what stolen fish fetched,
+// counted at FINE_STOLEN_SHARE. One rounding over both shares.
+export function chargeFine(input: { base: FineBase; fenced: number; fencedStolen?: number; balance: number }): FineCharge {
+  const amount =
+    Math.round(WARDEN.FINE_POACHED_SHARE * Math.max(0, input.fenced) + WARDEN.FINE_STOLEN_SHARE * Math.max(0, input.fencedStolen ?? 0)) +
+    Math.max(0, input.base.flat);
   const paid = Math.min(Math.max(0, input.balance), amount);
   return { amount, paid, forgiven: amount - paid };
+}
+
+// The impound lot's release fee, set at the bust: round(min(MAX_RATE, RATE_PER_PRIOR x (p + 1)) x listed). listed: the list prices
+// of the tiers the person owns, summed over every gear line (see ownedListPrice in gear.ts; passed in so this file stays free
+// of runtime imports). p: the priors before this bust (rounded and capped here like the fine's). 0 when nothing is above tier 0,
+// which is also when nothing is impounded.
+export function impoundFee(priors: number, listed: number): number {
+  const rate = Math.min(WARDEN.IMPOUND.MAX_RATE, WARDEN.IMPOUND.RATE_PER_PRIOR * (roundPriors(priors) + 1));
+  return Math.round(rate * Math.max(0, listed));
 }
 
 // ---- The fence ----

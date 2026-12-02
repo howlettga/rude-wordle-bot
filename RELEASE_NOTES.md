@@ -6,7 +6,9 @@
 - **Crime.**
   - **Poaching:** cast past your license and you're poaching. Nobody can tell from the chat, but the fish are hot, and so are you.
   - **Stealing:** every catch now has 🫳 Steal and 🎒 Pack up, and anyone can swipe a fish you left on the dock until you pack up.
+  - **No hiding:** while you're hot, the warden also checks on you once an awake hour, so lying low isn't a guarantee. Steal a fish and the warden might catch you on the spot. A suspended person can't steal.
   - **The game warden:** while you're hot, talking in the chat (especially about fish) can get you arrested. Pay up or run for it. Fines come out of your wallet, and you can be suspended for a few days.
+  - **The impound lot:** a bust tows all your gear. Rod, boat, license and cooler work as the basic ones until you pay one fee at the store (5% of what your gear is worth, 10% the second time, up to 20%). A bust takes back only half of what you fenced since the last one, so crime pays if you're careful.
   - **The 🕶️ Black Market:** it opens up for criminals, with a fence for hot fish, fake mustaches and rat poison.
   - **The tip line:** the General Store has an anonymous 📞 tip line. A right tip pays 🫘50; a wrong one costs 🫘10.
   - **The museum:** a crime blotter, an evidence room, a monthly Public Enemy, and lawless trophies you can pin if you want to brag.

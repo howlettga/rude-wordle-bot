@@ -76,7 +76,7 @@ export async function run(w) {
   log("== 5. a migrated chat keeps its earlier activity (the seed) ==");
   // Rewind the world's Store DB to before migration 12 (history in the ledger only), then start a new DO on it.
   const { Store } = await import(pathToFileURL(fileURLToPath(new URL("../../../src/durable-objects/store.ts", import.meta.url))).href);
-  s.db.exec(`DROP TABLE store_activity; DROP TABLE items; DELETE FROM _schema_migrations WHERE id >= 12; DELETE FROM ledger;`);
+  s.db.exec(`DROP TABLE store_activity; DROP TABLE items; DROP TABLE impound; DROP TABLE impound_arrests; ALTER TABLE ledger DROP COLUMN stolen; DELETE FROM _schema_migrations WHERE id >= 12; DELETE FROM ledger;`); // migration 15's tables and column too: the rewound DB re-runs it
   const ins = s.db.prepare(`INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, ?, ?, ?, ?)`);
   ins.run(1, "Old", 40, "sale", "fish", 9, "8.0 lb bass");
   ins.run(2, "Gone", -50, "buy", "fund", null, null); // refunded below

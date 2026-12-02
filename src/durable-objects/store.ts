@@ -4,10 +4,10 @@ import { seededNormal, seededUniform, speciesOfTheDay, speciesTier, storedOrDefa
 import { fishingDayNow } from "../fishing-day.js";
 import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
-import { COOLER_RATES, GEAR_LINES, ITEMS, STARTER_GEAR, type AnglerGear, type GearLine, type ItemId } from "../gear.js";
+import { COOLER_RATES, GEAR_LINES, ITEMS, STARTER_GEAR, ownedListPrice, type AnglerGear, type GearLine, type ItemId } from "../gear.js";
 import { SPOILAGE, freshPrice, freshnessOf, spoilAgeDays, type CoolerStep, type FishFreshness } from "../spoilage.js";
 import { MUSEUM_PERKS, type PerkKey } from "../collections.js";
-import { chargeFine, fenceDemandFactor, fencePrice, type FineBase } from "../warden-math.js";
+import { chargeFine, fenceDemandFactor, fencePrice, impoundFee, type FineBase } from "../warden-math.js";
 import { CREATE_CARDS_TABLE_SQL, latestCard, recordCard, type CardRef } from "./card-registry.js";
 import type { HeldFish } from "./fishing.js";
 import type { StatRow } from "./museum.js";
@@ -26,7 +26,8 @@ export type StoreActivity =
   | { kind: "fund"; firstName: string; amount: number }
   | { kind: "feed"; firstName: string; pet: string } // label = the pet's name
   | { kind: "donate"; firstName: string; label: string } // label e.g. "32.1 lb pike"
-  | { kind: "medicine"; firstName: string; pet: string }; // label = the pet's name
+  | { kind: "medicine"; firstName: string; pet: string } // label = the pet's name
+  | { kind: "impound"; firstName: string }; // someone paid the release fee and got their gear out of the impound lot
 
 // One public store-page action for the store_activity log (see recordStoreActivity).
 export type StoreActivityInput = {
@@ -95,12 +96,26 @@ export type StoreTapResult =
   | { kind: "BOUGHT"; item: StoreItem; name: string; price: number; balance: number; gear: AnglerGear; onSale: boolean }
   | { kind: "CANT_AFFORD"; item: StoreItem; name: string; price: number; balance: number }
   | { kind: "MAXED"; item: StoreItem; name: string } // already has the top tier, or a full worm can
-  | { kind: "FULL"; item: "worms"; worms: number };
+  | { kind: "FULL"; item: "worms"; worms: number }
+  | { kind: "IMPOUNDED"; item: StoreItem; fee: number }; // gear is in the impound lot: nothing is bought or upgraded until it's out
 
 // A buy from the store page (see buyGear), which has its own confirm step, so it never asks for a second tap.
 export type StoreBuyResult = Exclude<StoreTapResult, { kind: "CONFIRM" }>;
 
 export const BUY_CONFIRM_SECONDS = 15;
+
+// What a bust's impound did (see impound): whether this person's gear is in the lot now (a bust with no gear above tier 0 impounds
+// nothing) and the release fee. A retry of the same arrest reports the lot as it stands.
+export interface StoreImpoundResult {
+  impounded: boolean;
+  fee: number;
+}
+
+// Paying the release fee on the store page (see releaseImpound). CANT_AFFORD takes nothing: no partial payment.
+export type StoreReleaseResult =
+  | { ok: true; fee: number; balance: number }
+  | { ok: false; reason: "NOT_IMPOUNDED" }
+  | { ok: false; reason: "CANT_AFFORD"; fee: number; balance: number };
 
 // A purchase that isn't gear (a message in a bottle, a pet fund donation), from charge.
 // amount is what was actually taken (after any sale discount), so a refund gives back exactly that.
@@ -115,7 +130,8 @@ export interface StoreSaleResult {
 // Where a fish is sold: the General Store (legal fish), or the black market's fence (poached fish), which pays the store's
 // price times a heat factor (heat: the seller's, decayed to now, from the Fishing DO's wardenView) and today's demand.
 // Every quote and sale says which: there's no default.
-export type SaleVenue = { kind: "store" } | { kind: "fence"; heat: number };
+// stolen (fence only): the fish was taken from another angler, which the ledger row keeps for a bust's fine (fencedSinceBust).
+export type SaleVenue = { kind: "store" } | { kind: "fence"; heat: number; stolen?: boolean };
 
 // What sell takes: one fish at one venue. A visit to the fence is one fish.
 type SellInput = { chatId: number; userId: number; firstName: string; fish: HeldFish & PricedFish; bonus?: number; venue: SaleVenue };
@@ -339,6 +355,19 @@ export class Store extends DurableObject<Env> {
       sql.exec(`INSERT INTO items (user_id, item, count) SELECT user_id, 'worms', worms FROM gear WHERE worms > 0`);
       sql.exec(`INSERT INTO _schema_migrations (id) VALUES (14)`);
     }
+
+    if (version < 15) {
+      // The impound lot (see impound): one row per person while their gear is towed (fee, since when, the last bust that set it);
+      // the gear table keeps the owned tiers, and gearOf shows tier 0 on every line while a row exists. impound_arrests is every
+      // arrest id already applied, so a retried settle can't impound again after a release. ledger.stolen is the fence's note of
+      // whether the fish was stolen from another angler (NULL on every other row and on fence rows from before), so a bust's
+      // fine can count stolen fish at WARDEN.FINE_STOLEN_SHARE (see fencedSinceBust). Existing rows and indexes are untouched.
+      const sql = this.ctx.storage.sql;
+      sql.exec(`ALTER TABLE ledger ADD COLUMN stolen INTEGER`);
+      sql.exec(`CREATE TABLE impound (user_id INTEGER PRIMARY KEY, fee INTEGER NOT NULL, since INTEGER NOT NULL, arrest_id INTEGER NOT NULL)`);
+      sql.exec(`CREATE TABLE impound_arrests (arrest_id INTEGER PRIMARY KEY)`);
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (15)`);
+    }
   }
 
   // Every perk the chat's museum has earned so far (the Museum DO is the source of truth; this is the store's copy).
@@ -463,8 +492,8 @@ export class Store extends DurableObject<Env> {
     }
 
     const balance = this.balance(userId);
-    const fenced = reason === "bust" ? this.fencedSinceBust(userId) : 0;
-    const fine = chargeFine({ base: input.base, fenced, balance });
+    const { fenced, fencedStolen } = reason === "bust" ? this.fencedSinceBust(userId) : { fenced: 0, fencedStolen: 0 };
+    const fine = chargeFine({ base: input.base, fenced, fencedStolen, balance });
     sql.exec(
       `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'fine', ?, ?, ?)`,
       userId,
@@ -538,17 +567,20 @@ export class Store extends DurableObject<Env> {
     return { paid: true, balance: this.payOut({ userId, firstName: input.firstName, amount }) };
   }
 
-  // The beans this person got from the fence (each 'fence' row's gross) since their last bust's 'fine' row, or ever.
-  private fencedSinceBust(userId: number): number {
+  // The beans this person got from the fence (each 'fence' row's gross) since their last bust's 'fine' row, or ever: fenced is
+  // the poached fish's, which a bust takes back in full, and fencedStolen the stolen fish's, which it takes back at a share
+  // (chargeFine). A fence row with a NULL stolen (from before the column) counts as poached.
+  private fencedSinceBust(userId: number): { fenced: number; fencedStolen: number } {
     return this.ctx.storage.sql
-      .exec<{ fenced: number }>(
-        `SELECT COALESCE(SUM(delta), 0) AS fenced FROM ledger
+      .exec<{ fenced: number; fencedStolen: number }>(
+        `SELECT COALESCE(SUM(CASE WHEN stolen = 1 THEN 0 ELSE delta END), 0) AS fenced,
+                COALESCE(SUM(CASE WHEN stolen = 1 THEN delta ELSE 0 END), 0) AS fencedStolen FROM ledger
          WHERE user_id = ? AND reason = 'fence'
            AND id > COALESCE((SELECT MAX(id) FROM ledger WHERE user_id = ? AND reason = 'fine' AND source = 'bust'), 0)`,
         userId,
         userId
       )
-      .one().fenced;
+      .one();
   }
 
   // The museum's "store:1" backfill (see BACKFILL_SETS in awards.ts), from the ledger and the gear table. Keys and
@@ -645,6 +677,9 @@ export class Store extends DurableObject<Env> {
         case "medicine":
           lastActivity = { kind: row.kind, firstName, pet: label };
           break;
+        case "impound":
+          lastActivity = { kind: "impound", firstName };
+          break;
       }
     }
     return {
@@ -689,13 +724,112 @@ export class Store extends DurableObject<Env> {
     return this.gearOf(userId);
   }
 
-  // worms is the inventory's count (items), never the retired gear.worms column, so castGear and /fish read held worms.
+  // The gear that works: every line at tier 0 while the person's gear is in the impound lot, else what they own (ownedGearOf).
+  // castGear, licenseCasts, the boat, the page's rows and the card's pop-ups all read this, so the lot needs no special case
+  // downstream. worms are held goods, not towed.
   private gearOf(userId: number): AnglerGear {
+    const owned = this.ownedGearOf(userId);
+    return this.impoundOf(userId) ? { ...STARTER_GEAR, worms: owned.worms } : owned;
+  }
+
+  // The tiers this person owns, whatever the lot holds. worms is the inventory's count (items), never the retired gear.worms
+  // column, so castGear and /fish read held worms.
+  private ownedGearOf(userId: number): AnglerGear {
     const row = this.ctx.storage.sql
       .exec<{ rod: number; boat: number; license: number; cooler: number }>(`SELECT rod, boat, license, cooler FROM gear WHERE user_id = ?`, userId)
       .toArray()[0];
     const worms = this.itemCountOf(userId, "worms");
     return row ? { rod: row.rod, boat: row.boat, license: row.license, cooler: row.cooler, worms } : { ...STARTER_GEAR, worms };
+  }
+
+  // This person's impound row, or null when their gear is out.
+  private impoundOf(userId: number): { fee: number; since: number } | null {
+    return (
+      this.ctx.storage.sql.exec<{ fee: number; since: number }>(`SELECT fee, since FROM impound WHERE user_id = ?`, userId).toArray()[0] ?? null
+    );
+  }
+
+  // The impound lot as the page shows it: the release fee, or null when nothing is towed. Read-only. ownedGear is what the
+  // lot holds (the tiers they get back), for the gear rows' names.
+  async impoundView(userId: number): Promise<{ fee: number; since: number; owned: AnglerGear } | null> {
+    const row = this.impoundOf(userId);
+    return row ? { ...row, owned: this.ownedGearOf(userId) } : null;
+  }
+
+  // A bust impounds all of this person's gear (see WARDEN.IMPOUND and impoundFee): it works as tier 0 until one release fee
+  // is paid, the owned tiers staying stored. priors: the bust's p (what the fine and suspension used). Nothing above tier 0:
+  // nothing is impounded. Already impounded: the fee becomes the larger of the old and the new, never stacked. The cooler's
+  // timeline gets a tier 0 row now (and an owned-tier row at release), so spoilAgeDays needs no special case. Idempotent by
+  // arrest id (impound_arrests), like collectFine. One synchronous step.
+  async impound(input: { userId: number; arrestId: number; priors: number }): Promise<StoreImpoundResult> {
+    return this.ctx.storage.transactionSync(() => this.impoundNow(input));
+  }
+
+  private impoundNow(input: { userId: number; arrestId: number; priors: number }): StoreImpoundResult {
+    const { userId, arrestId } = input;
+    const sql = this.ctx.storage.sql;
+    const existing = this.impoundOf(userId);
+    if (sql.exec(`SELECT 1 FROM impound_arrests WHERE arrest_id = ?`, arrestId).toArray().length > 0) {
+      return { impounded: existing !== null, fee: existing?.fee ?? 0 };
+    }
+    sql.exec(`INSERT INTO impound_arrests (arrest_id) VALUES (?)`, arrestId);
+    const owned = this.ownedGearOf(userId);
+    const fee = impoundFee(input.priors, ownedListPrice(owned));
+    if (fee <= 0) {
+      return { impounded: existing !== null, fee: existing?.fee ?? 0 };
+    }
+    sql.exec(`DELETE FROM pending_buys WHERE user_id = ?`, userId);
+    if (existing) {
+      const larger = Math.max(existing.fee, fee);
+      sql.exec(`UPDATE impound SET fee = ?, arrest_id = ? WHERE user_id = ?`, larger, arrestId, userId);
+      return { impounded: true, fee: larger };
+    }
+    const now = nowSec();
+    sql.exec(`INSERT INTO impound (user_id, fee, since, arrest_id) VALUES (?, ?, ?, ?)`, userId, fee, now, arrestId);
+    if (owned.cooler > 0) {
+      sql.exec(`INSERT INTO cooler_log (user_id, tier, since) VALUES (?, 0, ?)`, userId, now);
+    }
+    return { impounded: true, fee };
+  }
+
+  // Pays the release fee and gets the gear back: the page's Impound lot row. The ledger row (a 'buy', source 'impound') and the
+  // wallet debit, the impound row gone and the cooler's owned tier back on its timeline, all in one step. Short of the fee:
+  // CANT_AFFORD and nothing changes.
+  async releaseImpound(input: { userId: number; firstName: string }): Promise<StoreReleaseResult> {
+    return this.ctx.storage.transactionSync(() => {
+      const { userId } = input;
+      const row = this.impoundOf(userId);
+      if (!row) {
+        return { ok: false, reason: "NOT_IMPOUNDED" } as const;
+      }
+      const charged = this.debit({ userId, firstName: input.firstName, amount: row.fee, source: "impound", label: "Impound lot" });
+      if (!charged.ok) {
+        return { ok: false, reason: "CANT_AFFORD", fee: row.fee, balance: charged.balance } as const;
+      }
+      this.clearImpound(userId);
+      return { ok: true, fee: row.fee, balance: charged.balance } as const;
+    });
+  }
+
+  // The owner's /pardon lets the gear out for free. Whether anything was released.
+  async pardonImpound(userId: number): Promise<boolean> {
+    return this.ctx.storage.transactionSync(() => {
+      if (!this.impoundOf(userId)) {
+        return false;
+      }
+      this.clearImpound(userId);
+      return true;
+    });
+  }
+
+  // The gear is out: the row gone, and the cooler's owned tier back on its timeline (if they own one).
+  private clearImpound(userId: number): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`DELETE FROM impound WHERE user_id = ?`, userId);
+    const { cooler } = this.ownedGearOf(userId);
+    if (cooler > 0) {
+      sql.exec(`INSERT INTO cooler_log (user_id, tier, since) VALUES (?, ?, ?)`, userId, cooler, nowSec());
+    }
   }
 
   // A tap on a gear button (see StoreTapResult). No await in here, so a double tap can't buy twice or
@@ -706,6 +840,10 @@ export class Store extends DurableObject<Env> {
     const { userId, item } = input;
 
     if (item !== "worms") {
+      const lot = this.impoundOf(userId);
+      if (lot) {
+        return { kind: "IMPOUNDED", item, fee: lot.fee };
+      }
       const offer = this.offer(this.gearOf(userId), item, this.saleOn(input.chatId));
       if (offer.kind !== "OFFER") {
         return offer;
@@ -768,6 +906,11 @@ export class Store extends DurableObject<Env> {
         case "LIMIT":
           throw new Error("worms have no buy limit");
       }
+    }
+    const lot = this.impoundOf(userId);
+    if (lot) {
+      this.ctx.storage.sql.exec(`DELETE FROM pending_buys WHERE user_id = ?`, userId);
+      return { kind: "IMPOUNDED", item, fee: lot.fee };
     }
     const gear = this.gearOf(userId);
     const onSale = this.saleOn(input.chatId);
@@ -1161,13 +1304,14 @@ export class Store extends DurableObject<Env> {
     const bonus = saleBonus(price, input.bonus ?? 0);
     const amount = price + bonus;
     sql.exec(
-      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, ?, 'fish', ?, ?)`,
+      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label, stolen) VALUES (?, ?, ?, ?, 'fish', ?, ?, ?)`,
       input.userId,
       input.firstName,
       amount,
       reason,
       fish.id,
-      `${fish.weight.toFixed(1)} lb ${fish.species}`
+      `${fish.weight.toFixed(1)} lb ${fish.species}`,
+      venue.kind === "fence" ? (venue.stolen === true ? 1 : 0) : null
     );
     if (venue.kind === "store") {
       this.insertActivity({ kind: "sale", userId: input.userId, firstName: input.firstName, label: `${fish.weight.toFixed(1)} lb ${fish.species}`, amount });

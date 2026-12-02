@@ -14,13 +14,13 @@ export async function run(w) {
 
   log("== 1. migration 14: legacy gear.worms moves into items ==");
   // Rewind the world's Store DB to before migration 14 with Ann holding 3 worms the old way (and Bob none), then boot a new DO.
-  s.db.exec(`DELETE FROM items; DELETE FROM _schema_migrations WHERE id >= 14;`);
+  s.db.exec(`DELETE FROM items; DROP TABLE impound; DROP TABLE impound_arrests; ALTER TABLE ledger DROP COLUMN stolen; DELETE FROM _schema_migrations WHERE id >= 14;`); // 15's tables and column too: the rewound DB re-runs it
   s.db.prepare(`INSERT INTO gear (user_id, rod, boat, worms) VALUES (?, 0, 0, 3)`).run(ANN.id);
   s.db.prepare(`INSERT INTO gear (user_id, rod, boat, worms) VALUES (?, 1, 0, 0)`).run(BOB.id);
   const { Store } = await import(pathToFileURL(fileURLToPath(new URL("../../../src/durable-objects/store.ts", import.meta.url))).href);
   const dbWrap = { exec(qs, ...b) { const r = s.db.prepare(qs).all(...b); return { toArray: () => r, one: () => { if (r.length !== 1) throw new Error("one()"); return r[0]; }, [Symbol.iterator]: () => r[Symbol.iterator]() }; } };
   new Store({ storage: { sql: dbWrap, transactionSync: (fn) => fn() } }, w.env);
-  check(q(s.db, `SELECT MAX(id) AS v FROM _schema_migrations`)[0].v === 14, "the Store DO is at migration 14");
+  check(q(s.db, `SELECT MAX(id) AS v FROM _schema_migrations`)[0].v >= 14, "the Store DO is at migration 14 or later");
   check(held(ANN, "worms") === 3, `Ann's 3 legacy worms are in items (${held(ANN, "worms")})`);
   check(q(s.db, `SELECT COUNT(*) AS n FROM items WHERE user_id = ?`, BOB.id)[0].n === 0, "Bob, with 0 legacy worms, got no row");
   check(q(s.db, `SELECT worms FROM gear WHERE user_id = ?`, ANN.id)[0].worms === 3, "gear.worms is left in place (retired, unread)");

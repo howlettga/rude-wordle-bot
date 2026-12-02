@@ -88,6 +88,12 @@ export const STARTER_GEAR: AnglerGear = { rod: 0, boat: 0, license: 0, cooler: 0
 // The cooler line's spoil rates by tier (see spoilAgeDays).
 export const COOLER_RATES: readonly number[] = GEAR_LINES.cooler.tiers.map((t) => t.effect);
 
+// The list prices of the tiers this gear owns, summed over every line (a Fishing license + Carbon rod + Rowboat + Cooler is
+// 250 + 350 + 60 + 50): what the impound lot's release fee is a share of (see impoundFee in warden-math.ts).
+export function ownedListPrice(owned: Pick<AnglerGear, GearLine>): number {
+  return (Object.keys(GEAR_LINES) as GearLine[]).reduce((sum, line) => sum + (GEAR_LINES[line].tiers[owned[line]]?.price ?? 0), 0);
+}
+
 // The license's legal casts a day (see castLegality). Suspension is the Fishing DO's business, not the gear's.
 export function licenseCasts(gear: AnglerGear): number {
   return GEAR_LINES.license.tiers[gear.license]?.effect ?? 1;

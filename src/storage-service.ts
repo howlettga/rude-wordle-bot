@@ -14,6 +14,7 @@ import type {
   FishingCastResult,
   CastInput,
   PackResult,
+  StealInput,
   StealResult,
   BucketFish,
   WardenNoticeRow,
@@ -38,6 +39,8 @@ import type {
   Store,
   StoreBuyResult,
   StoreFineResult,
+  StoreImpoundResult,
+  StoreReleaseResult,
   FineReason,
   StoreCard,
   StoreChargeResult,
@@ -427,8 +430,8 @@ export class StorageService {
   }
 
   // Steal and Pack up on a /fish reply (see Fishing.steal and Fishing.packUp).
-  stealFish(chatId: number, input: { catchId: number; userId: number; firstName: string }): Promise<StealResult> {
-    return this.fishingStub(chatId).steal(input);
+  stealFish(chatId: number, input: Omit<StealInput, "chatId">): Promise<StealResult> {
+    return this.fishingStub(chatId).steal({ ...input, chatId });
   }
 
   packUp(chatId: number, input: { catchId: number; userId: number }): Promise<PackResult> {
@@ -772,6 +775,24 @@ export class StorageService {
     input: { userId: number; firstName: string; reason: FineReason; refId: number; base: FineBase }
   ): Promise<StoreFineResult> {
     return this.storeStub(chatId).collectFine(input);
+  }
+
+  // The impound lot (see Store.impound): a bust tows all of someone's gear. priors: the bust's p.
+  impoundGear(chatId: number, input: { userId: number; arrestId: number; priors: number }): Promise<StoreImpoundResult> {
+    return this.storeStub(chatId).impound(input);
+  }
+
+  // The store page's release (see Store.releaseImpound), and the owner's /pardon's free one (see Store.pardonImpound).
+  releaseImpound(chatId: number, input: { userId: number; firstName: string }): Promise<StoreReleaseResult> {
+    return this.storeStub(chatId).releaseImpound(input);
+  }
+
+  pardonImpound(chatId: number, userId: number): Promise<boolean> {
+    return this.storeStub(chatId).pardonImpound(userId);
+  }
+
+  getImpound(chatId: number, userId: number) {
+    return this.storeStub(chatId).impoundView(userId);
   }
 
   // The Worker's word that an arrest's or a false report's fine (and bounties) went through, so the DO stops retrying.

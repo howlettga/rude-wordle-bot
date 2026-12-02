@@ -18,8 +18,8 @@
 import { readFileSync, existsSync } from "node:fs";
 import { FISHING_CONFIG, castFactors, castLegality, junkChance, lakeTier, outingRest, rollCatch, speciesForWeight, speciesOfTheDay, speciesTier, tideFor } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice } from "../src/store-math.ts";
-import { OFFENSES, WARDEN, WARDEN_TRIGGERS, chargeFine, decayHeat, decayPriors, fencePrice, heatTier, hotUntil, isFreeOffense, mayRoll, rollChance, rollMultiplier, trailLostHeat } from "../src/warden-math.ts";
-import { COOLER_RATES } from "../src/gear.ts";
+import { OFFENSES, WARDEN, WARDEN_TRIGGERS, chargeFine, decayHeat, decayPriors, fencePrice, heatTier, hotUntil, impoundFee as impoundFeeFor, isFreeOffense, mayRoll, offenseIsFree, rollChance, rollMultiplier, trailLostHeat } from "../src/warden-math.ts";
+import { COOLER_RATES, GEAR_LINES, castGear } from "../src/gear.ts";
 import { SPOILAGE, freshPrice, freshnessOf, spoilAgeDays } from "../src/spoilage.ts";
 import { awakeWindow } from "../src/awake-hours.ts";
 import { EASTERN_CLOCK } from "../src/eastern-time.ts";
@@ -55,6 +55,33 @@ const PROPOSAL = {
   // poacher's cooler, owned from before the first catch; its spoil rate is COOLER_RATES[tier] from gear.ts.
   SPOILAGE_ON: true,
   COOLER_TIER: 0,
+  // Patrols (proposed): while hot, the warden rolls once every PATROL_EVERY_AWAKE_HOURS awake hours whatever you do, at
+  // PATROL_MULTIPLIER, so silence isn't immunity. PATROL_ON=false for the old numbers.
+  PATROL_ON: true,
+  PATROL_EVERY_AWAKE_HOURS: 1,
+  PATROL_MULTIPLIER: 0.15,
+  // Caught red-handed (proposed): a steal rolls once on the spot, at this multiplier on the heat it just added. 0 for none.
+  RED_HANDED_MULTIPLIER: 1,
+  // Stealing (strategies with steal: true): the chance the victim names their thief on the tip line during the hot window,
+  // at a random point of it. A victim's tip is an automatic arrest while the thief still holds the fish.
+  VICTIM_TIP_CHANCE: 0.25,
+  // Repeat-offender penalties (proposed). SUSPENSION_BLOCKS_STEAL: no stealing while suspended (today a suspended thief can
+  // still steal). LICENSE_PULL_AT_PRIORS: a bust with at least this many (rounded, decayed) priors drops the license a tier;
+  // the angler rebuys it at the full price once they can (a spender saves for it instead of spending). -1 for never.
+  SUSPENSION_BLOCKS_STEAL: true,
+  LICENSE_PULL_AT_PRIORS: -1,
+  // Can't pay, do the time (proposed): the part of a fine the wallet can't cover adds a suspension day per UNPAID_BEANS_PER_DAY
+  // beans (rounded up), at most UNPAID_DAYS_CAP. 0 for off.
+  UNPAID_BEANS_PER_DAY: 0,
+  UNPAID_DAYS_CAP: 7,
+  // Impounded until paid (proposed): what the wallet can't cover is owed, and the license works as Basic (1 legal cast)
+  // until it's paid off from later earnings. A spender saves toward it instead of spending.
+  IMPOUND_UNPAID: false,
+  // The impound lot (agreed 12-01): a bust impounds all gear (it works as tier 0) until one release fee is paid, impoundFee
+  // from warden-math.ts (tune with --IMPOUND.RATE_PER_PRIOR / --IMPOUND.MAX_RATE). A bust while impounded keeps the larger
+  // fee. The angler pays it as soon as the wallet covers it (a spender saves for it). The fine's shares are WARDEN's
+  // FINE_POACHED_SHARE and FINE_STOLEN_SHARE.
+  IMPOUND_GEAR: true,
 };
 
 const parseValue = (value) => {
@@ -79,6 +106,10 @@ for (const arg of process.argv.slice(2).filter((a) => a.startsWith("--"))) {
   target[field] = parseValue(value);
   overrides.push(`${[name, ...path].join(".")}=${value}`);
 }
+
+// The proposed triggers, as rows like the real ones (non-chat: no grace, no burst), after the overrides so they can be tuned.
+WARDEN_TRIGGERS.patrol = { multiplier: PROPOSAL.PATROL_MULTIPLIER, chat: false, post: "fresh" };
+WARDEN_TRIGGERS.red_handed = { multiplier: PROPOSAL.RED_HANDED_MULTIPLIER, chat: false, post: "reply" };
 
 // ---- The chat, from the export ----
 const dir = process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "scripts/data/fishing-export";
@@ -161,7 +192,7 @@ const CAST_GAP_SECONDS = 60; // between the casts of an outing
 // The chat's spoilage start (epoch seconds), before the first catch, so every fish ages from its catch.
 const SPOILING_SINCE = 0;
 const coolerHistory = () => (PROPOSAL.COOLER_TIER > 0 ? [{ tier: PROPOSAL.COOLER_TIER, since: 0 }] : []);
-const TRIGGERS = ["message", "at_the_lake", "fence", "tip"];
+const TRIGGERS = ["message", "at_the_lake", "fence", "tip", "patrol", "red_handed", "victim_tip"];
 
 // strategy: { every, casts, license, careful, silent, fence, hour }. every: days between outings. casts: casts per
 // outing. license: legal casts a day. careful: no poaching while suspended or while heat is above clean (lay low).
@@ -188,14 +219,24 @@ function year(strategy, wallet) {
   let tipped = false; // a correct tip is on them until the window ends
   let coldFenceAt = null; // a waiting poacher's trip to the fence, once they've seen the trail's lost
   let nextMessage = null;
+  let nextPatrol = null; // the warden's next patrol roll while hot
+  let victimTipAt = null; // the victim naming their thief, during the window
   let priors = 0;
+  let licenseNow = strategy.license; // pulled a tier by a repeat offense, rebought at full price
+  let owed = 0; // an unpaid fine, with the gear impounded until it's paid
+  let impoundFee = 0; // the impound lot's release fee, while the gear is impounded
+  // The angler's gear (tier indices); the license tier is the strategy's casts. All tier 0 while impounded.
+  const owned = { rod: strategy.gear?.rod ?? 0, boat: strategy.gear?.boat ?? 0, cooler: 0, worms: 0 };
+  const gearValue = () => GEAR_LINES.rod.tiers[owned.rod].price + GEAR_LINES.boat.tiers[owned.boat].price + GEAR_LINES.license.tiers[licenseNow - 1].price;
+  const gearNow = () => castGear(impoundFee > 0 ? { rod: 0, boat: 0, license: 0, cooler: 0, worms: 0 } : { ...owned, license: licenseNow - 1 }, false);
   let priorsAt = 0;
   let suspendedUntil = -1; // fishing day, exclusive
   let fencedSinceBust = 0;
+  let fencedStolenSinceBust = 0;
   let fencedToday = 0;
   let fencedDay = -1;
   let held = []; // poached fish not fenced yet
-  const out = { beans: 0, fenced: 0, fish: 0, best: 0, busts: 0, assessed: 0, fined: 0, forgiven: 0, suspendedDays: 0, poached: 0, seized: 0, trails: 0, by: {} };
+  const out = { beans: 0, fenced: 0, fish: 0, best: 0, busts: 0, assessed: 0, fined: 0, forgiven: 0, suspendedDays: 0, poached: 0, stolen: 0, seized: 0, trails: 0, pulled: 0, rebought: 0, impound: 0, by: {} };
   for (const trigger of TRIGGERS) out.by[trigger] = 0;
 
   const heatNow = (t) => {
@@ -215,13 +256,22 @@ function year(strategy, wallet) {
   const bust = (t, trigger) => {
     priors = decayPriors(priors, t - priorsAt);
     priorsAt = t;
-    const charge = chargeFine({ base: OFFENSES.poaching.penalty.fine(priors), fenced: fencedSinceBust, balance });
+    const charge = chargeFine({ base: OFFENSES.poaching.penalty.fine(priors), fenced: fencedSinceBust, fencedStolen: fencedStolenSinceBust, balance });
     balance -= charge.paid;
     out.fined += charge.paid;
     out.assessed += charge.amount;
     out.forgiven += charge.forgiven;
+    if (PROPOSAL.IMPOUND_UNPAID) owed += charge.forgiven;
+    if (PROPOSAL.IMPOUND_GEAR) {
+      impoundFee = Math.max(impoundFee, impoundFeeFor(priors, gearValue()));
+    }
+    if (PROPOSAL.LICENSE_PULL_AT_PRIORS >= 0 && Math.round(Math.min(priors, WARDEN.PRIORS_CAP)) >= PROPOSAL.LICENSE_PULL_AT_PRIORS && licenseNow > 1) {
+      licenseNow--;
+      out.pulled++;
+    }
     const today = dayOf(t);
-    const until = Math.max(suspendedUntil, today + 1 + OFFENSES.poaching.penalty.suspendDays(priors));
+    const doTheTime = PROPOSAL.UNPAID_BEANS_PER_DAY > 0 ? Math.min(PROPOSAL.UNPAID_DAYS_CAP, Math.ceil(charge.forgiven / PROPOSAL.UNPAID_BEANS_PER_DAY)) : 0;
+    const until = Math.max(suspendedUntil, today + 1 + OFFENSES.poaching.penalty.suspendDays(priors) + doTheTime);
     out.suspendedDays += Math.max(0, until - Math.max(suspendedUntil, today + 1));
     suspendedUntil = until;
     priors += 1;
@@ -229,11 +279,15 @@ function year(strategy, wallet) {
     heatAt = t;
     hotEnd = null;
     nextMessage = null;
+    nextPatrol = null;
+    victimTipAt = null;
+    coldFenceAt = null;
     tipDue = null;
     tipped = false;
     out.seized += held.length;
     held = [];
     fencedSinceBust = 0;
+    fencedStolenSinceBust = 0;
     out.busts++;
     out.by[trigger]++;
   };
@@ -253,7 +307,17 @@ function year(strategy, wallet) {
 
   // A trip to the fence with the held fish, one visit each in the order caught: priced at today's store price, one roll a
   // visit while watched. An arrest ends the trip (the bust seizes what's left). True on an arrest.
+  // A stolen fish stays in the Stash while its thief is watched (fenceHolds).
   const fence = (t) => {
+    const kept = held.filter((fish) => fish.stolen && watched(t));
+    held = held.filter((fish) => !(fish.stolen && watched(t)));
+    try {
+      return fenceEach(t);
+    } finally {
+      held.push(...kept);
+    }
+  };
+  const fenceEach = (t) => {
     while (held.length > 0) {
       const day = dayOf(t);
       if (day !== fencedDay) {
@@ -271,7 +335,8 @@ function year(strategy, wallet) {
       // A rotten fish pays exactly ROTTEN_PRICE at the fence too (no heat bonus).
       const price = rotten ? SPOILAGE.ROTTEN_PRICE : fencePrice(storePrice, heatNow(t), fencedToday);
       fencedToday++;
-      fencedSinceBust += price;
+      if (fish.stolen) fencedStolenSinceBust += price;
+      else fencedSinceBust += price;
       out.fenced += price;
       sell(price);
       if (hear("fence", t)) return true;
@@ -279,34 +344,49 @@ function year(strategy, wallet) {
     return false;
   };
 
-  const commitOffense = (t, priorToday, lake) => {
-    out.poached++;
-    if (isFreeOffense(offenses++)) return;
-    heat = heatNow(t) + OFFENSES.poaching.heat({ priorToday, lake });
+  const commitOffense = (t, priorToday, lake, offense = "poaching") => {
+    if (offense === "poaching") out.poached++;
+    else out.stolen++;
+    if (offenseIsFree(offense, offenses++)) return;
+    heat = heatNow(t) + OFFENSES[offense].heat({ priorToday, lake });
     heatAt = t;
     if (!watched(t)) {
       nextMessage = messageAfter(t);
       // A new window may draw a tip, somewhere in its awake hours.
       tipDue = Math.random() < PROPOSAL.TIP_CHANCE ? AWAKE.deadline(t, Math.random() * WARDEN.HOT_AWAKE_HOURS) : null;
+      nextPatrol = PROPOSAL.PATROL_ON ? AWAKE.deadline(t, PROPOSAL.PATROL_EVERY_AWAKE_HOURS) : null;
     }
     hotEnd = hotUntil(t, AWAKE);
     graceUntil = t + WARDEN.GRACE_SECONDS;
+    if (offense === "theft") {
+      victimTipAt = Math.random() < PROPOSAL.VICTIM_TIP_CHANCE ? AWAKE.deadline(t, Math.random() * WARDEN.HOT_AWAKE_HOURS) : victimTipAt;
+    }
   };
 
   // Everything the warden does between the angler's casts, in order, up to time `until`.
   const advance = (until) => {
     for (;;) {
-      const due = Math.min(nextMessage ?? Infinity, hotEnd ?? Infinity, tipDue ?? Infinity, coldFenceAt ?? Infinity);
+      const due = Math.min(nextMessage ?? Infinity, hotEnd ?? Infinity, tipDue ?? Infinity, coldFenceAt ?? Infinity, nextPatrol ?? Infinity, victimTipAt ?? Infinity);
       if (due > until) return;
       if (due === hotEnd) {
-        // The trail's lost: heat drops on top of decay. A poacher waiting to fence goes once they've seen the notice.
+        // The trail's lost: heat drops on top of decay. A poacher waiting to fence goes once they've seen the notice, and so
+        // does a thief (the fence held the stolen fish while they were watched).
         heat = trailLostHeat(heatNow(due));
         hotEnd = null;
         nextMessage = null;
+        nextPatrol = null;
+        victimTipAt = null;
         tipDue = null;
         tipped = false;
         out.trails++;
-        if (strategy.fence === "cold" && held.length > 0) coldFenceAt = AWAKE.deadline(due, PROPOSAL.COLD_FENCE_DELAY_AWAKE_HOURS);
+        if ((strategy.fence === "cold" || held.some((fish) => fish.stolen)) && held.length > 0) coldFenceAt = AWAKE.deadline(due, PROPOSAL.COLD_FENCE_DELAY_AWAKE_HOURS);
+      } else if (due === nextPatrol) {
+        nextPatrol = null;
+        if (!hear("patrol", due) && watched(due)) nextPatrol = AWAKE.deadline(due, PROPOSAL.PATROL_EVERY_AWAKE_HOURS);
+      } else if (due === victimTipAt) {
+        // The victim names their thief: an automatic arrest while the thief is watched and still holds the fish.
+        victimTipAt = null;
+        if (watched(due) && held.some((fish) => fish.stolen)) bust(due, "victim_tip");
       } else if (due === coldFenceAt) {
         // Hot again since (another poach): keep waiting for the next window to end.
         coldFenceAt = null;
@@ -344,15 +424,39 @@ function year(strategy, wallet) {
     const rest = outingRest(day - lastOuting, lastOutingCasts);
     const suspended = () => day < suspendedUntil;
     advance(start);
+    // An impounded license comes back once the fine is paid off, from whatever the wallet holds.
+    if (owed > 0) {
+      const paid = Math.min(balance, owed);
+      balance -= paid;
+      owed -= paid;
+      out.fined += paid;
+      out.forgiven -= paid;
+    }
+    // The impound lot's fee, as soon as the wallet covers it.
+    if (impoundFee > 0 && balance >= impoundFee) {
+      balance -= impoundFee;
+      out.beans -= impoundFee;
+      out.impound += impoundFee;
+      impoundFee = 0;
+    }
+    const licenseToday = () => (owed > 0 || impoundFee > 0 ? 1 : licenseNow);
+    // A pulled license is rebought at its full price as soon as the wallet covers it.
+    if (licenseNow < strategy.license && balance >= GEAR_LINES.license.tiers[licenseNow].price) {
+      const price = GEAR_LINES.license.tiers[licenseNow].price;
+      balance -= price;
+      out.beans -= price;
+      out.rebought += price;
+      licenseNow++;
+    }
     const layLow = strategy.careful && (suspended() || heatTier(heatNow(start)) !== "clean");
-    const planned = layLow ? Math.min(suspended() ? 1 : strategy.license, strategy.casts) : strategy.casts;
+    const planned = layLow ? Math.min(suspended() ? 1 : licenseToday(), strategy.casts) : strategy.casts;
     let poachedToday = 0;
     let casts = 0;
     for (let k = 1; k <= planned; k++) {
       const t = start + CAST_GAP_SECONDS * (k - 1);
       advance(t);
       if (hear("at_the_lake", t)) break; // the /fish command itself, before the cast: an arrest ends the outing
-      const legality = castLegality(k, strategy.license, true, suspended());
+      const legality = castLegality(k, licenseToday(), true, suspended());
       if (legality === "refused") break;
       casts = k;
       const poached = legality === "poached";
@@ -365,7 +469,7 @@ function year(strategy, wallet) {
         exhausted = castRest < 1;
         if (!fresh) stamina = Math.max(PROPOSAL.STAMINA_FLOOR, stamina - PROPOSAL.STAMINA_COST);
       }
-      const factors = castFactors({ daysWaited: castRest, tide, castsToday: castsBefore, castNumber: k, poached });
+      const factors = castFactors({ daysWaited: castRest, tide, castsToday: castsBefore, gear: gearNow(), castNumber: k, poached });
       const quality = exhausted ? Math.max(FISHING_CONFIG.Q_FLOOR, (factors.quality / factors.wait) * PROPOSAL.EXHAUSTED_FACTOR) : factors.quality;
       const junk = exhausted ? Math.max(PROPOSAL.EXHAUSTED_JUNK, junkChance(quality)) : junkChance(factors);
 
@@ -375,7 +479,7 @@ function year(strategy, wallet) {
         poachedToday++;
       }
       if (Math.random() < junk) continue;
-      const weight = rollCatch(quality);
+      const weight = rollCatch(quality, gearNow().rolls);
       const { species } = speciesForWeight(weight);
       out.fish++;
       out.best = Math.max(out.best, weight);
@@ -385,9 +489,21 @@ function year(strategy, wallet) {
       }
       held.push({ weight, species, caughtAt: t });
     }
+    // A thief steals one fish a day off someone else's dock after their own outing: a catch like the lake's (the outing's
+    // first cast's quality, never junk), then the red-handed roll on the spot. careful skips it while heat is above clean.
+    const stealAt = start + CAST_GAP_SECONDS * (casts + 1);
+    if (strategy.steal && !(PROPOSAL.SUSPENSION_BLOCKS_STEAL && suspended()) && !(strategy.careful && heatTier(heatNow(stealAt)) !== "clean")) {
+      advance(stealAt);
+      const factors = castFactors({ daysWaited: FISHING_CONFIG.FIRST_CAST_WAIT_DAYS, tide, castsToday: castsBefore, castNumber: 1, poached: false });
+      const weight = rollCatch(factors.quality);
+      const { species } = speciesForWeight(weight);
+      held.push({ weight, species, caughtAt: stealAt, stolen: true });
+      commitOffense(stealAt, 0, lakeTier(castsBefore + 1), "theft");
+      if (PROPOSAL.RED_HANDED_MULTIPLIER > 0) hear("red_handed", stealAt);
+    }
     // A cold fence waits for the trail to go cold; with no window open (the free first poach) there's nothing to wait for.
     if ((strategy.fence ?? "outing") === "outing" || !watched(start + CAST_GAP_SECONDS * casts)) fence(start + CAST_GAP_SECONDS * casts);
-    if (wallet === "spender") balance = Math.min(balance, spendReserve);
+    if (wallet === "spender" && licenseNow >= strategy.license && owed === 0 && impoundFee === 0) balance = Math.min(balance, spendReserve);
     lastOuting = day;
     lastOutingCasts = Math.max(1, casts);
   }
@@ -397,8 +513,15 @@ function year(strategy, wallet) {
 }
 
 // A poaching strategy's legal counterpart is the same license and rhythm without the poaching (the "vs legal" column).
+const GEARED = { rod: 2, boat: 1 }; // a Carbon rod and a Rowboat: with a Fishing license, 🫘660 of gear
+const RICH = { rod: 3, boat: 2 }; // a Legendary rod and a Bass boat: with an Angler's license, 🫘3,100
 const STRATEGIES = [
   ["1 cast every day (today)", { every: 1, casts: 1, license: 1 }],
+  ["geared, license 2, every 4 days", { every: 4, casts: 2, license: 2, gear: GEARED }],
+  ["geared, license 2, every 3 days", { every: 3, casts: 2, license: 2, gear: GEARED }],
+  ["geared, license 2, every day", { every: 1, casts: 2, license: 2, gear: GEARED }],
+  ["rich, license 3, every 3 days", { every: 3, casts: 3, license: 3, gear: RICH }],
+  ["rich, license 3, every day", { every: 1, casts: 3, license: 3, gear: RICH }],
   ["1 cast every 3 days", { every: 3, casts: 1, license: 1 }],
   ["license 2, every day", { every: 1, casts: 2, license: 2 }],
   ["license 3, every day", { every: 1, casts: 3, license: 3 }],
@@ -421,6 +544,21 @@ const STRATEGIES = [
   ["lic 2 to 4, every day, silent, wait to fence", { every: 1, casts: 4, license: 2, silent: true, fence: "cold" }],
   ["lic 2 to 3, every day, silent", { every: 1, casts: 3, license: 2, silent: true }],
   ["lic 3 to 4, every day, silent", { every: 1, casts: 4, license: 3, silent: true }],
+  ["1 cast + steal every day, then talk", { every: 1, casts: 1, license: 1, steal: true }],
+  ["1 cast + steal every day, silent", { every: 1, casts: 1, license: 1, steal: true, silent: true }],
+  ["1 cast + steal every day, careful, silent", { every: 1, casts: 1, license: 1, steal: true, careful: true, silent: true }],
+  ["1 cast + steal every 3 days, silent", { every: 3, casts: 1, license: 1, steal: true, silent: true }],
+  ["lic 2 to 4 + steal, every 4 days, silent, wait", { every: 4, casts: 4, license: 2, steal: true, silent: true, fence: "cold" }],
+  ["lic 3 + steal every day, silent", { every: 1, casts: 3, license: 3, steal: true, silent: true }],
+  ["geared lic 2 to 4, every 4 days, silent, wait", { every: 4, casts: 4, license: 2, silent: true, fence: "cold", gear: GEARED }],
+  ["geared lic 2 to 4, every 4 days, silent", { every: 4, casts: 4, license: 2, silent: true, gear: GEARED }],
+  ["geared lic 2 to 4, every 4 days, then talk", { every: 4, casts: 4, license: 2, gear: GEARED }],
+  ["geared lic 2 to 4, every day, silent", { every: 1, casts: 4, license: 2, silent: true, gear: GEARED }],
+  ["geared lic 2 + steal every 3 days, silent", { every: 3, casts: 2, license: 2, steal: true, silent: true, gear: GEARED }],
+  ["geared lic 2 + steal every day, silent", { every: 1, casts: 2, license: 2, steal: true, silent: true, gear: GEARED }],
+  ["rich lic 3 to 4, every 3 days, silent, wait", { every: 3, casts: 4, license: 3, silent: true, fence: "cold", gear: RICH }],
+  ["rich lic 3 to 4, every day, silent", { every: 1, casts: 4, license: 3, silent: true, gear: RICH }],
+  ["lic 3 + steal every 3 days, silent", { every: 3, casts: 3, license: 3, steal: true, silent: true }],
 ];
 // For quick tuning: RUNS=100 for fewer years a row, ONLY=<regex> for just the poaching rows it matches (the legal rows
 // always run), WALLETS=spender for one wallet.
@@ -440,17 +578,17 @@ console.log(
 console.log(
   `Warden: K_MSG ${WARDEN.K_MSG}, heat ${WARDEN.HEAT_PER_CAST} x (1 + ${WARDEN.HEAT_DEPTH_STEP} x earlier poaches), tiers ${WARDEN.TIERS.slice(1).map((t) => t.atLeast).join("/")}, ` +
     `hot ${WARDEN.HOT_AWAKE_HOURS} awake h, grace ${WARDEN.GRACE_SECONDS}s, burst ${WARDEN.BURST_SECONDS}s, ${PROPOSAL.MSG_PER_AWAKE_HOUR} msgs/awake h for talkers, ` +
-    `no patrols, heat half-life ${WARDEN.HEAT_HALF_LIFE_DAYS}d, tips ${PROPOSAL.TIP_CHANCE * 100}% a window (flat), ` +
+    `${PROPOSAL.PATROL_ON ? `patrols every ${PROPOSAL.PATROL_EVERY_AWAKE_HOURS} awake h at x${PROPOSAL.PATROL_MULTIPLIER}` : "no patrols"}, red-handed x${PROPOSAL.RED_HANDED_MULTIPLIER}, victim tips ${PROPOSAL.VICTIM_TIP_CHANCE * 100}%, heat half-life ${WARDEN.HEAT_HALF_LIFE_DAYS}d, tips ${PROPOSAL.TIP_CHANCE * 100}% a window (flat), ` +
     `trail lost x${WARDEN.TRAIL_LOST_FACTOR}, suspend ${WARDEN.SUSPEND_DAYS.join("/")} (priors cap ${WARDEN.PRIORS_CAP}), fine = fenced + 🫘${WARDEN.FINE_PENALTY} x (priors + 1) from the wallet only, no debt; always Pay; ${RUNS} years a row`
 );
 if (overrides.length) console.log(`Overrides: ${overrides.join(" ")}`);
 console.log(
-  "\nStrategy (a year, selling everything)                       beans/day  10%-90%      vs legal  fish/day  best lb  busts  fined  forgiven  susp.days  seized  caught by msg/lake/fence/tip"
+  "\nStrategy (a year, selling everything)                       beans/day  10%-90%      vs legal  fish/day  best lb  busts  fined  forgiven  susp.days  seized  caught by msg/lake/fence/tip/patrol/red/victim"
 );
 // The legal strategy with the same license and rhythm, by its beans a day (legal rows come first in STRATEGIES).
 const legalBeans = new Map();
 for (const [label, strategy] of STRATEGIES) {
-  const poacher = strategy.license < strategy.casts;
+  const poacher = strategy.license < strategy.casts || !!strategy.steal;
   if (poacher && ONLY && !ONLY.test(label)) continue;
   for (const wallet of poacher ? WALLETS : ["saver"]) {
     const runs = Array.from({ length: RUNS }, () => year(strategy, wallet));
@@ -458,11 +596,11 @@ for (const [label, strategy] of STRATEGIES) {
     const name = poacher ? `${label} (${wallet})` : label;
     const busts = runs.reduce((n, r) => n + r.busts, 0);
     const by = busts === 0 ? "-" : TRIGGERS.map((k) => `${Math.round((100 * runs.reduce((n, r) => n + r.by[k], 0)) / busts)}`).join("/") + "%";
-    const key = `${strategy.license}/${strategy.every}`;
+    const key = `${strategy.license}/${strategy.every}/${strategy.gear?.rod ?? 0}/${strategy.gear?.boat ?? 0}`;
     if (!poacher) legalBeans.set(key, mean(net));
     const vs = poacher && legalBeans.has(key) ? `${((mean(net) / legalBeans.get(key) - 1) * 100).toFixed(0)}%` : "";
     console.log(
-      `  ${name.padEnd(58)} ${mean(net).toFixed(1).padStart(5)}  ${pct(net, 0.1).toFixed(1).padStart(5)}-${pct(net, 0.9).toFixed(1).padEnd(5)}  ${vs.padStart(8)}  ${(mean(runs.map((r) => r.fish)) / DAYS).toFixed(2).padStart(8)}  ${pct(runs.map((r) => r.best), 0.5).toFixed(0).padStart(7)}  ${mean(runs.map((r) => r.busts)).toFixed(1).padStart(5)}  ${mean(runs.map((r) => r.fined)).toFixed(0).padStart(5)}  ${mean(runs.map((r) => r.forgiven)).toFixed(0).padStart(8)}  ${mean(runs.map((r) => r.suspendedDays)).toFixed(0).padStart(9)}  ${mean(runs.map((r) => r.seized)).toFixed(1).padStart(6)}  ${by}`
+      `  ${name.padEnd(58)} ${mean(net).toFixed(1).padStart(5)}  ${pct(net, 0.1).toFixed(1).padStart(5)}-${pct(net, 0.9).toFixed(1).padEnd(5)}  ${vs.padStart(8)}  ${(mean(runs.map((r) => r.fish)) / DAYS).toFixed(2).padStart(8)}  ${pct(runs.map((r) => r.best), 0.5).toFixed(0).padStart(7)}  ${mean(runs.map((r) => r.busts)).toFixed(1).padStart(5)}  ${mean(runs.map((r) => r.fined)).toFixed(0).padStart(5)}  ${mean(runs.map((r) => r.forgiven)).toFixed(0).padStart(8)}  ${mean(runs.map((r) => r.suspendedDays)).toFixed(0).padStart(9)}  ${mean(runs.map((r) => r.seized)).toFixed(1).padStart(6)}  ${by}  pulled ${mean(runs.map((r) => r.pulled)).toFixed(1)}  impound ${mean(runs.map((r) => r.impound)).toFixed(0)}`
     );
   }
 }

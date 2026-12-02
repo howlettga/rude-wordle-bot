@@ -41,7 +41,8 @@
 // &junkperk=1 starts with the Junk Drawer done, so junk sells. The 📜 license starts as the Basic license with its one cast
 // used; &license=0..3 picks the tier and &used=N how many of today's legal casts are used (there's no mock cast).
 // The warden (docs/poaching-execution.md, slice 3): &hot=1 puts the hot line in place of the sunrise line, &nudge=1 adds the cast-again nudge under the license row,
-// &suspended=1 suspends the license (1 cast a day, until Fri, with a status line), &feedban=1 shows the feed-ban status line, and &notice=trail_lost|intro|tip_paid|false_report|false_report_broke|recovered (or
+// &suspended=1 suspends the license (1 cast a day, until Fri, with a status line), &feedban=1 shows the feed-ban status line, &impound=71 puts the gear in the impound lot
+// (a release fee of that many beans: the status line, the 🚚 Impound lot row, every gear row as "Impounded"; paying it works, and a gear buy is refused IMPOUNDED), and &notice=trail_lost|intro|tip_paid|false_report|false_report_broke|recovered (or
 // several, comma-separated) gives one-time notices, which the first state load hands over and later loads don't.
 // The Black Market (slice 4): &bm=1 (or &market=1) unlocks it, with three Stash fish, two pets to feed, and the "eager"
 // line; &eager=0 drops that line, &stash=0 empties the Stash, &sick=1 makes Bluey sick (medicine works once), &mustache=3 starts with that many mustache messages left,
@@ -310,6 +311,21 @@
         done(result) {
           const sold = result.fish ? result.fish.emoji + " " + pounds(result.fish.weight) + " " + result.fish.species : what;
           return "Sold " + sold + " for " + beans(result.amount) + ". You have " + beans(result.balance) + ".";
+        },
+      };
+    }
+    if (selected.kind === "impound") {
+      const lot = state.impound;
+      if (!lot) return null;
+      if (state.balance < lot.fee) return { label: "Not enough beans", active: false };
+      return {
+        label: "Get your gear back for " + beans(lot.fee),
+        active: true,
+        path: "/app/api/impound",
+        body: {},
+        clear: true,
+        done(result) {
+          return typeof result.text === "string" && result.text ? result.text : "🔓 Your gear is back.";
         },
       };
     }
@@ -791,6 +807,11 @@
       sale: data.sale && typeof data.sale.discount === "number" && data.sale.discount > 0 ? { discount: data.sale.discount } : null,
       bucket,
       gear: gear.map((g) => (g && g.next ? { ...g, next: { ...g.next, fullPrice: fullPriceOf(g.next) } } : g)),
+      // The impound lot, while this viewer's gear is towed: the fee and the row's words (the server's).
+      impound:
+        data.impound && typeof data.impound.fee === "number" && data.impound.fee > 0
+          ? { fee: data.impound.fee, emoji: String(data.impound.emoji || "🚚"), title: String(data.impound.title || ""), sub: String(data.impound.sub || "") }
+          : null,
       bottles: normalizeBottles(data.bottles),
       petFund: normalizePetFund(data.petFund),
       tideChart: normalizeTideChart(data.tideChart),
@@ -1261,13 +1282,30 @@
     // suspension is the status line's business at the top of the store, not this row's.
     const license = state.license;
     const used = license ? license.used.toLocaleString("en-US") + " of " + license.casts.toLocaleString("en-US") + " casts used today" : "";
+    // Impounded: the Impound lot row comes first (tap it, and the bottom button pays the fee), and each gear row names the tier
+    // it owns with the server's sub ("Impounded") and no upgrade.
+    const lot = state.impound;
+    const lotRow = lot
+      ? [
+          row({
+            key: "impound",
+            emoji: lot.emoji,
+            title: lot.title,
+            sub: lot.sub,
+            price: beans(lot.fee),
+            dim: state.balance < lot.fee,
+            label: lot.title + ": get your gear back for " + beans(lot.fee),
+          }),
+        ]
+      : [];
     $("gear").replaceChildren(
+      ...lotRow,
       ...state.gear.flatMap((gear) => {
         const isLicense = gear.line === "license";
         const sub2 = isLicense ? used : "";
         let item;
         if (!gear.next) {
-          item = row({ emoji: gear.emoji, title: gear.current, sub: "Top of the line", sub2 });
+          item = row({ emoji: gear.emoji, title: gear.current, sub: typeof gear.sub === "string" && gear.sub ? gear.sub : "Top of the line", sub2 });
         } else {
           item = row({
             key: "gear:" + gear.line,
@@ -1456,6 +1494,7 @@
     if (!selected) return null;
     if (selected.kind === "fish") return "fish:" + selected.id;
     if (selected.kind === "gear") return "gear:" + selected.line;
+    if (selected.kind === "impound") return "impound";
     if (selected.kind === "bottle") return "bottle";
     if (selected.kind === "fund") return "fund:" + selected.amount;
     if (selected.kind === "trophy") return "trophy:" + selected.id;
@@ -1496,6 +1535,8 @@
       selected = { kind: "fish", id: Number(key.slice(5)), how: "sell" };
     } else if (key.startsWith("gear:")) {
       selected = { kind: "gear", line: key.slice(5) };
+    } else if (key === "impound") {
+      selected = { kind: "impound" };
     } else if (key.startsWith("fund:")) {
       selected = { kind: "fund", amount: Number(key.slice(5)) };
     } else if (key.startsWith("trophy:")) {
@@ -2543,6 +2584,7 @@
     nudge: params.get("nudge") === "1",
     suspendedUntil: params.get("suspended") === "1" ? "Fri" : null,
     feedBan: params.get("feedban") === "1",
+    impound: Number.isInteger(Number(params.get("impound"))) && Number(params.get("impound")) > 0 ? Number(params.get("impound")) : 0, // the release fee; 0 = gear is out
     // Unseen notices: the first state load hands them over, as the server marks them seen.
     notices: (params.get("notice") || "").split(",").filter((kind) => MOCK_NOTICES[kind]).map((kind) => MOCK_NOTICES[kind]),
     worms: mockCount("worms", 2, 5), // worms held (max 5)
@@ -2660,6 +2702,7 @@
       const spec = MOCK_GEAR[line];
       const tier = mock[line];
       const next = spec.tiers[tier + 1];
+      if (mock.impound) return { line, emoji: spec.emoji, current: spec.tiers[tier].name, next: null, sub: "Impounded" };
       return {
         line,
         emoji: spec.emoji,
@@ -2669,7 +2712,7 @@
     });
     // As the API works it out: used is capped at the license's casts (1 while suspended), and castToday means every legal
     // cast is used.
-    const casts = mock.suspendedUntil ? 1 : MOCK_GEAR.license.tiers[mock.license].effect;
+    const casts = mock.suspendedUntil || mock.impound ? 1 : MOCK_GEAR.license.tiers[mock.license].effect;
     const notices = mock.notices;
     mock.notices = [];
     return JSON.parse(
@@ -2683,6 +2726,7 @@
         sale: MOCK_SALE,
         bucket: mock.fishing ? mock.bucket.map((fish) => ({ ...fish, fresh: mockFresh(fish), wanted: mock.museum && mockWantedFish(fish.species) === fish.id })) : [],
         gear,
+        impound: mock.fishing && mock.impound ? { fee: mock.impound, emoji: "🚚", title: "Impound lot", sub: "All your gear works as basic until you pay" } : null,
         bottles: { ...mockPriceFields(MOCK_BOTTLE_PRICE), maxChars: 200, maxLines: 3, atLimit: mock.bottlesAtLimit, distances: MOCK_BOTTLE_DISTANCES },
         petFund: mockPetFund(),
         tideChart: mockTideChart(),
@@ -2690,7 +2734,7 @@
         license: mock.fishing ? { casts, used: Math.min(mock.castsMine, casts) } : null,
         day: mock.fishing ? { nextAt: mockSunrise(), castToday: mock.castsMine >= casts } : null,
         status: mock.fishing
-          ? [...(mock.suspendedUntil ? ["🚫 License suspended until " + mock.suspendedUntil + "."] : []), ...(mock.feedBan ? ["🚫 No feeding pets until Dec 8."] : [])]
+          ? [...(mock.suspendedUntil ? ["🚫 License suspended until " + mock.suspendedUntil + "."] : []), ...(mock.feedBan ? ["🚫 No feeding pets until Dec 8."] : []), ...(mock.impound ? ["🔒 Your gear is in the impound lot."] : [])]
           : [],
         warden: mock.fishing && mock.hot ? { line: MOCK_HOT_LINE } : null,
         notices: mock.fishing ? notices : [],
@@ -3057,6 +3101,7 @@
       }
       const spec = MOCK_GEAR[body.item];
       if (!spec) fail(400, "BAD_REQUEST", "There's nothing like that for sale.");
+      if (mock.impound) fail(409, "IMPOUNDED", "Your gear is in the impound lot. Get it back first.");
       const next = spec.tiers[mock[body.item] + 1];
       if (!next) fail(409, "MAXED", "You've already got the best there is.");
       const price = mockPrice(next.price);
@@ -3066,6 +3111,14 @@
       mock.balance -= price;
       mock[body.item] += 1;
       return { name: next.name, price, balance: mock.balance };
+    }
+    if (method === "POST" && path === "/app/api/impound") {
+      if (!mock.impound) fail(409, "NOT_IMPOUNDED", "Your gear isn't in the impound lot.");
+      if (mock.balance < mock.impound) fail(409, "CANT_AFFORD", "The impound lot wants " + beans(mock.impound) + ". You have " + beans(mock.balance) + ". Sell some fish.");
+      const fee = mock.impound;
+      mock.balance -= fee;
+      mock.impound = 0;
+      return { name: "Impound lot", price: fee, balance: mock.balance, text: "🔓 Your gear is back.", trophies: [] };
     }
     if (method === "POST" && path === "/app/api/bottle") {
       if (!MOCK_BOTTLE_DISTANCES.some((d) => d.id === body.distance)) fail(400, "BAD_REQUEST", "Pick how far to throw it.");

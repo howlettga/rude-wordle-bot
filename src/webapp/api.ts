@@ -18,7 +18,22 @@ import { formatBeans, salePrice, SALE_PERCENT } from "../store-math.js";
 import { buildStoreLinks, renderStoreCard, sellTakenFish, storeUrlFor, type StoreLinks } from "../store.js";
 import { nudgeLine } from "../fishing.js";
 import { crimeOn, type FeatureFlags } from "../features.js";
-import { FEED_BANNED_LINE, FEED_BAN_LINE, FEED_LINES, FENCE_LINES, HOT_LINE, NOTICE_LINES, POISON_LINES, SUSPENDED_LINE, TIP_ANSWER, fillLine } from "../warden-lines.js";
+import {
+  FEED_BANNED_LINE,
+  FEED_BAN_LINE,
+  FEED_LINES,
+  FENCE_LINES,
+  HOT_LINE,
+  IMPOUNDED_REFUSAL,
+  IMPOUND_RELEASED_LINE,
+  IMPOUND_ROW,
+  IMPOUND_STATUS_LINE,
+  NOTICE_LINES,
+  POISON_LINES,
+  SUSPENDED_LINE,
+  TIP_ANSWER,
+  fillLine,
+} from "../warden-lines.js";
 import { fenceEager } from "../warden-math.js";
 import { postArrest } from "../warden.js";
 import { cooldownMessage, feedPetFish, giveMedicine, overfedMessage, postPetEulogies, renderPetView } from "../pet.js";
@@ -64,6 +79,8 @@ import { verifyStoreLink, type StoreOrigin } from "./store-link.js";
 //                        pet's shout is posted in the chat, and only for a bucket fish)
 //   POST /app/api/medicine { petId } gives a sick pet medicine (🫘50; 409 HEALTHY when it doesn't need it). The answer never says what
 //                        was wrong. state.pets[].sick is the only sign of it
+//   POST /app/api/impound { } pays the impound lot's release fee (🫘 from the wallet, no partial payment) and gets all the gear back
+//                        (409 CANT_AFFORD, 409 NOT_IMPOUNDED). While impounded, 409 IMPOUNDED on /buy for any gear line
 //   POST /app/api/tip    { userId } calls the warden with a tip on someone on the leaderboard (one a fishing day; 404 with
 //                        poaching off). The answer is the same whoever it's on, right or wrong (see callInTip)
 // The Black Market (state.blackMarket, fence, feed, and the mustache) is only for a viewer who has unlocked it (their first
@@ -89,6 +106,7 @@ const ROUTES: Record<string, { method: "GET" | "POST"; handle: (session: Session
   "/app/api/medicine": { method: "POST", handle: (session, request) => medicine(session, request) },
   "/app/api/feed": { method: "POST", handle: (session, request) => feedFish(session, request) },
   "/app/api/tip": { method: "POST", handle: (session, request) => callInTip(session, request) },
+  "/app/api/impound": { method: "POST", handle: (session, request) => releaseImpound(session, request) },
 };
 
 // Plain text for the player: the page shows message as it is.
@@ -227,7 +245,7 @@ async function getState(session: Session): Promise<Response> {
   const { storage, chatId, user, fishing, pet, crime } = session;
   // With fishing on, not just poaching: a suspension still holds the license to 1 cast if crime is switched off.
   const wardenViewLook = fishing ? storage.getWardenView(chatId, user.id) : Promise.resolve(null);
-  const [card, wallet, held, bottlesOut, fund, chartUntil, angler, prices, museumCases, wardenView, notices, leaderboard] = await Promise.all([
+  const [card, wallet, held, bottlesOut, fund, chartUntil, angler, prices, museumCases, wardenView, notices, leaderboard, lot] = await Promise.all([
     storage.getStoreCard(chatId),
     storage.getWallet(chatId, user.id),
     fishing ? storage.getFishBucket(chatId, user.id, "legal") : Promise.resolve([]),
@@ -243,6 +261,8 @@ async function getState(session: Session): Promise<Response> {
     crime ? storage.takeWardenNotices(chatId, user.id) : Promise.resolve([]),
     // The tip line's names: the same leaderboard the tip itself is checked against (see Fishing.tip).
     crime ? storage.getFishingLeaderboard(chatId) : Promise.resolve(null),
+    // The impound lot: null unless this viewer's gear is towed (wallet.gear is then all tier 0; lot.owned is what they get back).
+    fishing ? storage.getImpound(chatId, user.id) : Promise.resolve(null),
   ]);
   const fishedToday = crime ? new Set(await storage.getAnglersFishedToday(chatId)) : new Set<number>();
   // The living pets a fish can be fed to ([] with the pet feature off): the General Store's and the Stash's feed chips.
@@ -272,6 +292,10 @@ async function getState(session: Session): Promise<Response> {
   // A tier's own pitch (the license's casts) beats the line's.
   const gear = (["rod", "boat", "license", "cooler"] as const satisfies GearLine[]).map((line) => {
     const { emoji, pitch, tiers } = GEAR_LINES[line];
+    // Impounded: the owned tier's name with the lot's sub, and no upgrade offer (a buy is refused until the gear is out).
+    if (lot) {
+      return { line, emoji, current: (tiers[lot.owned[line]] ?? tiers[0]!).name, next: null, sub: IMPOUND_ROW.gearSub };
+    }
     const tier = wallet.gear[line];
     const next = tiers[tier + 1];
     return {
@@ -293,9 +317,12 @@ async function getState(session: Session): Promise<Response> {
     ...(crime && wardenView?.feedBannedUntil != null && wardenView.feedBannedUntil > nowSec()
       ? [fillLine(FEED_BANNED_LINE, { date: formatEasternDate(wardenView.feedBannedUntil) })]
       : []),
+    ...(lot ? [IMPOUND_STATUS_LINE] : []),
   ];
   return json(200, {
     status,
+    // The impound lot's row at the top of the Gear section, or null: the release fee (never on sale), and its words.
+    impound: lot ? { fee: lot.fee, emoji: "🚚", title: IMPOUND_ROW.title, sub: IMPOUND_ROW.sub } : null,
     origin: session.origin,
     firstName: user.first_name,
     balance: wallet.balance,
@@ -1287,7 +1314,7 @@ async function fence(session: Session, request: Request): Promise<Response> {
   try {
     const view = await storage.getWardenView(chatId, user.id);
     hot = view.watched;
-    sale = await storage.sellFish(chatId, { userId: user.id, firstName: user.first_name, fish, venue: { kind: "fence", heat: view.heat } });
+    sale = await storage.sellFish(chatId, { userId: user.id, firstName: user.first_name, fish, venue: { kind: "fence", heat: view.heat, stolen: result.stolen } });
   } catch (err) {
     await storage.giveBackUnpaidFish(chatId, [fish]);
     throw err;
@@ -1512,12 +1539,34 @@ function buyRefusal(result: Exclude<StoreBuyResult, { kind: "BOUGHT" }>): string
       return `You already have the ${result.name}. It doesn't get better than this.`;
     case "FULL":
       return `Your worm can is full (${result.worms}). Go use some.`;
+    case "IMPOUNDED":
+      return IMPOUNDED_REFUSAL;
   }
+}
+
+// Pays the impound lot's release fee (see Store.releaseImpound): one synchronous Store DO step, so a short wallet changes nothing.
+// The card's activity line says they got their gear out, after the response.
+async function releaseImpound(session: Session, request: Request): Promise<Response> {
+  await readBody(request); // the body is empty ({}), read like every other POST's
+  const { storage, chatId, user } = session;
+  if (!session.fishing) {
+    return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
+  }
+  const result = await storage.releaseImpound(chatId, { userId: user.id, firstName: user.first_name });
+  if (!result.ok) {
+    if (result.reason === "NOT_IMPOUNDED") {
+      return fail(409, "NOT_IMPOUNDED", "Your gear isn't in the impound lot.");
+    }
+    return fail(409, "CANT_AFFORD", `The impound lot wants ${formatBeans(result.fee)}. You have ${formatBeans(result.balance)}. Sell some fish.`);
+  }
+  await recordActivity(session, { kind: "impound" });
+  refreshLatestStoreCard(session);
+  return json(200, { name: IMPOUND_ROW.title, price: result.fee, balance: result.balance, text: IMPOUND_RELEASED_LINE, trophies: [] });
 }
 
 // Writes the store card's activity line for a page action (see Store.recordStoreActivity). Never fails the action: the
 // money or the fish has already moved, so a failed write is only logged.
-async function recordActivity(session: Session, input: { kind: "bottle" | "fund" | "donate"; label?: string; amount?: number }) {
+async function recordActivity(session: Session, input: { kind: "bottle" | "fund" | "donate" | "impound"; label?: string; amount?: number }) {
   const { storage, chatId, user } = session;
   await storage
     .recordStoreActivity(chatId, { ...input, userId: user.id, firstName: user.first_name })

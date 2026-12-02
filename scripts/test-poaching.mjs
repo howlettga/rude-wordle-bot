@@ -3,6 +3,7 @@
 // seeded mulberry32, so a run is the same every time. Run after touching any of them: `npm run test:poaching`. Exits
 // non-zero if anything fails.
 import { FISHING_CONFIG, SPECIES_CATALOGUE, castLegality, legalCastsToday, poachedCastsBefore } from "../src/fishing-math.ts";
+import { ownedListPrice } from "../src/gear.ts";
 import { AWAKE_WINDOW, awakeWindow } from "../src/awake-hours.ts";
 import { EASTERN_CLOCK, easternToUtc } from "../src/eastern-time.ts";
 import {
@@ -23,6 +24,7 @@ import {
   fenceEager,
   fenceHeatFactor,
   fencePrice,
+  impoundFee,
   heatTier,
   hotUntil,
   fenceHolds,
@@ -163,7 +165,10 @@ check(
   rollMultiplier("fence", { correctTips: 3, onTheRun: true }) === WARDEN_TRIGGERS.fence.multiplier * WARDEN.MODIFIER_CAP,
   `the cap is on the modifiers, not the trigger: the fence is x${WARDEN_TRIGGERS.fence.multiplier} x ${WARDEN.MODIFIER_CAP}`
 );
-check(!("patrol" in WARDEN_TRIGGERS) && !("PATROL_MEAN_AWAKE_HOURS" in WARDEN), "no patrols: no trigger and no config");
+check(WARDEN_TRIGGERS.patrol.multiplier === 0.15 && !WARDEN_TRIGGERS.patrol.chat && WARDEN_TRIGGERS.patrol.post === "fresh", "patrol: x0.15, not chat, a fresh post");
+check(WARDEN_TRIGGERS.red_handed.multiplier === 1 && !WARDEN_TRIGGERS.red_handed.chat && WARDEN_TRIGGERS.red_handed.post === "reply", "red_handed: x1, not chat, replies to the dock message");
+check(WARDEN.PATROL_EVERY_AWAKE_HOURS === 1, "a patrol rolls every awake hour");
+check(!("PATROL_MEAN_AWAKE_HOURS" in WARDEN), "the old mean-gap patrol config is gone");
 for (const [key, trigger] of Object.entries(WARDEN_TRIGGERS)) {
   check(rollMultiplier(key, { correctTips: 0, onTheRun: false }) === trigger.multiplier, `${key} alone: x${trigger.multiplier}`);
 }
@@ -427,12 +432,30 @@ check(suspensionDays(-1) === 1 && suspensionDays(1.4) === 3, "suspension rounds 
 console.log("\nCharging a fine");
 const charge = (flat, fencedBeans, balance) => chargeFine({ base: { flat }, fenced: fencedBeans, balance });
 check(JSON.stringify(charge(10, 0, 6)) === JSON.stringify({ amount: 10, paid: 6, forgiven: 4 }), "🫘10 against a 🫘6 wallet: pays 6, 4 forgiven");
-check(JSON.stringify(charge(20, 100, 500)) === JSON.stringify({ amount: 120, paid: 120, forgiven: 0 }), "the fine is the beans fenced plus the penalty, from a wallet that covers it");
+check(JSON.stringify(charge(20, 100, 500)) === JSON.stringify({ amount: 70, paid: 70, forgiven: 0 }), "the fine is half the beans poached fish fetched plus the penalty, from a wallet that covers it");
 check(charge(10, 0, 0).amount === 10 && charge(10, 0, 0).paid === 0, "an empty wallet pays nothing, and never goes below 0");
-check(JSON.stringify(charge(10, 1000, 5000)) === JSON.stringify({ amount: 1010, paid: 1010, forgiven: 0 }), "no cap: a big fence run is a big fine");
+check(JSON.stringify(charge(10, 1000, 5000)) === JSON.stringify({ amount: 510, paid: 510, forgiven: 0 }), "no cap: a big fence run is a big fine");
 check(JSON.stringify(charge(10, 0, -5)) === JSON.stringify({ amount: 10, paid: 0, forgiven: 10 }), "a negative balance counts as none");
 check(charge(10, -5, 100).amount === 10, "negative fenced counts as none");
 check(JSON.stringify(Object.keys(charge(10, 0, 0)).sort()) === JSON.stringify(["amount", "forgiven", "paid"]) && !("DEBT_CAP" in WARDEN) && !("FINE_CAP" in WARDEN), "wallet only: no debt, no caps");
+
+console.log("\nPoached and stolen fish each count at half");
+check(WARDEN.FINE_POACHED_SHARE === 0.5 && WARDEN.FINE_STOLEN_SHARE === 0.5, "poached and stolen fish count at FINE_POACHED_SHARE = FINE_STOLEN_SHARE = 0.5");
+const chargeStolen = (flat, fenced, fencedStolen, balance) => chargeFine({ base: { flat }, fenced, fencedStolen, balance });
+check(JSON.stringify(chargeStolen(10, 30, 40, 500)) === JSON.stringify({ amount: 45, paid: 45, forgiven: 0 }), "🫘30 poached + 🫘40 stolen + 🫘10 flat: 15 + 20 + 10 = 45");
+check(chargeStolen(0, 0, 25, 500).amount === 13 && chargeStolen(0, 0, 24, 500).amount === 12 && chargeStolen(0, 25, 25, 500).amount === 25, "the shares are rounded once over both (25 stolen is 13, 25 + 25 is 25)");
+check(chargeStolen(10, 0, 40, 5).paid === 5 && chargeStolen(10, 0, 40, 5).forgiven === 25, "still wallet only: what it can't cover is forgiven");
+check(chargeStolen(10, 0, -40, 500).amount === 10, "negative stolen counts as none");
+check(chargeFine({ base: { flat: 10 }, fenced: 50, balance: 100 }).amount === 35, "the three-argument call still works (fencedStolen defaults to 0)");
+
+console.log("\nThe impound fee");
+const listed = ownedListPrice({ rod: 2, boat: 1, license: 1, cooler: 1 });
+check(listed === 710, `a Fishing license + Carbon rod + Rowboat + Cooler is 250 + 350 + 60 + 50 = ${listed}`);
+const fees = [0, 1, 2, 3, 4, 10].map((p) => impoundFee(p, listed));
+check(fees.join() === "36,71,107,142,142,142" && WARDEN.IMPOUND.RATE_PER_PRIOR === 0.05 && WARDEN.IMPOUND.MAX_RATE === 0.2, `the fee by priors 0 to 4 and beyond: ${fees.join(", ")} (capped at 20%)`);
+check(impoundFee(0.4, 650) === 33 && impoundFee(0.6, 650) === 65, "priors round like the fine's: 0.4 is a first bust (5% of 650 is 33), 0.6 a second");
+check(impoundFee(0, 0) === 0 && impoundFee(3, 0) === 0 && ownedListPrice({ rod: 0, boat: 0, license: 0, cooler: 0 }) === 0, "no gear above tier 0: fee 0 (so nothing is impounded)");
+check(impoundFee(-1, 100) === 5, "negative priors count as none");
 
 console.log("\nThe chat hook");
 const LOOSE_LIPS = looseLipsPattern(SPECIES_CATALOGUE.map((e) => e.id));
@@ -461,10 +484,10 @@ check(!LOOSE_LIPS.test("lbj") && !LOOSE_LIPS.test("hooked on phonics") && !LOOSE
 check(LOOSE_LIPS.test("bass guitar"), "(\"bass\" is a species, though)");
 
 console.log("\nLines");
-const LINE_KEYS = ["message", "reaction", "loose_lips", "at_the_lake", "fence", "tip", "tip_on_the_run", "on_the_run", "victim_tip"];
+const LINE_KEYS = ["message", "reaction", "loose_lips", "at_the_lake", "fence", "tip", "patrol", "red_handed", "tip_on_the_run", "on_the_run", "victim_tip"];
 const arrest = ARREST_LINES.theft;
 check(LINE_KEYS.every((k) => (arrest[k]?.length ?? 0) >= 1) && LINE_KEYS.filter((k) => k !== "tip_on_the_run").every((k) => arrest[k].length >= 3), `every arrest line set is there: ${LINE_KEYS.map((k) => arrest[k]?.length ?? 0).join(", ")}`);
-check(Object.keys(arrest).sort().join() === [...LINE_KEYS].sort().join(), "arrest line sets for exactly the triggers (no patrol), on_the_run, tip_on_the_run and victim_tip");
+check(Object.keys(arrest).sort().join() === [...LINE_KEYS].sort().join(), "arrest line sets for exactly the triggers, on_the_run, tip_on_the_run and victim_tip");
 check(LINE_KEYS.every((k) => ARREST_LINES.theft[k] === ARREST_LINES.poaching[k]), "theft and poaching share every arrest set");
 check(arrest.victim_tip === arrest.tip, "a victim's tip posts like any anonymous tip: the steal line named the victim, so its own lines would name the tipster");
 check(
@@ -505,6 +528,8 @@ check(FENCE_LINES.heldFish === "Too hot to move" && FENCE_LINES.held.length > 0,
 const singles = { ARREST_FOOTER, ARREST_FOOTER_NO_RUN, PENALTY_LINE, PENALTY_LINE_BROKE, VOID_LINE };
 check(Object.values(singles).every((s) => typeof s === "string" && s.trim().length > 0), `every single public line is there (${Object.keys(singles).length})`);
 check(OUTCOME_LINES.pay.concat(OUTCOME_LINES.default, OUTCOME_LINES.run_ok, OUTCOME_LINES.run_fail).every((l) => l.includes("{name}")), "every outcome line names {name}");
+check(arrest.patrol.length === 6 && arrest.red_handed.length === 5 && [...arrest.patrol, ...arrest.red_handed].every((l) => l.includes("{name}")), "patrol (6) and red-handed (5) lines all name {name}");
+check(STEAL_POPUP.caught === "🚔 The warden saw that." && STEAL_POPUP.suspended.startsWith("You're suspended."), "the steal pop-ups for caught and suspended");
 check(STEAL_LINES.every((l) => l.includes("{name}") && l.includes("{fish}")), "every steal line names {name} and the {fish}");
 check(PACK_LINES.every((l) => l.includes("{name}")) && PACK_LINES.filter((l) => l.includes("{fish}")).length === 1, "every pack line names {name}");
 check(PENALTY_LINE.includes("{fish}") && PENALTY_LINE.includes("🫘{amount}") && PENALTY_LINE.includes("{days}"), "the penalty line: fish, 🫘{amount}, days");
@@ -512,7 +537,7 @@ check(PENALTY_LINE_BROKE.includes("🫘{paid}") && PENALTY_LINE_BROKE.includes("
 check(NOTICE_LINES.tip_paid.includes("🫘{amount}") && NOTICE_LINES.false_report.includes("🫘{amount}") && NOTICE_LINES.false_report_broke.includes("🫘{amount}"), "tip notices say how much");
 check(PAY_POPUP.paid.includes("🫘{amount}") && PAY_POPUP.broke.includes("🫘{paid}"), "pay pop-ups say how much");
 check(typeof FEED_LINES === "string" && FEED_LINES.includes("{pet}"), "the feed line names the {pet}");
-check(![...arrestLines, ...Object.values(OUTCOME_LINES).flat(), ...Object.values(privates)].some((l) => /\b(patrol|debt|owe[ds]?)\b/i.test(l.replace("You'd owe", ""))), "no patrol or debt copy is left");
+check(![...arrestLines, ...Object.values(OUTCOME_LINES).flat(), ...Object.values(privates)].some((l) => /\b(debt|owe[ds]?)\b/i.test(l.replace("You'd owe", ""))), "no debt copy is left");
 
 check(fillLine("{name} and {name}", { name: "Dan" }) === "Dan and Dan", "fillLine fills every copy");
 check(fillLine("{name} owes {amount}", { name: "Dan" }) === "Dan owes {amount}", "fillLine leaves a missing var showing");

@@ -4,7 +4,7 @@ import type { Env } from "./main.js";
 import { replyToMessage, type MyContext } from "./context.js";
 import type { StorageService } from "./storage-service.js";
 import type { ArrestNotice, ArrestResolution, DockedFish, WardenEffect } from "./durable-objects/fishing.js";
-import type { StoreFineResult, StockItemId } from "./durable-objects/store.js";
+import type { StoreFineResult, StoreImpoundResult, StockItemId } from "./durable-objects/store.js";
 import type { FineBase } from "./warden-math.js";
 import type { MuseumEvent } from "./awards.js";
 import { buildStorage } from "./build-storage.js";
@@ -22,6 +22,8 @@ import {
   OUTCOME_LINES,
   PACK_LINES,
   PAY_POPUP,
+  IMPOUND_TOWED_LINE,
+  IMPOUND_TOWED_POPUP,
   PENALTY_LINE,
   PENALTY_LINE_BROKE,
   STEAL_LINES,
@@ -208,9 +210,11 @@ export async function postArrest(api: Api, storage: StorageService, chatId: numb
 }
 
 // What the tapper's pop-up needs: the outcome, and the fine as charged (null for a good run, or if charging failed).
+// impound: what the bust towed, null for a good run or if impounding failed (the retry will do it).
 export interface SettledArrest {
   outcome: ArrestResolution["outcome"];
   fine: StoreFineResult | null;
+  impound: StoreImpoundResult | null;
 }
 
 // Finishes a resolved arrest (the DO has already decided and written it): the fine through collectFine (every outcome
@@ -227,8 +231,9 @@ export async function settleArrest(
   shown?: string | null
 ): Promise<SettledArrest> {
   let fine: StoreFineResult | null = null;
+  let impound: StoreImpoundResult | null = null;
   if (resolution.outcome !== "ran") {
-    fine = await collectBust(storage, chatId, resolution);
+    ({ fine, impound } = await collectBust(storage, chatId, resolution));
     // The offense's penalty names the held goods a bust takes (rat poison, for poisoning). A failure is logged, never fatal.
     for (const item of OFFENSES[resolution.offense].penalty.seizeItems) {
       await storage
@@ -238,7 +243,7 @@ export async function settleArrest(
   }
 
   const first = shown ? (shown.split("\n\n")[0] ?? null) : resolution.lineKey === "loose_lips" ? null : arrestLine(chatId, resolution, null);
-  const outcome = [outcomeLine(chatId, resolution), ...(resolution.outcome === "ran" ? [] : [penaltyLine(resolution, fine)])].join("\n");
+  const outcome = [outcomeLine(chatId, resolution), ...(resolution.outcome === "ran" ? [] : [penaltyLine(resolution, fine, impound)])].join("\n");
   const text = first ? `${first}\n\n${outcome}` : outcome;
   try {
     if (resolution.messageId === null) {
@@ -260,7 +265,7 @@ export async function settleArrest(
     { ...arrested, kind: "bust_choice", choice: OUTCOME_KEY[resolution.outcome] },
     ...(paidInFull ? [{ ...arrested, kind: "fine_cleared" as const }] : []),
   ]);
-  return { outcome: resolution.outcome, fine };
+  return { outcome: resolution.outcome, fine, impound };
 }
 
 // Records each event with the museum, in order, and posts whatever it has for the whole chat (a chat-first honor,
@@ -274,13 +279,14 @@ async function reportToMuseum(api: Api, storage: StorageService, chatId: number,
   await postMuseumNews(api, chatId, threadId, posts);
 }
 
-// A bust's fine through collectFine (wallet only), then markFineDone (else the DO's alarm runs this again; see
-// Fishing.retryFine). Returns the fine, or null if charging it failed.
+// A bust's fine through collectFine (wallet only), then its impound (every outcome but a good run; both idempotent by arrest id),
+// then markFineDone (else the DO's alarm runs this again; see Fishing.retryFine). Returns the fine, or null if charging it failed,
+// and the impound, or null if that failed (the retry does it again, or never for a row from before p was stored: priors undefined).
 async function collectBust(
   storage: StorageService,
   chatId: number,
-  bust: { arrestId: number; userId: number; firstName: string; fine: FineBase }
-): Promise<StoreFineResult | null> {
+  bust: { arrestId: number; userId: number; firstName: string; fine: FineBase; priors?: number }
+): Promise<{ fine: StoreFineResult | null; impound: StoreImpoundResult | null }> {
   let fine: StoreFineResult;
   try {
     fine = await storage.collectFine(chatId, {
@@ -292,10 +298,19 @@ async function collectBust(
     });
   } catch (err) {
     console.error("arrest fine failed", chatId, bust.arrestId, err);
-    return null;
+    return { fine: null, impound: null };
+  }
+  let impound: StoreImpoundResult | null = null;
+  if (bust.priors !== undefined) {
+    try {
+      impound = await storage.impoundGear(chatId, { userId: bust.userId, arrestId: bust.arrestId, priors: bust.priors });
+    } catch (err) {
+      console.error("arrest impound failed", chatId, bust.arrestId, err);
+      return { fine, impound: null }; // not marked done: the retry runs the fine (a no-op) and the impound again
+    }
   }
   await markFineDone(storage, chatId, "arrest", bust.arrestId);
-  return fine;
+  return { fine, impound };
 }
 
 async function markFineDone(storage: StorageService, chatId: number, kind: "arrest" | "tip", id: number): Promise<void> {
@@ -320,7 +335,7 @@ function outcomeLine(chatId: number, resolution: ArrestResolution): string {
 
 // "The warden took a 141.6 lb tuna and 2 more and 🫘140 off Dan. Suspended until Thursday." The fine is the one assessed; if
 // the wallet couldn't cover it (PENALTY_LINE_BROKE), what it did cover; if charging it failed, the base's flat part.
-function penaltyLine(resolution: ArrestResolution, fine: StoreFineResult | null): string {
+function penaltyLine(resolution: ArrestResolution, fine: StoreFineResult | null, impound: StoreImpoundResult | null): string {
   const vars = {
     name: resolution.firstName,
     fish: seizedText(resolution.seized),
@@ -328,7 +343,8 @@ function penaltyLine(resolution: ArrestResolution, fine: StoreFineResult | null)
     paid: beans(fine?.paid ?? 0),
     days: suspensionText(resolution),
   };
-  return fillLine(fine && fine.paid < fine.amount ? PENALTY_LINE_BROKE : PENALTY_LINE, vars);
+  const line = fillLine(fine && fine.paid < fine.amount ? PENALTY_LINE_BROKE : PENALTY_LINE, vars);
+  return impound?.impounded ? `${line}\n${fillLine(IMPOUND_TOWED_LINE, { name: resolution.firstName })}` : line;
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -517,7 +533,11 @@ export class PardonComposer extends Composer<MyContext> {
     }
     const target = ctx.message?.reply_to_message?.from ?? ctx.from;
     const result = await this.storage.pardon(ctx.chat.id, target.id);
-    if (!result.pardoned) {
+    // The gear comes out of the impound lot too, free (the Store DO owns it). A failure there is logged, never fatal.
+    const released = await this.storage
+      .pardonImpound(ctx.chat.id, target.id)
+      .catch((err) => (console.error("pardon impound failed", ctx.chat?.id, target.id, err), false));
+    if (!result.pardoned && !released) {
       await replyToMessage(ctx, PARDON_LINES.nothing);
       return;
     }
@@ -602,14 +622,32 @@ export class WardenComposer extends Composer<MyContext> {
     const original = message && "text" in message && message.text ? { text: message.text, ...(message.entities && { entities: message.entities }) } : null;
 
     if (match[1] === "steal") {
-      const result = await this.storage.stealFish(chatId, { catchId, userId: ctx.from.id, firstName: ctx.from.first_name });
+      const result = await this.storage.stealFish(chatId, { catchId, userId: ctx.from.id, firstName: ctx.from.first_name, replyTo: here });
       if (!result.ok) {
-        const text = result.reason === "OWN" ? STEAL_POPUP.own : result.reason === "LIMIT" ? STEAL_POPUP.limit : result.reason === "LATE" ? STEAL_POPUP.late : STEAL_POPUP.packed;
+        const text =
+          result.reason === "OWN"
+            ? STEAL_POPUP.own
+            : result.reason === "LIMIT"
+              ? STEAL_POPUP.limit
+              : result.reason === "LATE"
+                ? STEAL_POPUP.late
+                : result.reason === "SUSPENDED"
+                  ? STEAL_POPUP.suspended
+                  : STEAL_POPUP.packed;
         await ctx.answerCallbackQuery({ text, show_alert: true });
         return;
       }
       await appendToFishReply(ctx.api, this.storage, chatId, here, original, dockLine(STEAL_LINES, "steal", chatId, result.dock));
-      await ctx.answerCallbackQuery({ text: popup([STEAL_POPUP.stolen, ...(result.intro ? [STEAL_INTRO_LINE] : [])]), show_alert: true });
+      // Caught red-handed: the arrest replies to this dock message, after the anonymous steal line above.
+      if (result.arrest) {
+        await postArrest(ctx.api, this.storage, chatId, result.arrest, null).catch((err) =>
+          console.error("arrest post failed", chatId, result.arrest?.arrestId, err)
+        );
+      }
+      await ctx.answerCallbackQuery({
+        text: popup([result.arrest ? STEAL_POPUP.caught : STEAL_POPUP.stolen, ...(result.intro ? [STEAL_INTRO_LINE] : [])]),
+        show_alert: true,
+      });
       return;
     }
 
@@ -649,6 +687,9 @@ function tapPopup(chatId: number, resolution: ArrestResolution, settled: Settled
         ? fillLine(PAY_POPUP.paid, { amount: beans(fine.amount) })
         : fillLine(PAY_POPUP.broke, { paid: beans(fine.paid) })
     );
+  }
+  if (settled.impound?.impounded) {
+    lines.push(fillLine(IMPOUND_TOWED_POPUP, { fee: beans(settled.impound.fee) }));
   }
   const text = lines.join("\n");
   return text.length <= POPUP_MAX ? text : (lines[lines.length - 1] ?? "").slice(0, POPUP_MAX);

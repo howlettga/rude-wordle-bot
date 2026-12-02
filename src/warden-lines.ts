@@ -75,6 +75,23 @@ const POACHING_ARREST_LINES: Record<Exclude<ArrestLineKey, "victim_tip">, readon
     "🚔 {name} has a rat in their life. Could be anyone here. Could be everyone.",
     "🚔 Someone in this chat made a phone call about {name}. Hope it was worth it, whoever you are.",
   ],
+  // The warden's hourly check on someone watched, however quiet they've been. A fresh post, so nothing assumes a message.
+  patrol: [
+    "🚔 {name} went quiet to lie low. The warden found {name} by following the smell.",
+    "🚔 Nobody snitched on {name}. The warden just looked at {name} and knew.",
+    "🚔 The warden keeps a list of usual suspects. {name} is the whole list.",
+    "🚔 {name}'s plan: stay very quiet. The warden's plan: check {name}'s house. Only one of those was a plan.",
+    "🚔 {name} hid behind a tree noticeably thinner than {name}.",
+    "🚔 The warden asked a raccoon. The raccoon gave up {name} without even being offered a fish.",
+  ],
+  // A steal's roll on the spot, replying to the fish's dock message.
+  red_handed: [
+    "🚔 Caught red-handed. {name}, the fish was still flopping.",
+    "🚔 {name} stole a fish in broad daylight, in front of the game warden. Bold. Stupid, but bold.",
+    "🚔 The warden was standing right there, {name}. Right. There.",
+    "🚔 {name} grabbed the fish. The warden grabbed {name}.",
+    "🚔 {name} had a hand in someone else's cooler when the warden walked up.",
+  ],
   // A tip on someone on the run: an automatic catch.
   tip_on_the_run: ["🚔 {name} was on the run until somebody in this chat sold them out. Caught again."],
   // Caught again after a good run, by any trigger, so these don't assume a message.
@@ -197,12 +214,15 @@ export const PAY_POPUP: { paid: string; broke: string } = {
 };
 
 // The private pop-up after tapping Steal or a Steal that can't happen.
-export const STEAL_POPUP: { stolen: string; own: string; packed: string; late: string; limit: string } = {
+export const STEAL_POPUP: { stolen: string; own: string; packed: string; late: string; limit: string; suspended: string; caught: string } = {
   stolen: "🫳 It's in your Stash. The warden will want a word.",
   own: "That's yours. Try Pack up.",
   packed: "Already packed up.",
   late: "Too late.",
   limit: "One steal a day. Have some dignity.",
+  suspended: "You're suspended. Keep your hands where the warden can see them.",
+  // The steal's roll on the spot hit: shown instead of `stolen` (the arrest post is the rest of the story).
+  caught: "🚔 The warden saw that.",
 };
 
 // The Black Market's fence. eager: heat is pushing the price up (see fenceEager). slow: demand is down today. caught:
@@ -239,3 +259,20 @@ export const POISON_LINES: { laced: string; none: string; already: string; dock:
   tooYoung: "{pet} is too young for that one.",
   limit: "Not yet. One dose a week, and the shopkeeper counts.", // until {day} is appended by the caller
 };
+
+// The impound lot (a bust tows all the person's gear until one fee is paid, see WARDEN.IMPOUND). Status: the store page's red line
+// under the sunrise line. Row: the Gear section's first row while impounded ({fee} is on its price). Released: the page's pop-up.
+export const IMPOUND_STATUS_LINE = "🔒 Your gear is in the impound lot.";
+export const IMPOUND_ROW: { title: string; sub: string; gearSub: string } = {
+  title: "Impound lot",
+  sub: "All your gear works as basic until you pay",
+  gearSub: "Impounded", // each gear row's sub, under its owned tier's name
+};
+export const IMPOUND_RELEASED_LINE = "🔓 Your gear is back.";
+// The busted person's private pop-up gets the first ({fee}: the release fee); the arrest message's penalty line gets the second
+// ({name}). Only when something was actually impounded.
+export const IMPOUND_TOWED_POPUP = "🚚 Your gear got towed. Get it back at the store for 🫘{fee}.";
+export const IMPOUND_TOWED_LINE = "🚚 {name}'s gear got towed.";
+// The card's activity line text is in store.ts (renderStoreCard), with its peers.
+// A refusal to buy or upgrade while impounded (the page's error and the card's pop-up).
+export const IMPOUNDED_REFUSAL = "Your gear is in the impound lot. Get it back first.";

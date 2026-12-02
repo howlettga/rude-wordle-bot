@@ -9,6 +9,7 @@ import type { LinkPreviewOptions } from "grammy/types";
 import { escapeHtml, nowSec, random, weightArticle } from "./util.js";
 import { signStoreLink, storeAppUrl, type StoreOrigin } from "./webapp/store-link.js";
 import type { MuseumEvent } from "./awards.js";
+import { IMPOUNDED_REFUSAL } from "./warden-lines.js";
 import { POPUP_MAX, postMuseumNews, recordMuseumEvent, trophyLines, withTrophyLines, type MuseumNews } from "./museum-events.js";
 
 // Omit over each member of a union, so an event without its "who" keeps its kind-specific fields.
@@ -329,6 +330,8 @@ function gearPopup(result: StoreTapResult): string {
       return `${emoji} You already have the ${result.name}. It doesn't get better than this.`;
     case "FULL":
       return `${ITEMS.worms.emoji} Your worm can is full (${result.worms}). Go use some.`;
+    case "IMPOUNDED":
+      return `🚚 ${IMPOUNDED_REFUSAL}`;
     case "BOUGHT":
       return result.item === "worms"
         ? `${emoji} Bought a worm. It goes on your next cast. Worms: ${result.gear.worms}. ${formatBeans(result.balance)} left.`
@@ -435,6 +438,8 @@ function formatCard(card: StoreCard, fishing: boolean): string {
     sections.push(`<i>🏛️ ${escapeHtml(firstName)} donated ${weightArticle(label)} ${escapeHtml(label)}.</i>`);
   } else if (activity?.kind === "medicine") {
     sections.push(`<i>💊 ${escapeHtml(activity.firstName)} gave ${escapeHtml(activity.pet)} medicine.</i>`);
+  } else if (activity?.kind === "impound") {
+    sections.push(`<i>🚚 ${escapeHtml(activity.firstName)} got their gear out of impound</i>`);
   }
   return sections.join("\n\n");
 }

@@ -53,6 +53,8 @@ export async function run(w) {
   log(`  crime_months: ${JSON.stringify(q(f.db, `SELECT month, user_id, crimes, poaches, steals, ROUND(heat_peak, 2) AS heat_peak FROM crime_months ORDER BY user_id`))}`);
 
   log("\n== 3. A more crimes: Cal commits two more steals across two more days ==");
+  // Cal's bust suspended him, and a suspended person can't steal: lift it so he can carry on (the rest of this flow counts his steals).
+  f.db.prepare(`UPDATE warden SET suspended_until_day = NULL WHERE user_id = ?`).run(CAL.id);
   for (let i = 0; i < 2; i++) {
     dayKick();
     out = await sayFish2(ANN);
