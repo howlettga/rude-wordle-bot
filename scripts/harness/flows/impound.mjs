@@ -1,4 +1,4 @@
-// The impound lot: a bust tows all of someone's gear (every line works as tier 0) until one release fee, set at the bust, is paid
+// The impound lot: a bust after the first tows all of someone's gear (every line works as tier 0) until one release fee, set at the bust, is paid
 // on the store page (or the owner pardons them). Also the fine's shares: poached and stolen fish fenced each count at half. Real DOs, the real
 // settleArrest, WardenComposer and PardonComposer.
 import { createRequire } from "node:module";
@@ -46,9 +46,11 @@ export async function run(w) {
   for (const u of [ANN, BOB, CAL, DAN, HAL]) {
     f.db.prepare(`INSERT INTO warden (user_id, first_name, offenses_committed) VALUES (?, ?, 1) ON CONFLICT(user_id) DO NOTHING`).run(u.id, u.first_name);
   }
+  // A prior bust, as of now, for the ones whose first bust here should already be a repeat (Cal's fee, Bob's tier-0 gear).
+  const givePrior = (u) => f.db.prepare(`UPDATE warden SET priors = 1, priors_at = ? WHERE user_id = ?`).run(nowS(), u.id);
   await castAs(ANN);
 
-  log("== 1. Ann has a Fishing license, a Carbon rod and a Cooler (650 listed), and is busted ==");
+  log("== 1. Ann has a Fishing license, a Carbon rod and a Cooler (650 listed); her first bust tows nothing ==");
   giveBeans(ANN, 5000);
   for (const item of ["license", "rod", "rod", "cooler"]) {
     const r = await buy(ANN, item);
@@ -57,10 +59,16 @@ export async function run(w) {
   setBalance(ANN, 1000);
   check(JSON.stringify(await storage.getGear(CHAT, ANN.id)).includes('"license":1') && (await storage.getGear(CHAT, ANN.id)).rod === 2, "Ann owns license 1, rod 2, cooler 1");
   check(coolerRows(ANN).join() === "1", `the cooler timeline starts at tier 1 (${coolerRows(ANN)})`);
+  const first = await tapButton(ANN, `warden:${openArrest(ANN, 4141)}:pay`, { id: 4141, text: "The warden is here.\n\nPay up or run." });
+  check(lot(ANN) === null && (await storage.getGear(CHAT, ANN.id)).rod === 2, `a first bust: nothing impounded, the gear still works (${JSON.stringify(lot(ANN))})`);
+  check(!String(first.popup).includes("towed") && !first.posts.some((p) => p.text?.includes("towed")), `no towed pop-up or penalty line (${JSON.stringify(first.popup)})`);
+  check(coolerRows(ANN).join() === "1", "no tier 0 row on the cooler timeline");
+
+  log("== 1b. her second bust tows it all: 10% of 650 ==");
   const arrestId = openArrest(ANN, 4242);
   const tap = await tapButton(ANN, `warden:${arrestId}:pay`, { id: 4242, text: "The warden is here.\n\nPay up or run." });
-  check(lot(ANN)?.fee === 33, `the fee is 5% of 650: 🫘33 (${JSON.stringify(lot(ANN))})`);
-  check(tap.popup?.includes("🚚 Your gear got towed. Get it back at the store for 🫘33."), `the private pop-up says so (${JSON.stringify(tap.popup)})`);
+  check(lot(ANN)?.fee === 65, `the fee is 10% of 650: 🫘65 (${JSON.stringify(lot(ANN))})`);
+  check(tap.popup?.includes("🚚 Your gear got towed. Get it back at the store for 🫘65."), `the private pop-up says so (${JSON.stringify(tap.popup)})`);
   check(tap.posts.some((p) => p.op === "edit" && p.text.includes("🚚 Ann's gear got towed.")), "the arrest message's penalty line says the gear got towed");
   const g1 = await storage.getGear(CHAT, ANN.id);
   check(g1.rod === 0 && g1.boat === 0 && g1.license === 0 && g1.cooler === 0, "the effective gear is all tier 0");
@@ -69,7 +77,7 @@ export async function run(w) {
   check(coolerRows(ANN).join() === "1,0", `a cooler_log row at tier 0 (${coolerRows(ANN)})`);
   const st1 = await state(ANN);
   check(st1.status.includes("🔒 Your gear is in the impound lot."), `the page has the status line (${JSON.stringify(st1.status)})`);
-  check(st1.impound?.fee === 33 && st1.impound.title === "Impound lot" && st1.impound.sub === "All your gear works as basic until you pay" && st1.impound.emoji === "🚚", `and the impound row (${JSON.stringify(st1.impound)})`);
+  check(st1.impound?.fee === 65 && st1.impound.title === "Impound lot" && st1.impound.sub === "All your gear works as basic until you pay" && st1.impound.emoji === "🚚", `and the impound row (${JSON.stringify(st1.impound)})`);
   check(st1.gear.every((g) => g.next === null && g.sub === "Impounded"), "every gear row is Impounded, with no upgrade");
   check(st1.gear.find((g) => g.line === "rod").current === "Carbon rod" && st1.gear.find((g) => g.line === "license").current === "Fishing license", "each row names its owned tier");
   check(st1.license.casts === 1, `legal casts are the effective 1 (${st1.license.casts})`);
@@ -78,24 +86,24 @@ export async function run(w) {
   const tapped = await store.tapGear({ chatId: CHAT, userId: ANN.id, firstName: "Ann", item: "rod" });
   check(tapped.kind === "IMPOUNDED", "the card's rod button is refused too");
 
-  log("== 2. a second bust raises the fee to 10% of the same gear, not 33 + 65 ==");
-  const second = await bust(ANN);
-  check(second.res.priors === 1 && second.settled.impound?.fee === 65 && lot(ANN).fee === 65, `fee 10% of 650 = 65 (${JSON.stringify(lot(ANN))}, p ${second.res.priors})`);
+  log("== 2. a third bust raises the fee to 15% of the same gear, not 65 + 98 ==");
+  const third = await bust(ANN);
+  check(third.res.priors === 2 && third.settled.impound?.fee === 98 && lot(ANN).fee === 98, `fee 15% of 650 = 98 (${JSON.stringify(lot(ANN))}, p ${third.res.priors})`);
   check(coolerRows(ANN).join() === "1,0", "no second tier 0 row on the cooler timeline");
 
   log("== 3. releasing with too few beans changes nothing ==");
   setBalance(ANN, 50);
   const broke = await call(ANN, "POST", "/app/api/impound", {}, "store");
   check(broke.status === 409 && broke.json.error === "CANT_AFFORD", `CANT_AFFORD (${broke.status} ${broke.json.error})`);
-  check((await balance(ANN)) === 50 && lot(ANN)?.fee === 65 && (await storage.getGear(CHAT, ANN.id)).rod === 0, "no beans taken, still impounded");
+  check((await balance(ANN)) === 50 && lot(ANN)?.fee === 98 && (await storage.getGear(CHAT, ANN.id)).rod === 0, "no beans taken, still impounded");
   check(q(s.db, `SELECT 1 FROM ledger WHERE source = 'impound'`).length === 0, "no ledger row");
 
   log("== 4. releasing with enough beans ==");
   setBalance(ANN, 500);
   const freed = await call(ANN, "POST", "/app/api/impound", {}, "store");
-  check(freed.status === 200 && freed.json.text === "🔓 Your gear is back." && freed.json.balance === 435, `200, 🫘65 charged (${JSON.stringify(freed.json)})`);
+  check(freed.status === 200 && freed.json.text === "🔓 Your gear is back." && freed.json.balance === 402, `200, 🫘98 charged (${JSON.stringify(freed.json)})`);
   const ledger = q(s.db, `SELECT delta, reason, source FROM ledger WHERE source = 'impound'`);
-  check(ledger.length === 1 && ledger[0].delta === -65 && ledger[0].reason === "buy", `the ledger row (${JSON.stringify(ledger)})`);
+  check(ledger.length === 1 && ledger[0].delta === -98 && ledger[0].reason === "buy", `the ledger row (${JSON.stringify(ledger)})`);
   const g2 = await storage.getGear(CHAT, ANN.id);
   check(g2.rod === 2 && g2.license === 1 && g2.cooler === 1, "the gear is back at its owned tiers");
   check(coolerRows(ANN).join() === "1,0,1", `the cooler row is back at tier 1 (${coolerRows(ANN)})`);
@@ -113,19 +121,21 @@ export async function run(w) {
 
   log("== 5. settling the same arrest twice impounds once ==");
   giveBeans(CAL, 100);
-  await buy(CAL, "rod"); // Fiberglass, 40 listed: a first-bust fee of 2
+  await buy(CAL, "rod"); // Fiberglass, 40 listed: with one prior, a fee of 4
+  givePrior(CAL);
   const calRes = await fishing.resolveArrest({ arrestId: openArrest(CAL), userId: CAL.id, choice: "pay" });
   await settleArrest(api, storage, CHAT, calRes.resolution);
   await settleArrest(api, storage, CHAT, calRes.resolution);
   flushPosts();
-  check(lot(CAL)?.fee === 2 && q(s.db, `SELECT * FROM impound_arrests WHERE arrest_id = ?`, calRes.resolution.arrestId).length === 1, `one impound, fee 2 (${JSON.stringify(lot(CAL))})`);
+  check(lot(CAL)?.fee === 4 && q(s.db, `SELECT * FROM impound_arrests WHERE arrest_id = ?`, calRes.resolution.arrestId).length === 1, `one impound, fee 4 (${JSON.stringify(lot(CAL))})`);
   const replay = await store.impound({ userId: CAL.id, arrestId: calRes.resolution.arrestId, priors: 3 });
-  check(replay.fee === 2 && lot(CAL).fee === 2, "a replay with another p changes nothing");
+  check(replay.fee === 4 && lot(CAL).fee === 4, "a replay with another p changes nothing");
   await store.pardonImpound(CAL.id);
-  const late = await store.impound({ userId: CAL.id, arrestId: calRes.resolution.arrestId, priors: 0 });
+  const late = await store.impound({ userId: CAL.id, arrestId: calRes.resolution.arrestId, priors: 3 });
   check(!late.impounded && lot(CAL) === null, "a retry after a release doesn't impound again");
 
-  log("== 6. a player with only tier-0 gear isn't impounded ==");
+  log("== 6. a player with only tier-0 gear isn't impounded, even on a repeat bust ==");
+  givePrior(BOB);
   const bob = await bust(BOB);
   check(bob.settled.impound?.impounded === false && lot(BOB) === null, `Bob: nothing impounded (${JSON.stringify(bob.settled.impound)})`);
   const bobState = await state(BOB);

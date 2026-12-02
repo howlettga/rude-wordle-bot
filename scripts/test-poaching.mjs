@@ -134,7 +134,7 @@ check(WARDEN.HEAT_HALF_LIFE_DAYS === 3 && near(decayHeat(8, HALF), 4), `heat hal
 check(near(decayHeat(8, 2 * HALF), 2), `and quarters in ${2 * WARDEN.HEAT_HALF_LIFE_DAYS}: ${decayHeat(8, 2 * HALF)}`);
 check(near(decayHeat(8, HALF / 2), 8 / Math.SQRT2), `continuously, not by the day: half a half-life is ${decayHeat(8, HALF / 2).toFixed(3)}`);
 check(decayHeat(8, 0) === 8 && decayHeat(8, -DAY) === 8, "no time (or time running backwards) leaves heat alone");
-check(near(decayPriors(2, 45 * DAY), 1), `priors halve in ${WARDEN.PRIORS_HALF_LIFE_DAYS} days: 2 -> ${decayPriors(2, 45 * DAY)}`);
+check(near(decayPriors(2, 14 * DAY), 1), `priors halve in ${WARDEN.PRIORS_HALF_LIFE_DAYS} days: 2 -> ${decayPriors(2, 14 * DAY)}`);
 check(near(trailLostHeat(6), 4.2), `losing the trail takes heat to ${WARDEN.TRAIL_LOST_FACTOR}: 6 -> ${trailLostHeat(6)}`);
 
 console.log("\nmayRoll");
@@ -426,8 +426,8 @@ check(
   `priors count at most ${WARDEN.PRIORS_CAP} toward the fine: 🫘40 from then on; theft fines the same`
 );
 const suspensions = [0, 1, 2, 3, 4, 10].map((p) => poaching.penalty.suspendDays(p));
-check(suspensions.join(",") === "1,3,5,7,7,7" && theft.penalty.suspendDays(2) === 5, `suspension by priors, capped at ${WARDEN.PRIORS_CAP}: ${suspensions.join(", ")}`);
-check(suspensionDays(-1) === 1 && suspensionDays(1.4) === 3, "suspension rounds priors and never goes below the first");
+check(suspensions.join(",") === "0,2,4,7,7,7" && theft.penalty.suspendDays(2) === 4, `suspension by priors (a first bust is only the rest of today), capped at ${WARDEN.PRIORS_CAP}: ${suspensions.join(", ")}`);
+check(suspensionDays(-1) === 0 && suspensionDays(1.4) === 2, "suspension rounds priors and never goes below the first");
 
 console.log("\nCharging a fine");
 const charge = (flat, fencedBeans, balance) => chargeFine({ base: { flat }, fenced: fencedBeans, balance });
@@ -452,10 +452,10 @@ console.log("\nThe impound fee");
 const listed = ownedListPrice({ rod: 2, boat: 1, license: 1, cooler: 1 });
 check(listed === 710, `a Fishing license + Carbon rod + Rowboat + Cooler is 250 + 350 + 60 + 50 = ${listed}`);
 const fees = [0, 1, 2, 3, 4, 10].map((p) => impoundFee(p, listed));
-check(fees.join() === "36,71,107,142,142,142" && WARDEN.IMPOUND.RATE_PER_PRIOR === 0.05 && WARDEN.IMPOUND.MAX_RATE === 0.2, `the fee by priors 0 to 4 and beyond: ${fees.join(", ")} (capped at 20%)`);
-check(impoundFee(0.4, 650) === 33 && impoundFee(0.6, 650) === 65, "priors round like the fine's: 0.4 is a first bust (5% of 650 is 33), 0.6 a second");
+check(fees.join() === "0,71,107,142,142,142" && WARDEN.IMPOUND.FROM_PRIORS === 1 && WARDEN.IMPOUND.RATE_PER_PRIOR === 0.05 && WARDEN.IMPOUND.MAX_RATE === 0.2, `the fee by priors 0 to 4 and beyond: ${fees.join(", ")} (a first bust tows nothing; capped at 20%)`);
+check(impoundFee(0.4, 650) === 0 && impoundFee(0.6, 650) === 65, "priors round like the fine's: 0.4 is a first bust (nothing towed), 0.6 a second (10% of 650 is 65)");
 check(impoundFee(0, 0) === 0 && impoundFee(3, 0) === 0 && ownedListPrice({ rod: 0, boat: 0, license: 0, cooler: 0 }) === 0, "no gear above tier 0: fee 0 (so nothing is impounded)");
-check(impoundFee(-1, 100) === 5, "negative priors count as none");
+check(impoundFee(-1, 100) === 0, "negative priors count as none: a first bust, nothing towed");
 
 console.log("\nThe chat hook");
 const LOOSE_LIPS = looseLipsPattern(SPECIES_CATALOGUE.map((e) => e.id));
