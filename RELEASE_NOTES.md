@@ -1,5 +1,13 @@
 # Release Notes
 
+## Unreleased - Museum rewards
+
+- **Big Game.** Finishing it makes rare fish turn up more often for the whole chat: about 1 catch in 7 instead of 1 in 10.
+- **Rare Finds.** Whoever holds any one of its cases sells fish for 10% more at the store.
+- **Hall of Legends.** The megalodon's holder collects 🫘25 every fishing day, and the store is named after them.
+- **Taking over.** A bigger fish takes a case and its reward from the old holder, and the chat hears about it.
+- **Junk pays.** Donating a piece of junk the museum doesn't have yet pays 🫘1, and once the Junk Drawer collection is done the store buys junk for 🫘5 (up from 🫘1).
+
 ## Unreleased - Lighter first bust
 
 - **A first bust is a warning.** It still costs the fine and your Stash, but you're only suspended for the rest of the day and nothing gets towed. The impound lot and multi-day suspensions start with your second bust.

@@ -100,11 +100,17 @@ export function licenseCasts(gear: AnglerGear): number {
 }
 
 // What this gear does to a cast. useWorm: whether this cast gets one of the angler's worms.
-export function castGear(gear: AnglerGear, useWorm: boolean): { rolls: number; lakeRelief: number; junk: number } {
+// rareWeight is Big Game's perk, which the Store DO answers (see Store.castPerks); 1 without it.
+export function castGear(
+  gear: AnglerGear,
+  useWorm: boolean,
+  rareWeight = 1
+): { rolls: number; lakeRelief: number; junk: number; rareWeight: number } {
   return {
     rolls: GEAR_LINES.rod.tiers[gear.rod]?.effect ?? 1,
     lakeRelief: GEAR_LINES.boat.tiers[gear.boat]?.effect ?? 0,
     junk: useWorm ? WORM_JUNK_MULTIPLIER : 1,
+    rareWeight,
   };
 }
 

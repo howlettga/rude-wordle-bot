@@ -446,7 +446,7 @@ function dockLine(lines: readonly string[], set: string, chatId: number, dock: D
 // What the Fishing DO's alarm decided, done on the Worker side: an arrest posted (a tip's or a settled one: a fresh post, no
 // quote), a default settled, a void arrest's post edited to VOID_LINE, a false report fined (FALSE_REPORT_FINE through
 // collectFine, wallet only, retry-safe by tip id) with its private notice and its museum event, a correct tip's reward
-// (payTipReward, retry-safe by tip id) with its notice, a bust's fine charged again (collect_fine: the DO's retry of a fine not
+// (payBounty, retry-safe by tip id) with its notice, a bust's fine charged again (collect_fine: the DO's retry of a fine not
 // marked done), a lost trail's museum event. Each effect's failure is logged and the rest
 // still run. Never throws.
 export async function runWardenEffects(env: Env, chatId: number, effects: WardenEffect[]): Promise<void> {
@@ -485,11 +485,13 @@ export async function runWardenEffects(env: Env, chatId: number, effects: Warden
           break;
         }
         case "tip_reward": {
-          const reward = await storage.payTipReward(chatId, {
+          const reward = await storage.payBounty(chatId, {
             userId: effect.userId,
             firstName: effect.firstName,
-            tipId: effect.tipId,
+            source: "tip",
+            itemId: effect.tipId,
             amount: WARDEN.TIP.REWARD,
+            label: `Tip reward 🫘${WARDEN.TIP.REWARD}`,
           });
           await markFineDone(storage, chatId, "tip", effect.tipId);
           if (reward.paid) {

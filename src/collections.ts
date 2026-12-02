@@ -6,19 +6,39 @@
 // is permanent: its reward stays even if a new species joins it later (it just shows as wanting a new specimen), and
 // every donor to it gets its badge, a pinnable award with the id "collection:<id>".
 //
-// Rewards are deliberately small, and none of them touch the catch odds, so the sim doesn't need to know about them.
-// The ones with a perk are written to the Store DO when the collection completes (see Store.setPerks), which applies
-// them from then on. Ids are stored, so never rename one.
+// Rewards are meant to be worth the fish. One of them touches the catch odds (Big Game makes rares turn up more often, and
+// the sim checks it), and two belong to whoever holds the cases rather than the whole chat (Rare Finds and the Hall of
+// Legends: a bigger fish takes the case, and its reward). The ones with a perk are written to the Store DO when the
+// collection completes (see Store.syncMuseum), which applies them from then on. Ids are stored, so never rename one.
 import type { CatalogueEntry } from "./fishing-math.js";
 
-export type PerkKey = "pond_life" | "mid_water" | "legend_card" | "junk_buyer";
+export type PerkKey = "pond_life" | "mid_water" | "legend_card" | "junk_buyer" | "rare_boost" | "holder_bonus";
 
 // What each perk does, applied by the Store DO.
 export const MUSEUM_PERKS = {
   WORM_DISCOUNT: 2, // pond_life: worms cost this many beans less
   CHART_DISCOUNT: 0.25, // mid_water: tide charts are this much off (before any sale)
-  JUNK_PRICE: 1, // junk_buyer: what the store pays for a piece of junk
+  JUNK_PRICE: 5, // junk_buyer: what the store pays for a piece of junk
+  RARE_WEIGHT: 1.5, // rare_boost: every rare species' pick weight is multiplied by this (about 1 rare in 10 -> 1 in 7)
+  HOLDER_SALE_BONUS: 1.1, // holder_bonus: a Rare Finds case holder's store sales and quotes are multiplied by this
+  LEGEND_ROYALTY: 25, // legend_card: beans a fishing day to the Hall of Legends case holder
 } as const;
+
+// The collections whose cases' holders get something (see CaseHolder). Stored ids.
+export const HOLDER_COLLECTIONS = ["rare_finds", "legends"] as const;
+export type HolderCollection = (typeof HOLDER_COLLECTIONS)[number];
+
+// Who holds one case in a HOLDER_COLLECTIONS collection: the Museum's current donor of that case.
+export interface CaseHolder {
+  item: string; // the catalogue id, e.g. "koi", "megalodon"
+  collection: HolderCollection;
+  userId: number;
+  firstName: string;
+}
+
+// Not a perk: what the store pays for each new piece of junk donated to the museum, before the Junk Drawer is done (junk
+// only ever fills an empty case, so every junk donation is a new one). Paid as a bounty, once per piece (see the donate API).
+export const JUNK_DONATION_BEANS = 1;
 
 export interface CollectionDef {
   id: string; // stored; never rename
@@ -48,14 +68,28 @@ export const COLLECTIONS: CollectionDef[] = [
     reward: "Tide charts 25% off",
     perk: "mid_water",
   },
-  { id: "big_game", emoji: "🐋", name: "Big Game", members: (e) => common(e) && e.minLb >= 40, reward: "Donors get a 🐋 badge to pin" },
-  { id: "rare_finds", emoji: "✨", name: "Rare Finds", members: (e) => e.tier === "rare", reward: "Donors get a ✨ badge to pin" },
+  {
+    id: "big_game",
+    emoji: "🐋",
+    name: "Big Game",
+    members: (e) => common(e) && e.minLb >= 40,
+    reward: "Rare fish turn up more often",
+    perk: "rare_boost",
+  },
+  {
+    id: "rare_finds",
+    emoji: "✨",
+    name: "Rare Finds",
+    members: (e) => e.tier === "rare",
+    reward: "Case holders sell fish for 10% more",
+    perk: "holder_bonus",
+  },
   {
     id: "legends",
     emoji: "🦈",
     name: "Hall of Legends",
     members: (e) => e.tier === "legendary",
-    reward: "A 🦈 on the store card, for good",
+    reward: "The holder collects 🫘25 a day, and the store gets their name",
     perk: "legend_card",
   },
   {
@@ -63,7 +97,7 @@ export const COLLECTIONS: CollectionDef[] = [
     emoji: "🗑️",
     name: "Junk Drawer",
     members: (e) => e.kind === "junk",
-    reward: "The store buys junk for 🫘1",
+    reward: "The store buys junk for 🫘5",
     perk: "junk_buyer",
   },
 ];

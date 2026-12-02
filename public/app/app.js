@@ -498,12 +498,12 @@
         const what = fish ? fish.emoji + " " + pounds(fish.weight) + " " + fish.species : shown.emoji + " " + shown.label;
         return donateAction(what, { fishId: shown.wanted });
       }
-      return donateAction(shown.emoji + " " + shown.label, { junkId: shown.wanted });
+      return donateAction(shown.emoji + " " + shown.label, { junkId: shown.wanted }, museum.junkReward);
     }
     const junk = museum.junk.find((j) => j.id === selected.id);
     if (!junk) return null;
     const what = junk.emoji + " " + junk.label;
-    if (junk.wanted && museum.canDonate) return donateAction(what, { junkId: junk.id });
+    if (junk.wanted && museum.canDonate) return donateAction(what, { junkId: junk.id }, museum.junkReward);
     if (typeof junk.sellPrice === "number") {
       return {
         label: "Sell it for " + beans(junk.sellPrice),
@@ -519,9 +519,10 @@
     return { label: "The museum has one already", active: false };
   }
 
-  function donateAction(what, body) {
+  // reward: the beans the donation pays (a new piece of junk), shown on the button; null for a fish.
+  function donateAction(what, body, reward) {
     return {
-      label: "Donate " + what,
+      label: "Donate " + what + (reward ? " for " + beans(reward) : ""),
       active: true,
       path: "/app/api/donate",
       body,
@@ -529,6 +530,7 @@
       done(result) {
         const label = typeof result.label === "string" ? result.label : what;
         let text = "🏛️ Donated " + label + (result.replaced ? ". It replaced a smaller one." : ".");
+        if (typeof result.beans === "number") text += " The curator tips you " + beans(result.beans) + ".";
         if (typeof result.completed === "string") text += " That finished " + result.completed + "!";
         return text;
       },
@@ -947,6 +949,11 @@
       guide: list(museum.guide),
       leaderboard: museum.leaderboard && Array.isArray(museum.leaderboard.entries) ? museum.leaderboard : null,
       junk: list(museum.junk).filter((j) => typeof j.id === "number"),
+      // What donating a new piece of junk pays (null: nothing, so the button doesn't say).
+      junkReward: typeof museum.junkReward === "number" && museum.junkReward > 0 ? museum.junkReward : null,
+      // What the Hall of Legends case holder collects a day, and the Rare Finds holders' extra on sales (null: not shown).
+      legendRoyalty: typeof museum.legendRoyalty === "number" && museum.legendRoyalty > 0 ? museum.legendRoyalty : null,
+      holderBonusPercent: typeof museum.holderBonusPercent === "number" && museum.holderBonusPercent > 0 ? museum.holderBonusPercent : null,
     };
   }
 
@@ -1986,7 +1993,14 @@
         detail.textContent = name + ": empty" + (shown.wanted !== null ? ". You have one." : ".");
       } else if (shown.kind === "fish") {
         const caught = shown.caughtBy && shown.caughtBy !== shown.donor ? ", caught by " + shown.caughtBy : "";
-        detail.textContent = name + ": " + pounds(shown.weight || 0) + caught + ", donated by " + shown.donor + (shown.wanted !== null ? ". Yours is bigger." : ".");
+        // The holder of a Hall of Legends case collects the royalty; a finished Rare Finds' holders sell for more.
+        const perk =
+          found.collection.id === "legends" && state.museum.legendRoyalty !== null
+            ? " " + shown.donor + " collects " + beans(state.museum.legendRoyalty) + " a day."
+            : found.collection.id === "rare_finds" && found.collection.completed && state.museum.holderBonusPercent !== null
+              ? " They sell fish for " + state.museum.holderBonusPercent + "% more."
+              : "";
+        detail.textContent = name + ": " + pounds(shown.weight || 0) + caught + ", donated by " + shown.donor + (shown.wanted !== null ? ". Yours is bigger." : ".") + perk;
       } else {
         detail.textContent = name + ", donated by " + shown.donor + ".";
       }
@@ -2341,7 +2355,7 @@
       id: "big_game",
       emoji: "🐋",
       name: "Big Game",
-      reward: "Donors get a 🐋 badge to pin",
+      reward: "Rare fish turn up more often",
       kind: "fish",
       items: [
         ["muskie", "🐟", "40-100 lb"], ["halibut", "🐟", "40-100 lb"], ["tarpon", "🐡", "40-100 lb"], ["tuna", "🐟", "100-300 lb"],
@@ -2352,16 +2366,16 @@
       id: "rare_finds",
       emoji: "✨",
       name: "Rare Finds",
-      reward: "Donors get a ✨ badge to pin",
+      reward: "Case holders sell fish for 10% more",
       kind: "fish",
       items: [["goldfish", "🐠", "under 5 lb"], ["blobfish", "🫠", "1-5 lb"], ["koi", "🎏", "5-15 lb"], ["electric eel", "⚡", "15-40 lb"], ["alligator gar", "🐊", "40-100 lb"], ["coelacanth", "🦴", "100-300 lb"]],
     },
-    { id: "legends", emoji: "🦈", name: "Hall of Legends", reward: "A 🦈 on the store card, for good", kind: "fish", items: [["megalodon", "🦈", "40+ lb"]] },
+    { id: "legends", emoji: "🦈", name: "Hall of Legends", reward: "The holder collects 🫘25 a day, and the store gets their name", kind: "fish", items: [["megalodon", "🦈", "40+ lb"]] },
     {
       id: "junk_drawer",
       emoji: "🗑️",
       name: "Junk Drawer",
-      reward: "The store buys junk for 🫘1",
+      reward: "The store buys junk for 🫘5",
       kind: "junk",
       items: [
         ["an old boot", "🥾"], ["a soggy sock", "🧦"], ["a bald tire", "🛞"], ["someone's dentures", "🦷"], ["a single AirPod", "🎧"],
@@ -2878,8 +2892,11 @@
         emoji: piece.emoji,
         label: capitalize(piece.item),
         wanted: mockWantedJunk(piece.item) === piece.id,
-        sellPrice: mock.junkPerk ? 1 : null,
+        sellPrice: mock.junkPerk ? 5 : null,
       })),
+      junkReward: 1,
+      legendRoyalty: 25,
+      holderBonusPercent: 10,
     };
   }
 
@@ -3055,7 +3072,10 @@
       mock.cases[item] = { weight, caughtBy: mock.firstName, donor: mock.firstName };
       const collection = MOCK_COLLECTIONS.find((c) => c.items.some(([i]) => i === item));
       const completed = collection && collection.items.every(([i]) => mock.cases[i]) ? collection.name : null;
-      return { label, replaced, completed, trophies: mockEarn("patron_of_the_arts") };
+      // A new piece of junk pays 🫘1, like the real API.
+      const reward = weight === null ? 1 : null;
+      if (reward) mockPayout(reward);
+      return { label, replaced, completed, beans: reward, balance: reward ? mock.balance : null, trophies: mockEarn("patron_of_the_arts") };
     }
 
     if (method === "POST" && path === "/app/api/junk") {
@@ -3063,8 +3083,8 @@
       if (!piece) fail(409, "GONE", "That's already gone.");
       if (!mock.junkPerk) fail(409, "NOT_BUYING", "The store doesn't buy junk. Yet.");
       mock.junk.splice(mock.junk.indexOf(piece), 1);
-      mockPayout(1);
-      return { amount: 1, balance: mock.balance, label: piece.emoji + " " + piece.item };
+      mockPayout(5);
+      return { amount: 5, balance: mock.balance, label: piece.emoji + " " + piece.item };
     }
 
     if (method === "POST" && path === "/app/api/sell") {

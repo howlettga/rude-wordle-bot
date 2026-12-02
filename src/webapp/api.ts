@@ -9,7 +9,7 @@ import { GEAR_LINES, ITEMS, heldLine, isItemId, licenseCasts, type GearLine, typ
 import { SPECIES_CATALOGUE, bestCastDay, legalCastsToday, lakeTier, spotRest, tideForecast, weightRangeLabel, type SpotRest } from "../fishing-math.js";
 import type { MuseumEvent } from "../awards.js";
 import type { MuseumCase } from "../durable-objects/museum.js";
-import { caseLabel } from "../collections.js";
+import { JUNK_DONATION_BEANS, MUSEUM_PERKS, caseLabel } from "../collections.js";
 import { CATALOGUE_BY_ID, COLLECTION_ITEMS } from "../museum-catalogue.js";
 import { liveTitles, postMuseumNews, recordMuseumEvent, syncMuseum } from "../museum-events.js";
 import { BOTTLE_CONFIG, BOTTLE_DISTANCES, LITTER_LINES, cleanBottleText, isBottleDistance } from "../bottles.js";
@@ -69,7 +69,7 @@ import { verifyStoreLink, type StoreOrigin } from "./store-link.js";
 //   POST /app/api/fund   { amount } chips in to the pet fund (see PET_FUND in pet-config.ts); reaching a goal posts a
 //                        celebration in the chat
 //   POST /app/api/chart  (no body) the same as /buy { item: "chart" }, for pages from before the chart was a good
-//   POST /app/api/donate { fishId } or { junkId } gives that fish or piece of junk to the museum (see museum.ts)
+//   POST /app/api/donate { fishId } or { junkId } gives that fish or piece of junk to the museum (see museum.ts); a new piece of junk pays JUNK_DONATION_BEANS
 //   POST /app/api/flair  { awardId } pins one of the player's trophies next to their name ({ awardId: null } unpins)
 //   POST /app/api/junk   { junkId } sells a piece of junk, once the museum's Junk Drawer is done
 //   POST /app/api/fence  { fishId } fences one Stash fish at the 🕶️ Black Market: one visit, one warden roll
@@ -648,6 +648,10 @@ function museumJson(session: Session, sources: MuseumSources, held: { id: number
   const seenBySpecies = new Map(seen.map((s) => [s.species, s.caught]));
   return {
     canDonate: session.fishing,
+    // What a new piece of junk pays its donor (the donate button says so).
+    junkReward: JUNK_DONATION_BEANS,
+    legendRoyalty: MUSEUM_PERKS.LEGEND_ROYALTY,
+    holderBonusPercent: Math.round((MUSEUM_PERKS.HOLDER_SALE_BONUS - 1) * 100),
     // group is "lawless" for the lawless trophies: the whole group for a viewer who has unlocked the Black Market, else only
     // the ones they've earned (see Museum.trophyCase). They can be pinned: the pinned emoji is the one way anyone else sees one.
     trophies: state.trophies.map(({ id, emoji, name, blurb, earned, earnedAt, detail, secret, takenBy, title, group }) => ({
@@ -1133,8 +1137,9 @@ function postToChat(session: Session, posts: string[]) {
 
 // Donating a fish or a piece of junk: take it out of the player's bucket or junk drawer first (marked donated), then
 // offer it to the museum, and put it back if the museum turns it down (it already has a bigger one) or fails, the same
-// take-then-pay shape as selling. A finished collection hands its perks to the store, posts its plaque, and refreshes
-// the card (the Hall of Legends puts a 🦈 on it).
+// take-then-pay shape as selling. Every donation hands the museum's perks and case holders to the store (see
+// Store.syncMuseum), a finished collection posts its plaque, and a bigger fish taking a Rare Finds or Hall of Legends case
+// from someone else posts the takeover. The card is refreshed each time (the Hall of Legends holder's name is its title).
 async function donate(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);
   const fishId = body?.fishId;
@@ -1203,19 +1208,55 @@ async function donate(session: Session, request: Request): Promise<Response> {
   }
 
   const label = taken.kind === "fish" ? `${taken.emoji} ${taken.weight!.toFixed(1)} lb ${taken.item}` : `${taken.emoji} ${taken.item}`;
+  // A new piece of junk earns its donor JUNK_DONATION_BEANS. The museum already has it, so a failed payout is logged rather
+  // than undoing the donation; the bounty is once per junk id, so it can never pay twice.
+  let reward: { beans: number; balance: number } | null = null;
+  if (taken.kind === "junk") {
+    const paid = await storage
+      .payBounty(chatId, {
+        userId: user.id,
+        firstName: user.first_name,
+        source: "junk_donation",
+        itemId: taken.id,
+        amount: JUNK_DONATION_BEANS,
+        label: `Donated ${taken.item}`,
+      })
+      .catch((err) => {
+        console.error("junk donation bounty failed", chatId, taken.id, err);
+        return null;
+      });
+    if (paid?.paid) {
+      reward = { beans: JUNK_DONATION_BEANS, balance: paid.balance };
+    }
+  }
   await recordActivity(session, { kind: "donate", label: taken.kind === "fish" ? `${taken.weight!.toFixed(1)} lb ${taken.item}` : taken.item });
   refreshLatestStoreCard(session);
+  await storage
+    .syncStoreMuseum(chatId, { perks: result.perks, holders: result.holders })
+    .catch((err) => console.error("syncStoreMuseum failed", chatId, err));
   if (result.completed) {
     const { completed } = result;
-    await storage.setStorePerks(chatId, result.perks).catch((err) => console.error("setStorePerks failed", chatId, err));
     postToChat(session, [
       `🏛️ The ${completed.name} collection is complete! ${completed.emoji} Thanks to ${joinNames(completed.donors)}. ${completed.reward}.`,
+    ]);
+  }
+  if (result.takeover && taken.kind === "fish") {
+    const me = user.first_name;
+    const { from } = result.takeover;
+    const weight = taken.weight!.toFixed(1);
+    postToChat(session, [
+      result.takeover.collection === "rare_finds"
+        ? `✨ ${me}'s ${weight} lb ${taken.item} just took ${from}'s spot in Rare Finds. ${me}'s fish sell for 10% more now.`
+        : `🦈 ${me}'s ${weight} lb megalodon just took ${from}'s spot in the Hall of Legends. The store is ${me}'s now, and so are the royalties.`,
     ]);
   }
   return json(200, {
     label,
     replaced: result.replaced,
     completed: result.completed ? result.completed.name : null,
+    // The beans a new piece of junk paid (null for a fish), and the balance after.
+    beans: reward?.beans ?? null,
+    balance: reward?.balance ?? null,
     trophies: result.earned.map(({ emoji, name }) => ({ emoji, name })),
   });
 }
@@ -1239,7 +1280,7 @@ async function pinFlair(session: Session, request: Request): Promise<Response> {
     : fail(409, "NOT_EARNED", awardId?.startsWith("title:") ? "You don't hold that title right now." : "You haven't earned that one.");
 }
 
-// Selling a piece of junk for 🫘1, once the museum's Junk Drawer is done: take, then pay, then give it back if the store
+// Selling a piece of junk (MUSEUM_PERKS.JUNK_PRICE), once the museum's Junk Drawer is done: take, then pay, then give it back if the store
 // won't buy (the perk isn't there) or fails.
 async function sellJunk(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);

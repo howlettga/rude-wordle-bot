@@ -21,7 +21,15 @@ import {
   type BackfillSet,
   type MuseumEvent,
 } from "../awards.js";
-import { BADGE_PREFIX, badgeId, collectionOf, type PerkKey } from "../collections.js";
+import {
+  BADGE_PREFIX,
+  HOLDER_COLLECTIONS,
+  badgeId,
+  collectionOf,
+  type CaseHolder,
+  type HolderCollection,
+  type PerkKey,
+} from "../collections.js";
 import { AWARDS, CATALOGUE_BY_ID, COLLECTION_ITEMS, awardDef, collectionById, describeAward } from "../museum-catalogue.js";
 
 // What 👑 Most Decorated never counts: the whole lawless group (private awards are all lawless), the lawless monthly awards
@@ -97,6 +105,10 @@ export type DonateResult =
       earned: EarnedAward[];
       completed: CollectionCompletion | null;
       perks: PerkKey[]; // every perk the chat has now, for the Store DO when something completed
+      holders: CaseHolder[]; // every case in a HOLDER_COLLECTIONS collection after this donation, for the Store DO
+      // Set when a fish replaced a case held by someone else in a holder collection (Rare Finds only once it was finished,
+      // since before that its cases carry nothing). from is the old holder's first name.
+      takeover: { collection: HolderCollection; from: string } | null;
     }
   | { ok: false; reason: "NOT_BIGGER"; weight: number }
   | { ok: false; reason: "HAVE_ONE" | "UNKNOWN" };
@@ -458,7 +470,10 @@ export class Museum extends DurableObject<Env> {
       return { ok: false, reason: "UNKNOWN" };
     }
     const existing = this.ctx.storage.sql
-      .exec<{ weight: number | null }>(`SELECT weight FROM cases WHERE item = ?`, input.item)
+      .exec<{ weight: number | null; donor_id: number; donor_name: string }>(
+        `SELECT weight, donor_id, donor_name FROM cases WHERE item = ?`,
+        input.item
+      )
       .toArray()[0];
     if (existing) {
       if (input.kind === "junk" || input.weight === null) {
@@ -502,6 +517,7 @@ export class Museum extends DurableObject<Env> {
 
     let completed: CollectionCompletion | null = null;
     const collection = collectionOf(entry);
+    const wasDone = collection ? this.completedIds().has(collection.id) : false;
     const members = collection ? COLLECTION_ITEMS.find((c) => c.collection.id === collection.id)!.items : [];
     if (collection) {
       const alreadyDone = this.completedIds().has(collection.id);
@@ -534,7 +550,19 @@ export class Museum extends DurableObject<Env> {
       }
     }
     const { earned } = this.evaluate(input.userId, input.firstName, stats, null, true, now);
-    return { ok: true, replaced: existing !== undefined, earned, completed, perks: this.perksNow() };
+    const isHolderCollection = collection !== undefined && (HOLDER_COLLECTIONS as readonly string[]).includes(collection.id);
+    const takeover =
+      existing !== undefined && existing.donor_id !== input.userId && isHolderCollection && (collection.id !== "rare_finds" || wasDone)
+        ? { collection: collection.id as HolderCollection, from: existing.donor_name }
+        : null;
+    return { ok: true, replaced: existing !== undefined, earned, completed, perks: this.perksNow(), holders: this.holders(), takeover };
+  }
+
+  // What the Store DO keeps a copy of: every perk, and who holds each case that pays its holder. Pushed on every donation, and
+  // again when the museum opens, so a chat that finished a collection before the rewards existed catches up.
+  async storeSnapshot(): Promise<{ perks: PerkKey[]; holders: CaseHolder[] }> {
+    this.ensureVersion();
+    return { perks: this.perksNow(), holders: this.holders() };
   }
 
   // Every perk from a finished collection.
@@ -828,6 +856,29 @@ export class Museum extends DurableObject<Env> {
     return new Set(
       this.ctx.storage.sql.exec<{ collection: string }>(`SELECT collection FROM collections_done`).toArray().map((r) => r.collection)
     );
+  }
+
+  // The donor of every case in a HOLDER_COLLECTIONS collection, in catalogue order.
+  private holders(): CaseHolder[] {
+    const donors = new Map(
+      this.ctx.storage.sql
+        .exec<{ item: string; donor_id: number; donor_name: string }>(`SELECT item, donor_id, donor_name FROM cases`)
+        .toArray()
+        .map((row) => [row.item, row] as const)
+    );
+    const holders: CaseHolder[] = [];
+    for (const { collection, items } of COLLECTION_ITEMS) {
+      if (!(HOLDER_COLLECTIONS as readonly string[]).includes(collection.id)) {
+        continue;
+      }
+      for (const item of items) {
+        const row = donors.get(item);
+        if (row) {
+          holders.push({ item, collection: collection.id as HolderCollection, userId: row.donor_id, firstName: row.donor_name });
+        }
+      }
+    }
+    return holders;
   }
 
   private perksNow(): PerkKey[] {

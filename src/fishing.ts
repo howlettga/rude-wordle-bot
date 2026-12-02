@@ -92,11 +92,18 @@ export class FishingComposer extends Composer<MyContext> {
     const flags = await this.features(ctx);
     const gear = await this.gear(ctx);
     const useWorm = gear !== null && gear.worms > 0;
+    // The rare boost from the museum's Big Game lives in the store with the other perks; a failure just means no boost.
+    const rareWeight = gear
+      ? (await this.storage.getCastPerks(chatId).catch((err) => {
+          console.error("getCastPerks failed", chatId, err);
+          return { rareWeight: 1 };
+        })).rareWeight
+      : 1;
     const result = await this.storage.castFishing(chatId, {
       userId: ctx.from.id,
       ...(ctx.from.username !== undefined && { username: ctx.from.username }),
       firstName: ctx.from.first_name,
-      ...(gear && { gear: castGear(gear, useWorm) }),
+      ...(gear && { gear: castGear(gear, useWorm, rareWeight) }),
       license: gear ? licenseCasts(gear) : 1,
       crime: crimeOn(flags),
       threadId: ctx.message?.message_thread_id ?? null,

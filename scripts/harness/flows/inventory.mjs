@@ -14,7 +14,7 @@ export async function run(w) {
 
   log("== 1. migration 14: legacy gear.worms moves into items ==");
   // Rewind the world's Store DB to before migration 14 with Ann holding 3 worms the old way (and Bob none), then boot a new DO.
-  s.db.exec(`DELETE FROM items; DROP TABLE impound; DROP TABLE impound_arrests; ALTER TABLE ledger DROP COLUMN stolen; DELETE FROM _schema_migrations WHERE id >= 14;`); // 15's tables and column too: the rewound DB re-runs it
+  s.db.exec(`DELETE FROM items; DROP TABLE impound; DROP TABLE impound_arrests; ALTER TABLE ledger DROP COLUMN stolen; DROP TABLE case_holders; DROP TABLE legend_log; ALTER TABLE store_settings DROP COLUMN royalty_paid_through; DELETE FROM _schema_migrations WHERE id >= 14;`); // 15's and 16's tables and columns too: the rewound DB re-runs it
   s.db.prepare(`INSERT INTO gear (user_id, rod, boat, worms) VALUES (?, 0, 0, 3)`).run(ANN.id);
   s.db.prepare(`INSERT INTO gear (user_id, rod, boat, worms) VALUES (?, 1, 0, 0)`).run(BOB.id);
   const { Store } = await import(pathToFileURL(fileURLToPath(new URL("../../../src/durable-objects/store.ts", import.meta.url))).href);
