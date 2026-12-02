@@ -926,7 +926,7 @@ export class Fishing extends DurableObject<Env> {
     }
 
     const weight = rollCatch(factors.quality, input.gear?.rolls);
-    const { species, emoji } = speciesForWeight(weight);
+    const { species, emoji } = speciesForWeight(weight, Math.random, input.gear?.rareWeight ?? 1);
 
     // Judged against the leaderboard as it stood before this catch.
     const { afterId, since } = this.leaderboardScope();

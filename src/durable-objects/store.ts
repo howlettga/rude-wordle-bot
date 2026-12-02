@@ -6,7 +6,7 @@ import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
 import { COOLER_RATES, GEAR_LINES, ITEMS, STARTER_GEAR, ownedListPrice, type AnglerGear, type GearLine, type ItemId } from "../gear.js";
 import { SPOILAGE, freshPrice, freshnessOf, spoilAgeDays, type CoolerStep, type FishFreshness } from "../spoilage.js";
-import { MUSEUM_PERKS, type PerkKey } from "../collections.js";
+import { MUSEUM_PERKS, type CaseHolder, type PerkKey } from "../collections.js";
 import { chargeFine, fenceDemandFactor, fencePrice, impoundFee, type FineBase } from "../warden-math.js";
 import { CREATE_CARDS_TABLE_SQL, latestCard, recordCard, type CardRef } from "./card-registry.js";
 import type { HeldFish } from "./fishing.js";
@@ -44,7 +44,7 @@ export interface StoreCard {
   lastActivity: StoreActivity | null;
   sale: boolean; // today is a store sale day (see saleOn)
   demand: { species: string; emoji: string } | null; // today's species of the day (see demandOn), shown on the card
-  legend: boolean; // the museum's Hall of Legends is complete: a 🦈 in the card's title (see collections.ts)
+  legendHolder: string | null; // the first name of whoever holds the Hall of Legends case: the card is named after them (see collections.ts)
 }
 
 // Today's prices for what the museum's perks change (before any sale): every good's price after its perks (Pond Life takes
@@ -58,6 +58,16 @@ export interface StorePerkPrices {
 export type JunkSaleResult =
   | { ok: true; amount: number; balance: number }
   | { ok: false; reason: "NOT_BUYING" };
+
+// Beans the store mints as a reward (see payBounty). source and itemId together are what it's for, paid at most once.
+export interface BountyInput {
+  userId: number;
+  firstName: string;
+  source: "tip" | "junk_donation" | "royalty"; // stored; never rename
+  itemId: number; // the tip id, or the junk id
+  amount: number;
+  label: string; // the ledger row's label, e.g. "Tip reward 🫘50"
+}
 
 // What a fine is for: a bust (refId: the arrest id) or a false report on the tip line (refId: the tip id).
 export type FineReason = "bust" | "false_report";
@@ -285,7 +295,7 @@ export class Store extends DurableObject<Env> {
     }
 
     if (version < 10) {
-      // The tip line's rewards (see payTipReward): one 'bounty' ledger row per tip (source 'tip', item_id the tip id), so a
+      // The tip line's rewards (see payBounty; a museum junk donation's reward uses it too): one 'bounty' ledger row per tip (source 'tip', item_id the tip id), so a
       // retried reward can't pay twice.
       this.ctx.storage.sql.exec(`CREATE UNIQUE INDEX idx_ledger_one_bounty ON ledger(source, item_id) WHERE reason = 'bounty'`);
       this.ctx.storage.sql.exec(`INSERT INTO _schema_migrations (id) VALUES (10)`);
@@ -368,14 +378,102 @@ export class Store extends DurableObject<Env> {
       sql.exec(`CREATE TABLE impound_arrests (arrest_id INTEGER PRIMARY KEY)`);
       sql.exec(`INSERT INTO _schema_migrations (id) VALUES (15)`);
     }
+
+    if (version < 16) {
+      // Museum rewards that follow a case's holder (see syncMuseum). case_holders is the store's copy of who holds each Rare
+      // Finds and Hall of Legends case (the Museum DO is the source of truth). legend_log is who gets the Hall of Legends royalty
+      // from each fishing day on, so a takeover mid-week pays every day to the right person (see settleRoyalties).
+      // royalty_paid_through is the last fishing day whose royalty has been paid. Existing rows and indexes are untouched.
+      const sql = this.ctx.storage.sql;
+      sql.exec(`CREATE TABLE case_holders (item TEXT PRIMARY KEY, collection TEXT NOT NULL, user_id INTEGER NOT NULL, first_name TEXT NOT NULL)`);
+      sql.exec(`CREATE TABLE legend_log (from_day INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, first_name TEXT NOT NULL)`);
+      sql.exec(`ALTER TABLE store_settings ADD COLUMN royalty_paid_through INTEGER`);
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (16)`);
+    }
   }
 
   // Every perk the chat's museum has earned so far (the Museum DO is the source of truth; this is the store's copy).
   async setPerks(perks: PerkKey[]): Promise<void> {
+    this.insertPerks(perks);
+  }
+
+  private insertPerks(perks: PerkKey[]): void {
     const now = nowSec();
     for (const perk of perks) {
       this.ctx.storage.sql.exec(`INSERT INTO store_perks (perk, granted_at) VALUES (?, ?) ON CONFLICT(perk) DO NOTHING`, perk, now);
     }
+  }
+
+  // The museum's snapshot: its perks and who holds each case that pays its holder. Idempotent, so the Worker can push it after
+  // every donation and whenever the museum opens. The Hall of Legends holder is logged from tomorrow (a takeover today counts
+  // from the next sunrise, and the last takeover of a day wins), and only when it's a different person from the latest log row.
+  async syncMuseum(input: { perks: PerkKey[]; holders: CaseHolder[] }): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      this.insertPerks(input.perks);
+      sql.exec(`DELETE FROM case_holders`);
+      for (const holder of input.holders) {
+        sql.exec(
+          `INSERT INTO case_holders (item, collection, user_id, first_name) VALUES (?, ?, ?, ?)`,
+          holder.item,
+          holder.collection,
+          holder.userId,
+          holder.firstName
+        );
+      }
+      const legend = input.holders.find((h) => h.collection === "legends");
+      if (!legend) {
+        return;
+      }
+      const latest = sql.exec<{ user_id: number }>(`SELECT user_id FROM legend_log ORDER BY from_day DESC LIMIT 1`).toArray()[0];
+      if (latest?.user_id !== legend.userId) {
+        sql.exec(
+          `INSERT INTO legend_log (from_day, user_id, first_name) VALUES (?, ?, ?)
+           ON CONFLICT(from_day) DO UPDATE SET user_id = excluded.user_id, first_name = excluded.first_name`,
+          this.dayNumber() + 1,
+          legend.userId,
+          legend.firstName
+        );
+      }
+    });
+  }
+
+  // Pays the Hall of Legends royalty for every fishing day since the last time, lazily: there's no alarm, so the first touch of
+  // the store on a new day (any way to see or spend beans calls this first) pays each finished day to whoever held the case from
+  // that day on (legend_log). Each day is a 'royalty' bounty whose item id is the day number, so the unique index makes a repeat
+  // pay nothing. A quiet chat catches up exactly when someone next touches the store.
+  private settleRoyalties(): void {
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const first = sql.exec<{ first: number | null }>(`SELECT MIN(from_day) AS first FROM legend_log`).one().first;
+      if (first === null) {
+        return;
+      }
+      const paid = sql.exec<{ through: number | null }>(`SELECT royalty_paid_through AS through FROM store_settings WHERE id = 1`).one().through;
+      const today = this.dayNumber();
+      for (let day = Math.max((paid ?? first - 1) + 1, first); day <= today; day++) {
+        const holder = sql
+          .exec<{ user_id: number; first_name: string }>(
+            `SELECT user_id, first_name FROM legend_log WHERE from_day <= ? ORDER BY from_day DESC LIMIT 1`,
+            day
+          )
+          .one();
+        this.payBountyNow({
+          userId: holder.user_id,
+          firstName: holder.first_name,
+          source: "royalty",
+          itemId: day,
+          amount: MUSEUM_PERKS.LEGEND_ROYALTY,
+          label: "Hall of Legends royalty",
+        });
+      }
+      sql.exec(`UPDATE store_settings SET royalty_paid_through = ? WHERE id = 1`, today);
+    });
+  }
+
+  // What a cast gets from the museum's perks: Big Game's rare boost (see speciesForWeight), else 1.
+  async castPerks(): Promise<{ rareWeight: number }> {
+    return { rareWeight: this.hasPerk("rare_boost") ? MUSEUM_PERKS.RARE_WEIGHT : 1 };
   }
 
   private hasPerk(perk: PerkKey): boolean {
@@ -539,30 +637,32 @@ export class Store extends DurableObject<Env> {
       .one();
   }
 
-  // A tipster's reward for a correct tip (WARDEN.TIP.REWARD), minted: it isn't taken from anyone. A 'bounty' ledger row
-  // (source 'tip', item_id the tip id) and the wallet credited, in one synchronous step. A retry for the same tip pays
-  // nothing more (paid: false). Returns the balance.
-  async payTipReward(input: { userId: number; firstName: string; tipId: number; amount: number }): Promise<{ paid: boolean; balance: number }> {
-    return this.ctx.storage.transactionSync(() => this.payTipRewardNow(input));
+  // Minted beans, not taken from anyone: a correct tip's reward (source 'tip', itemId the tip id) or a new piece of junk
+  // for the museum (source 'junk_donation', itemId the junk id). A 'bounty' ledger row and the wallet credited, in one
+  // synchronous step. The unique index on (source, item_id) means a retry for the same thing pays nothing more
+  // (paid: false). Returns the balance.
+  async payBounty(input: BountyInput): Promise<{ paid: boolean; balance: number }> {
+    return this.ctx.storage.transactionSync(() => this.payBountyNow(input));
   }
 
-  // payTipReward's body, inside its transaction: the ledger row and the wallet credit land together or not at all.
-  private payTipRewardNow(input: { userId: number; firstName: string; tipId: number; amount: number }): { paid: boolean; balance: number } {
+  // payBounty's body, inside its transaction: the ledger row and the wallet credit land together or not at all.
+  private payBountyNow(input: BountyInput): { paid: boolean; balance: number } {
     const { userId, amount } = input;
     if (!Number.isSafeInteger(amount) || amount <= 0) {
-      throw new Error(`tip reward must be a positive integer, got ${amount}`);
+      throw new Error(`bounty must be a positive integer, got ${amount}`);
     }
     const sql = this.ctx.storage.sql;
-    if (sql.exec(`SELECT 1 FROM ledger WHERE reason = 'bounty' AND source = 'tip' AND item_id = ?`, input.tipId).toArray().length > 0) {
+    if (sql.exec(`SELECT 1 FROM ledger WHERE reason = 'bounty' AND source = ? AND item_id = ?`, input.source, input.itemId).toArray().length > 0) {
       return { paid: false, balance: this.balance(userId) };
     }
     sql.exec(
-      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'bounty', 'tip', ?, ?)`,
+      `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'bounty', ?, ?, ?)`,
       userId,
       input.firstName,
       amount,
-      input.tipId,
-      `Tip reward 🫘${amount}`
+      input.source,
+      input.itemId,
+      input.label
     );
     return { paid: true, balance: this.payOut({ userId, firstName: input.firstName, amount }) };
   }
@@ -648,6 +748,7 @@ export class Store extends DurableObject<Env> {
 
   // The card's activity line is the latest row of store_activity (written by sellNow, purchase and recordStoreActivity).
   async card(chatId: number): Promise<StoreCard> {
+    this.settleRoyalties();
     const row = this.ctx.storage.sql
       .exec<{ kind: StoreActivity["kind"]; first_name: string; label: string | null; amount: number | null; ref: string | null }>(
         `SELECT kind, first_name, label, amount, ref FROM store_activity ORDER BY id DESC LIMIT 1`
@@ -687,7 +788,10 @@ export class Store extends DurableObject<Env> {
       lastActivity,
       sale: this.saleOn(chatId),
       demand: this.demandOn(chatId),
-      legend: this.hasPerk("legend_card"),
+      legendHolder:
+        this.ctx.storage.sql
+          .exec<{ first_name: string }>(`SELECT first_name FROM case_holders WHERE collection = 'legends' LIMIT 1`)
+          .toArray()[0]?.first_name ?? null,
     };
   }
 
@@ -721,6 +825,7 @@ export class Store extends DurableObject<Env> {
   }
 
   async gear(userId: number): Promise<AnglerGear> {
+    this.settleRoyalties();
     return this.gearOf(userId);
   }
 
@@ -874,6 +979,7 @@ export class Store extends DurableObject<Env> {
 
   // A buy from the store page: no second tap, since the page asks before it calls this.
   async buyGear(input: { chatId: number; userId: number; firstName: string; item: StoreItem }): Promise<StoreBuyResult> {
+    this.settleRoyalties();
     return this.purchase(input);
   }
 
@@ -975,6 +1081,7 @@ export class Store extends DurableObject<Env> {
     label: string;
     onSale?: boolean;
   }): Promise<StoreChargeResult> {
+    this.settleRoyalties();
     const amount = salePrice(input.amount, input.onSale === true && this.saleOn(input.chatId));
     return this.debit({ ...input, amount });
   }
@@ -985,6 +1092,7 @@ export class Store extends DurableObject<Env> {
   // debit is a ledger 'buy' (source: the item's ledgerSource, else its id), and all of it lands in one synchronous step, so
   // a double tap can't pay once and get twice. No store_activity row: goods are on no card.
   async buyItem(input: { chatId: number; userId: number; firstName: string; item: BuyableItemId }): Promise<BuyItemResult> {
+    this.settleRoyalties();
     return this.ctx.storage.transactionSync(() => this.buyItemNow(input));
   }
 
@@ -1170,6 +1278,7 @@ export class Store extends DurableObject<Env> {
   // What this fish would sell for right now at the venue (the label on a /fish reply's Sell button, a Stash row), for
   // userId's cooler: freshness is part of the price (see priceOf).
   async quoteFish(chatId: number, userId: number, fish: PricedFish, venue: SaleVenue): Promise<number> {
+    this.settleRoyalties();
     return this.priceOf(chatId, userId, venue, fish);
   }
 
@@ -1177,6 +1286,7 @@ export class Store extends DurableObject<Env> {
   // quoted on its own: at the fence that's a visit at today's demand, and every fish sold steps the demand down (see sell),
   // so fencing several can come to less than the sum of their quotes.
   async quoteFishes(chatId: number, userId: number, fish: PricedFish[], venue: SaleVenue): Promise<number[]> {
+    this.settleRoyalties();
     return fish.map((f) => this.priceOf(chatId, userId, venue, f));
   }
 
@@ -1219,9 +1329,16 @@ export class Store extends DurableObject<Env> {
     const f = this.freshnessNow(userId, fish.caughtAt);
     const price = freshPrice(this.pricer(chatId)(fish), f);
     if (venue.kind === "store") {
-      return price;
+      return this.hasPerk("holder_bonus") && this.holdsRareCase(userId) ? Math.round(price * MUSEUM_PERKS.HOLDER_SALE_BONUS) : price;
     }
     return f.band === "rotten" ? SPOILAGE.ROTTEN_PRICE : fencePrice(price, venue.heat, this.fencedToday());
+  }
+
+  // Whether this person holds any Rare Finds case (holding more than one doesn't stack).
+  private holdsRareCase(userId: number): boolean {
+    return (
+      this.ctx.storage.sql.exec(`SELECT 1 FROM case_holders WHERE collection = 'rare_finds' AND user_id = ?`, userId).toArray().length > 0
+    );
   }
 
   // The fence's demand factor right now (1 until someone in the chat fences a fish today; see fenceDemandFactor).
@@ -1256,6 +1373,7 @@ export class Store extends DurableObject<Env> {
     bonus?: number;
     venue: SaleVenue;
   }): Promise<StoreSaleResult> {
+    this.settleRoyalties();
     return this.sell(input);
   }
 
@@ -1321,6 +1439,7 @@ export class Store extends DurableObject<Env> {
 
   // A wallet's balance and gear, for the private Wallet pop-up.
   async wallet(userId: number): Promise<{ balance: number; gear: AnglerGear }> {
+    this.settleRoyalties();
     return { balance: this.balance(userId), gear: this.gearOf(userId) };
   }
 

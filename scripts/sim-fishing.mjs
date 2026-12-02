@@ -4,6 +4,7 @@
 import { DEFAULT_LOCATION, FISHING_CONFIG, TIDE_CHART, speciesOfTheDay, seededUniform, fishingDay, nextFishingDayStart, sunriseUtc, bestCastDay, castFactors, castLegality, depthFactor, junkChance, lakeTier, outingRest, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, spotRest, tideFor, tideForecast } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, isSaleDay, salePrice } from "../src/store-math.ts";
 import { GEAR_LINES, castGear } from "../src/gear.ts";
+import { MUSEUM_PERKS } from "../src/collections.ts";
 import { HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "../src/fishing-lines.ts";
 import { PET_CONFIG, foodForFish } from "../src/pet-config.ts";
 import { BOTTLE_CONFIG, BOTTLE_DISTANCES, LITTER_LINES, cleanBottleText, washUpTime } from "../src/bottles.ts";
@@ -189,6 +190,26 @@ const beansPerPersonDay = (meanSale * pct(fishPerDay, 0.5)) / rhythms.length;
 console.log(`  a player earns about ${beansPerPersonDay.toFixed(0)} beans a day if they sell everything (about ${(beansPerPersonDay / 2).toFixed(0)} feeding the pet half)`);
 console.log(`  biggest sales (1 in 1,000 fish): ${pct(sales, 0.999)} beans`);
 
+// Big Game done: the museum's rare boost (MUSEUM_PERKS.RARE_WEIGHT) changes the species roll only. The same casts as above,
+// rolled again with the boost, so the rare share and the value of a fish are comparable to the normal run.
+const boosted = { rare: 0, total: 0 };
+const boostedSales = [];
+for (let n = 0; n < 1_000_000; n++) {
+  const weight = cast([1, 1, 2, 3, 5][n % 5], randomTide(), n % 3);
+  if (weight === null) continue;
+  const { species } = speciesForWeight(weight, Math.random, MUSEUM_PERKS.RARE_WEIGHT);
+  const tier = speciesTier(species);
+  boosted.total++;
+  if (tier === "rare") boosted.rare++;
+  const demand = speciesOfTheDay(Math.random());
+  boostedSales.push(fishSalePrice(weight, tier, fishPricePerLb(1), species === demand.species));
+}
+const boostedRareShare = boosted.rare / boosted.total;
+const meanBoostedSale = mean(boostedSales);
+console.log(`\nBig Game done (rare weights x${MUSEUM_PERKS.RARE_WEIGHT})`);
+console.log(`  rare ${(boostedRareShare * 100).toFixed(1)}% of fish (normal ${((tiers.rare / fishCount) * 100).toFixed(1)}%), about 1 in ${Math.round(1 / boostedRareShare)}`);
+console.log(`  a fish averages ${meanBoostedSale.toFixed(1)} beans (normal ${meanSale.toFixed(1)}), ${((meanBoostedSale / meanSale - 1) * 100).toFixed(1)}% more`);
+
 // Licenses: one angler going out every `every` days for `casts` legal casts, for a year, selling everything at a typical
 // price (with a random species of the day). Cast 1 lands at a random spot in a lake where ~5 others cast a day; the rest
 // go deeper. Each outing's rest carries the debt from the one before (outingRest).
@@ -313,6 +334,7 @@ check(
 check(pct(fishPerDay, 0.5) >= 1.5 *(foodPerDay / meanFood), `the chat catches at least 1.5x the fish the pet needs`);
 const rareShare = tiers.rare / fishCount;
 check(rareShare >= 0.08 && rareShare <= 0.12, `about 1 fish in 10 is rare (${(rareShare * 100).toFixed(1)}%)`);
+check(boostedRareShare >= 0.12 && boostedRareShare <= 0.16, `with Big Game done, about 1 fish in 7 is rare (${(boostedRareShare * 100).toFixed(1)}%)`);
 check(specials[specials.length - 1] === "megalodon", `the megalodon is the rarest rare-or-legendary fish (${specials[specials.length - 1]})`);
 check(megalodonYears <= 3, `our chat still lands a megalodon within 3 years (${megalodonYears.toFixed(1)})`);
 check(beansPerPersonDay >= 20 && beansPerPersonDay <= 30, `a player earns about 25 beans a day selling everything (${beansPerPersonDay.toFixed(0)})`);

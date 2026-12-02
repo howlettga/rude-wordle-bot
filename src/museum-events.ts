@@ -72,6 +72,8 @@ export async function syncMuseum(storage: StorageService, chatId: number): Promi
   try {
     const { missing, needsChat } = await storage.getMuseumPending(chatId);
     await settle(storage, chatId, missing, needsChat);
+    // Catches existing chats up on the store's copy of the perks and case holders; both writes are idempotent.
+    await storage.syncStoreMuseum(chatId, await storage.getMuseumStoreSnapshot(chatId));
   } catch (err) {
     console.error("museum sync failed", chatId, err);
   }

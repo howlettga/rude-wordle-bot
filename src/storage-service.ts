@@ -66,10 +66,10 @@ import type {
   TrophyEntry,
 } from "./durable-objects/museum.js";
 import type { FirstCatch, MuseumEvent } from "./awards.js";
-import type { PerkKey } from "./collections.js";
+import type { CaseHolder, PerkKey } from "./collections.js";
 import type { BottleDistance } from "./bottles.js";
 import type { AnglerGear } from "./gear.js";
-import type { PricedFish, StoreActivityInput, StockItemId, BuyableItemId, BuyItemResult, InventoryRow } from "./durable-objects/store.js";
+import type { PricedFish, StoreActivityInput, StockItemId, BuyableItemId, BuyItemResult, InventoryRow, BountyInput } from "./durable-objects/store.js";
 import type { CoolerStep, FishFreshness } from "./spoilage.js";
 import type { GeoLocation } from "./fishing-math.js";
 import type {
@@ -638,7 +638,7 @@ export class StorageService {
     return this.fishingStub(chatId).addNotice(userId, kind, amount);
   }
 
-  // The tip line (see Fishing.tip). A correct tip's reward is payTipReward, on the Store DO.
+  // The tip line (see Fishing.tip). A correct tip's reward is payBounty, on the Store DO.
   tipWarden(chatId: number, input: { tipsterId: number; tipsterName: string; targetId: number }): Promise<TipResult> {
     return this.fishingStub(chatId).tip({ ...input, chatId });
   }
@@ -757,8 +757,16 @@ export class StorageService {
     return this.storeStub(chatId).perkPrices();
   }
 
-  setStorePerks(chatId: number, perks: PerkKey[]): Promise<void> {
-    return this.storeStub(chatId).setPerks(perks);
+  syncStoreMuseum(chatId: number, input: { perks: PerkKey[]; holders: CaseHolder[] }): Promise<void> {
+    return this.storeStub(chatId).syncMuseum(input);
+  }
+
+  getMuseumStoreSnapshot(chatId: number): Promise<{ perks: PerkKey[]; holders: CaseHolder[] }> {
+    return this.museumStub(chatId).storeSnapshot();
+  }
+
+  getCastPerks(chatId: number): Promise<{ rareWeight: number }> {
+    return this.storeStub(chatId).castPerks();
   }
 
   sellJunk(chatId: number, input: { userId: number; firstName: string; junkId: number; item: string }): Promise<JunkSaleResult> {
@@ -800,11 +808,8 @@ export class StorageService {
     return this.fishingStub(chatId).markFineDone(kind, id);
   }
 
-  payTipReward(
-    chatId: number,
-    input: { userId: number; firstName: string; tipId: number; amount: number }
-  ): Promise<{ paid: boolean; balance: number }> {
-    return this.storeStub(chatId).payTipReward(input);
+  payBounty(chatId: number, input: BountyInput): Promise<{ paid: boolean; balance: number }> {
+    return this.storeStub(chatId).payBounty(input);
   }
 
   private storeStub(chatId: number) {

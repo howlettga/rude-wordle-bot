@@ -98,8 +98,9 @@ export interface CastGear {
   rolls: number;
   lakeRelief: number;
   junk: number;
+  rareWeight: number; // multiplies every rare species' pick weight (Big Game's perk); 1 changes nothing
 }
-export const NO_GEAR: CastGear = { rolls: 1, lakeRelief: 0, junk: 1 };
+export const NO_GEAR: CastGear = { rolls: 1, lakeRelief: 0, junk: 1, rareWeight: 1 };
 
 export function waitFactor(daysWaited: number): number {
   const table = FISHING_CONFIG.WAIT_FACTOR;
@@ -486,9 +487,15 @@ const SPECIES_BANDS: { maxLb: number; species: SpeciesEntry[] }[] = [
   },
 ];
 
-export function speciesForWeight(weight: number, random: () => number = Math.random): { species: string; emoji: string } {
+// rareWeight scales the rare entries only, so commons and the megalodon keep their own weights; 1 keeps the odds as they were.
+export function speciesForWeight(
+  weight: number,
+  random: () => number = Math.random,
+  rareWeight = 1
+): { species: string; emoji: string } {
   const band = SPECIES_BANDS.find((b) => weight < b.maxLb)!;
-  const picked = weightedPick(band.species, random);
+  const options = rareWeight === 1 ? band.species : band.species.map((s) => (s.tier === "rare" ? { ...s, weight: s.weight * rareWeight } : s));
+  const picked = weightedPick(options, random);
   return { species: picked.name, emoji: picked.emoji };
 }
 

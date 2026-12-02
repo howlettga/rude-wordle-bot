@@ -404,8 +404,8 @@ export function renderStoreCard(
 //
 //   💰 Galen sold an 8.1 lb koi for 🫘9.
 function formatCard(card: StoreCard, fishing: boolean): string {
-  // The museum's Hall of Legends, once complete, puts its 🦈 on the card for good (see collections.ts).
-  const sections = [`🏪 <b>General Store</b>${card.legend ? " 🦈" : ""}`];
+  // The Hall of Legends case holder's name is the store's (see collections.ts).
+  const sections = [card.legendHolder ? `🏪 <b>${escapeHtml(card.legendHolder)}'s General Store</b> 🦈` : `🏪 <b>General Store</b>`];
   if (card.sale) {
     // The one public nudge on a sale day; the details (what costs what) are in the store page.
     sections.push(`🏷️ <b>Sale today: ${SALE_PERCENT}% off everything!</b>`);

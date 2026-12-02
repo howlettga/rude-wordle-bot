@@ -3,7 +3,7 @@
 // species, junk, a trophy, or a collection: `npm run test:museum`. Exits non-zero if anything fails.
 import { CATALOGUE, JUNK_CATALOGUE, SPECIES_CATALOGUE, weightRangeLabel } from "../src/fishing-math.ts";
 import { AWARDS_VERSION, BACKFILL_SETS, MONTHLY_AWARDS, TITLES, awardsFor, honorDetail, monthLabel, monthName, monthlyAwardOf, statUpdates } from "../src/awards.ts";
-import { COLLECTIONS, collectionItems, collectionOf } from "../src/collections.ts";
+import { COLLECTIONS, HOLDER_COLLECTIONS, collectionItems, collectionOf } from "../src/collections.ts";
 
 const failures = [];
 const check = (ok, label) => {
@@ -34,6 +34,15 @@ check(homeless.length === 0, `every case is in exactly one collection${homeless.
 check(collectionOf(SPECIES_CATALOGUE.find((e) => e.id === "minnow"))?.id === "pond_life", "the minnow is Pond Life");
 check(collectionOf(SPECIES_CATALOGUE.find((e) => e.id === "koi"))?.id === "rare_finds", "the koi is a Rare Find");
 check(collectionOf(megalodon)?.id === "legends", "the megalodon is a Legend");
+const perkOf = (id) => COLLECTIONS.find((c) => c.id === id)?.perk;
+check(perkOf("big_game") === "rare_boost", "Big Game's perk is rare_boost");
+check(perkOf("rare_finds") === "holder_bonus", "Rare Finds' perk is holder_bonus");
+check(perkOf("legends") === "legend_card", "the Hall of Legends keeps its stored perk key, legend_card");
+check([...HOLDER_COLLECTIONS].sort().join(",") === "legends,rare_finds", `the holder collections are exactly rare_finds and legends (${HOLDER_COLLECTIONS.join(", ")})`);
+const rewardOf = (id) => COLLECTIONS.find((c) => c.id === id)?.reward;
+check(rewardOf("big_game") === "Rare fish turn up more often", "Big Game's reward text");
+check(rewardOf("rare_finds") === "Case holders sell fish for 10% more", "Rare Finds' reward text");
+check(rewardOf("legends") === "The holder collects 🫘25 a day, and the store gets their name", "the Hall of Legends' reward text");
 
 console.log("\nTrophies");
 check(new Set(AWARDS.map((a) => a.id)).size === AWARDS.length, `trophy ids are unique (${AWARDS.length})`);
