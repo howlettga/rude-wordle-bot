@@ -1,24 +1,5 @@
 import type { WordleGolfSubmitErrorType } from "./durable-objects/wordle-golf.js";
 
-export const WORDLE_INSTRUCTIONS =
-`Welcome to Wordle Golf, you absolute buffoons. I'm here to keep score since none of you can be trusted to do it honestly.
-
-/wordle starts a new round — you'll pick how many holes (days) to suffer through and how many mulligans (skip days) you're allowed, because apparently some of you need training wheels.
-
-Lowest score wins. Yes, LOWEST. It's golf, not the rest of your life, where more is generally better.
-
-Each day, solve the Wordle and share your result to this thread. Summary only — screenshot the actual words like some kind of animal and I will tell everyone.
-
-/scorecard for the current standings. /leaderboard for the permanent record of who's smart and who isn't, across every round that's ever ended.
-
-Scoring, for the ones who need it spelled out:
-- 1 point per guess it took you
-- 6.5 if you didn't finish
-- 7 if you didn't even bother to play
-
-Go forth and disappoint me.
-`;
-
 export const MARKET_INSTRUCTIONS =
 `Announcing FriendStock™ — because your friendships were always going to get monetized eventually.
 
