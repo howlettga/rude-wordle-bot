@@ -14,6 +14,7 @@ import { PetComposer } from "./pet.js";
 import { StoreComposer, buildStoreLinks } from "./store.js";
 import { MuseumComposer } from "./museum.js";
 import { PardonComposer, WardenComposer, wardenHook } from "./warden.js";
+import { InstructionsComposer } from "./instructions.js";
 import { SpicyComposer, EasterEggComposer, RepliesComposer } from "./rude.js";
 
 export class RudeBot {
@@ -41,6 +42,9 @@ export class RudeBot {
     this.bot.use(wardenHook(this.storage, (ctx) => this.features(ctx)));
     // The owner's /pardon works with crime on or off, so it is not behind the crime gate.
     this.bot.use(new PardonComposer(this.storage, ownerChatId));
+    // /instructions is core too: it lists only the features switched on in this chat, so it reads the switches itself
+    // rather than sitting behind a gate (it used to live in the Wordle composer).
+    this.bot.use(new InstructionsComposer((ctx) => this.features(ctx)));
 
     // Handler order matters: whichever handler answers first without calling next() ends the update. The
     // market has to see every message early (activity tracking always calls next()); the been/bean counter
