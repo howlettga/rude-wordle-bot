@@ -434,19 +434,21 @@ function article(word: string): string {
 
 // Titles: held by one person at a time and worked out whenever they're shown, never stored. Unlike trophies, they move:
 // whoever holds one can pin its emoji (👑 is only ever the most decorated's), and the flair disappears if they lose it
-// and comes back if they win it back. A title is a mystery until you hold it: nobody is shown one they don't have.
-// Ids start with "title:" so they never collide with a trophy's.
+// and comes back if they win it back. A public title is always on show in your own case, held or not, with who holds it
+// now, so you can see what's worth winning; one that isn't public (🦹 Most Wanted, lawless-flavoured) is a mystery until
+// you hold it. Nobody else's case ever shows a title they don't hold. Ids start with "title:" so they never collide with a trophy's.
 export const TITLE_PREFIX = "title:";
 export interface TitleDef {
   id: string;
   emoji: string;
   name: string;
   blurb: string;
+  public?: true; // shown in your own case even when you don't hold it; leave it off for a title that's only for its holder
 }
 export const TITLES: TitleDef[] = [
-  { id: "title:most_decorated", emoji: "👑", name: "Most Decorated", blurb: "Have more trophies than anyone in the chat. Yours only while you lead" },
-  { id: "title:head_curator", emoji: "🏛️", name: "Head Curator", blurb: "Have the most museum cases credited to you. Yours only while you lead" },
-  { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead" },
+  { id: "title:most_decorated", emoji: "👑", name: "Most Decorated", blurb: "Have more trophies than anyone in the chat. Yours only while you lead", public: true },
+  { id: "title:head_curator", emoji: "🏛️", name: "Head Curator", blurb: "Have the most museum cases credited to you. Yours only while you lead", public: true },
+  { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", public: true },
   // Held by whoever the Fishing DO says has the highest heat (a live title: see Museum.state's view.live).
   { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts" },
 ];

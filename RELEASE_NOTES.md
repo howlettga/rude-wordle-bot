@@ -1,5 +1,10 @@
 # Release Notes
 
+## Unreleased - Public titles
+
+- **Titles show for everyone.** 👑 Most Decorated, 🏛️ Head Curator and 🐾 Pet's Favorite are always on your Trophies tab. The ones you don't hold are dimmed with who holds them now (or "Unclaimed"), and tapping one shows how to win it.
+- **Still yours alone.** 🦹 Most Wanted only shows to whoever holds it, and `/trophies` still lists only the titles someone holds.
+
 ## Unreleased - Flounder
 
 - **Flounder.** A new fish in the 1-5 lb range. 🎓
