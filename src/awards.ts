@@ -22,7 +22,7 @@
 import type { CatalogueEntry, Tide } from "./fishing-math.js";
 import type { ArrestLineKey, OffenseId } from "./warden-math.js";
 
-export const AWARDS_VERSION = 3;
+export const AWARDS_VERSION = 4;
 
 export const BACKFILL_SETS = ["fishing:1", "bottles:1", "store:1", "pet:1"] as const;
 export type BackfillSet = (typeof BACKFILL_SETS)[number];
@@ -69,6 +69,10 @@ export type MuseumEvent = Who &
     | { kind: "evidence_fed" } // fed a poached fish to a pet
     | { kind: "cure"; was: "sick" | "poisoned" } // gave medicine that cured a pet
     | { kind: "poison_ended"; outcome: "died" | "survived" } // a pet this person poisoned died, or was cured (lawless)
+    // The garden, all forward-only. count: pieces picked. holiday: a holiday plant (one with a window), for Deck the Halls.
+    | { kind: "harvest"; plant: string; count: number }
+    | { kind: "plant_lost" } // a plant died of neglect
+    | { kind: "planted"; plant: string; holiday: boolean }
   );
 
 // The detail a chat-first honor is announced and kept with, from the event that earned it: the catch for a fish
@@ -218,6 +222,18 @@ export function statUpdates(event: MuseumEvent, get: (key: string) => number, mo
     case "evidence_fed":
       forward("evidence_fed", "add");
       break;
+
+    // The garden, all forward-only
+    case "harvest":
+      forward("harvests", "add", event.count);
+      forward(`harvests:${month}`, "add", event.count);
+      break;
+    case "plant_lost":
+      forward("plants_lost", "add");
+      break;
+    case "planted":
+      if (event.holiday) forward("holiday_planted", "add");
+      break;
   }
   return updates;
 }
@@ -230,7 +246,7 @@ export const MUSEUM_STATS = {
 } as const;
 
 // lawless: the poaching trophies. The whole group is shown only to someone who's unlocked the black market.
-export type AwardGroup = "fishing" | "store" | "bottles" | "pet" | "junk" | "museum" | "lawless";
+export type AwardGroup = "fishing" | "store" | "bottles" | "pet" | "junk" | "museum" | "garden" | "lawless";
 
 // What earned a chat-first: the chat's first catch of a species, or its first fish of at least minLb. It can be found in
 // history, so the backfill finds it (see Fishing.firstCatches).
@@ -403,6 +419,12 @@ export function awardsFor(species: CatalogueEntry[]): AwardDef[] {
     { id: "curator", emoji: "🖼️", name: "Curator", blurb: "Fill or upgrade 10 museum cases", group: "museum", rule: (s) => s(MUSEUM_STATS.CASES) >= 10 },
     { id: "keys_to_the_museum", emoji: "🔑", name: "Keys to the Museum", blurb: "Be the top donor to a finished collection", group: "museum", rule: (s) => s(MUSEUM_STATS.KEYS) > 0 },
 
+    // The garden (forward-only: nothing was grown before it)
+    { id: "green_thumb", emoji: "🌱", name: "Green Thumb", blurb: "Harvest your first crop", group: "garden", rule: (s) => s("harvests") >= 1 },
+    { id: "bumper_crop", emoji: "🧺", name: "Bumper Crop", blurb: "Harvest 100 crops", group: "garden", rule: (s) => s("harvests") >= 100 },
+    { id: "brown_thumb", emoji: "🍂", name: "Brown Thumb", blurb: "Lose a plant to neglect", group: "garden", rule: (s) => s("plants_lost") >= 1 },
+    { id: "deck_the_halls", emoji: "🎄", name: "Deck the Halls", blurb: "Plant a holiday plant", group: "garden", rule: (s) => s("holiday_planted") >= 1 },
+
     // Lawless (forward-only: nothing was poached before the warden)
     lawless("moonlighter", "🌙", "Moonlighter", "Fish past your license", (s) => s("poached") >= 1),
     lawless("lying_low", "🤫", "Lying Low", "Poach and stay quiet until the warden loses your trail", (s) => s("quiet_trails") >= 1),
@@ -450,9 +472,9 @@ export const TITLES: TitleDef[] = [
   { id: "title:most_decorated", emoji: "👑", name: "Most Decorated", blurb: "Have more trophies than anyone in the chat. Yours only while you lead", public: true },
   { id: "title:head_curator", emoji: "🏛️", name: "Head Curator", blurb: "Have the most museum cases credited to you. Yours only while you lead", public: true },
   { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", public: true },
-  // Held by whoever the Fishing DO says has the highest heat (a live title: see Museum.state's view.live). Everyone can
-  // see it's out there, never whose it is: a crime title doesn't name names.
-  { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts", public: true, anonymous: true },
+  { id: "title:top_gardener", emoji: "🧑‍🌾", name: "Top Gardener", blurb: "Harvest the most this month. Yours only while you lead", public: true },
+  // Held by whoever the Fishing DO says has the highest heat (a live title: see Museum.state's view.live).
+  { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts" },
 ];
 
 // Monthly awards: granted lazily by the Museum DO once a month is over (see Museum.grantMonthly), all through one
@@ -462,7 +484,8 @@ export const TITLES: TitleDef[] = [
 // picks the winner (the museum-events.ts adapter for it asks the Fishing DO).
 //   biggest_catch: the month's biggest catch (poached ones count).
 //   most_crimes:   the most crimes (poaches and thefts); ties go to the higher peak heat, then to whoever got there first.
-export type MonthlySource = "biggest_catch" | "most_crimes";
+//   most_harvests: the most crops harvested in the month (the Garden DO's harvest log); ties go to whoever got there first.
+export type MonthlySource = "biggest_catch" | "most_crimes" | "most_harvests";
 export interface MonthlyAwardDef {
   prefix: string; // the id is prefix + "2026-11"
   emoji: string;
@@ -483,6 +506,7 @@ export const MONTHLY_AWARDS: MonthlyAwardDef[] = [
     announced: false,
     source: "most_crimes",
   },
+  { prefix: "gardener:", emoji: "🧑‍🌾", title: "Gardener of the Month", blurb: "The most harvests in a month", group: "champion", announced: true, source: "most_harvests" },
 ];
 
 // The monthly award an id is, and its month ("enemy:2026-10" -> Public Enemy, "2026-10"), or null for any other id.

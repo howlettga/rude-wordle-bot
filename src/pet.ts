@@ -19,7 +19,7 @@ import type {
 import type { HeldFish } from "./durable-objects/fishing.js";
 import { PET_CONFIG, PET_STATUSES, PET_TRICKS, foodForFish, rollSpecies } from "./pet-config.js";
 import type { FeedEffect } from "./pet-status.js";
-import { heldDays } from "./spoilage.js";
+import { heldDays, type FishFreshness } from "./spoilage.js";
 import { storeUrlFor, type StoreLinks } from "./store.js";
 import { ITEMS } from "./gear.js";
 import { formatEasternDate } from "./eastern-time.js";
@@ -629,32 +629,67 @@ export async function feedPetFish(
   input: { petId: number; userId: number; firstName: string; fish: HeldFish; card: ActionCard }
 ): Promise<FeedResult> {
   const { fish, ...who } = input;
+  return feedPetMeal(storage, chatId, who, {
+    freshness: async () => {
+      const [freshness] = await storage.getFishFreshness(chatId, who.userId, [fish.caughtAt]);
+      return freshness;
+    },
+    amount: foodForFish(fish.weight),
+    laced: fish.laced,
+    giveBack: () => storage.giveBackFish(chatId, [fish]),
+  });
+}
+
+// The same feed for a piece of produce the caller has already taken (marked eaten) and quoted: its freshness and the plant's
+// petFood are the caller's, since the caller has already refused what pets won't eat. Produce is never laced.
+export async function feedPetProduce(
+  storage: StorageService,
+  chatId: number,
+  input: { petId: number; userId: number; firstName: string; produceId: number; freshness: FishFreshness; food: number; card: ActionCard }
+): Promise<FeedResult> {
+  const { produceId, freshness, food, ...who } = input;
+  return feedPetMeal(storage, chatId, who, {
+    freshness: async () => freshness,
+    amount: food,
+    laced: false,
+    giveBack: () => storage.gardenReturnProduce(chatId, produceId),
+  });
+}
+
+// The one feed path under both: a fish's and a piece of produce's differ only in how fresh it is, how much food it is, whether
+// it's laced, and how to put it back.
+async function feedPetMeal(
+  storage: StorageService,
+  chatId: number,
+  who: { petId: number; userId: number; firstName: string; card: ActionCard },
+  meal: { freshness: () => Promise<FishFreshness | undefined>; amount: number; laced: boolean; giveBack: () => Promise<void> }
+): Promise<FeedResult> {
   let result: PetInteractResult;
   try {
     // A feed ban (a poisoning bust's penalty) is checked before the pet is asked, and only while the crime is on.
     if (crimeOn(await storage.getChatFeatures(chatId))) {
       const { feedBannedUntil } = await storage.getWardenView(chatId, who.userId);
       if (feedBannedUntil !== null) {
-        await storage.giveBackFish(chatId, [fish]);
+        await meal.giveBack();
         return { result: "BANNED", until: feedBannedUntil };
       }
     }
-    const [freshness] = await storage.getFishFreshness(chatId, who.userId, [fish.caughtAt]);
+    const freshness = await meal.freshness();
     if (!freshness) {
-      throw new Error("no freshness for the fish");
+      throw new Error("no freshness for the meal");
     }
     result = await storage.interactWithPet(chatId, {
       ...who,
       action: "feed",
-      feedAmount: foodForFish(fish.weight),
-      fish: { freshness, laced: fish.laced },
+      feedAmount: meal.amount,
+      fish: { freshness, laced: meal.laced },
     });
   } catch (err) {
-    await storage.giveBackFish(chatId, [fish]);
+    await meal.giveBack();
     throw err;
   }
   if (result.result !== "OK" && result.result !== "OVERFED") {
-    await storage.giveBackFish(chatId, [fish]);
+    await meal.giveBack();
     return result;
   }
   // The poisoning crime, in this one place. If it fails the pet is already poisoned and the poisoner escapes the heat: rare, and it

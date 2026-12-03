@@ -65,6 +65,8 @@ import type {
   HonorRow,
   TrophyEntry,
 } from "./durable-objects/museum.js";
+import type { Garden, GardenView, ProduceUse } from "./durable-objects/garden.js";
+import { easternMonthRange } from "./eastern-time.js";
 import type { FirstCatch, MuseumEvent } from "./awards.js";
 import type { CaseHolder, PerkKey } from "./collections.js";
 import type { BottleDistance } from "./bottles.js";
@@ -128,7 +130,8 @@ export class StorageService {
     private petNs: DurableObjectNamespace<Pet>,
     private petRegistryNs: DurableObjectNamespace<PetRegistry>,
     private storeNs: DurableObjectNamespace<Store>,
-    private museumNs: DurableObjectNamespace<Museum>
+    private museumNs: DurableObjectNamespace<Museum>,
+    private gardenNs: DurableObjectNamespace<Garden>
   ) {}
 
   incrementBeenCounter(name: string, by: number = 1): Promise<number> {
@@ -457,9 +460,13 @@ export class StorageService {
   }
 
   // The owner's /setlocation. The Fishing DO (casts, the lake, the tide) and the Store DO (the fish price) each turn
-  // their day over at sunrise there, so both get it.
+  // their day over at sunrise there, and the Garden DO's seasons and share day follow it, so all three get it.
   async setFishingLocation(chatId: number, location: GeoLocation | null): Promise<void> {
-    await Promise.all([this.fishingStub(chatId).setLocation(location), this.storeStub(chatId).setLocation(location)]);
+    await Promise.all([
+      this.fishingStub(chatId).setLocation(location),
+      this.storeStub(chatId).setLocation(location),
+      this.gardenStub(chatId).setLocation(location),
+    ]);
   }
 
   getFishingLocation(chatId: number): Promise<FishingLocation> {
@@ -769,6 +776,24 @@ export class StorageService {
     return this.storeStub(chatId).castPerks();
   }
 
+  // The garden's prices and a pantry's quotes (see Store.gardenPrices, Store.produceQuotes), and paying for produce the Garden DO
+  // already marked sold (see Store.sellProduce; paidForProduce says which sales committed after a throw).
+  getGardenPrices(chatId: number) {
+    return this.storeStub(chatId).gardenPrices(chatId);
+  }
+
+  getProduceQuotes(chatId: number, userId: number, items: { plant: string; pickedAt: number }[]) {
+    return this.storeStub(chatId).produceQuotes(userId, items);
+  }
+
+  sellProduce(chatId: number, input: { userId: number; firstName: string; produceId: number; plant: string; pickedAt: number }) {
+    return this.storeStub(chatId).sellProduce(input);
+  }
+
+  paidForProduce(chatId: number, produceIds: number[]) {
+    return this.storeStub(chatId).paidForProduce(produceIds);
+  }
+
   sellJunk(chatId: number, input: { userId: number; firstName: string; junkId: number; item: string }): Promise<JunkSaleResult> {
     return this.storeStub(chatId).sellJunk(input);
   }
@@ -983,5 +1008,56 @@ export class StorageService {
 
   private museumStub(chatId: number) {
     return this.museumNs.get(this.museumNs.idFromName(`museum_${chatId}`));
+  }
+
+  // The garden (see durable-objects/garden.ts). Seeds and plots are charged by the Store DO first (take, pay, give back).
+  gardenView(chatId: number, userId: number, firstName: string): Promise<GardenView> {
+    return this.gardenStub(chatId).view(userId, firstName);
+  }
+
+  gardenAddSeeds(chatId: number, input: { userId: number; firstName: string; plant: string; count: number }) {
+    return this.gardenStub(chatId).addSeeds(input);
+  }
+
+  gardenUpgradePlot(chatId: number, input: { userId: number; toTier: number }) {
+    return this.gardenStub(chatId).upgradePlot(input);
+  }
+
+  gardenPlant(chatId: number, input: { userId: number; firstName: string; idx: number; plant: string }) {
+    return this.gardenStub(chatId).plant(input);
+  }
+
+  gardenWater(chatId: number, input: { userId: number; idxs: number[] }) {
+    return this.gardenStub(chatId).water(input);
+  }
+
+  gardenHarvest(chatId: number, input: { userId: number; firstName: string; idx: number }) {
+    return this.gardenStub(chatId).harvest(input);
+  }
+
+  gardenClear(chatId: number, input: { userId: number; idx: number }) {
+    return this.gardenStub(chatId).clear(input);
+  }
+
+  gardenTakeProduce(chatId: number, input: { userId: number; produceId: number; use: ProduceUse }) {
+    return this.gardenStub(chatId).takeProduce(input);
+  }
+
+  gardenReturnProduce(chatId: number, produceId: number): Promise<void> {
+    return this.gardenStub(chatId).returnProduce(produceId);
+  }
+
+  gardenMarkShared(chatId: number, userId: number) {
+    return this.gardenStub(chatId).markShared(userId);
+  }
+
+  // The month's 🧑‍🌾 Top Gardener ("2026-10"), for the museum's monthly awards and title: the most harvested in that Eastern month.
+  getTopGardener(chatId: number, month: string) {
+    const { from, to } = easternMonthRange(month);
+    return this.gardenStub(chatId).topGardener(Math.floor(from.getTime() / 1000), Math.floor(to.getTime() / 1000));
+  }
+
+  private gardenStub(chatId: number) {
+    return this.gardenNs.get(this.gardenNs.idFromName(`garden_${chatId}`));
   }
 }

@@ -64,11 +64,15 @@ export function spoilAgeDays(
   return seconds / DAY;
 }
 
-export function freshnessOf(ageDays: number): FishFreshness {
-  if (ageDays < SPOILAGE.FRESH_DAYS) return { band: "fresh", value: 1 };
-  if (ageDays >= SPOILAGE.ROTTEN_DAYS) return { band: "rotten", value: 0 };
-  const span = SPOILAGE.ROTTEN_DAYS - SPOILAGE.FRESH_DAYS;
-  const value = 1 - ((1 - SPOILAGE.RIPE_FLOOR) * (ageDays - SPOILAGE.FRESH_DAYS)) / span;
+// The bands for a spoil age. Without `keep` it uses SPOILAGE (fish); with it, the same bands and linear ripe slope run on that
+// item's own days (produce, see keepDays in garden-plants.ts).
+export function freshnessOf(ageDays: number, keep?: { freshDays: number; rottenDays: number }): FishFreshness {
+  const freshDays = keep ? keep.freshDays : SPOILAGE.FRESH_DAYS;
+  const rottenDays = keep ? keep.rottenDays : SPOILAGE.ROTTEN_DAYS;
+  if (ageDays < freshDays) return { band: "fresh", value: 1 };
+  if (ageDays >= rottenDays) return { band: "rotten", value: 0 };
+  const span = rottenDays - freshDays;
+  const value = 1 - ((1 - SPOILAGE.RIPE_FLOOR) * (ageDays - freshDays)) / span;
   return { band: "ripe", value };
 }
 

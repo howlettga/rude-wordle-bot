@@ -14,7 +14,9 @@ import { fishingDayNow } from "../fishing-day.js";
 import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
 import { COOLER_RATES, GEAR_LINES, ITEMS, STARTER_GEAR, ownedListPrice, type AnglerGear, type GearLine, type ItemId } from "../gear.js";
-import { SPOILAGE, freshPrice, freshnessOf, spoilAgeDays, type CoolerStep, type FishFreshness } from "../spoilage.js";
+import { SPOILAGE, freshFood, freshPrice, freshnessOf, spoilAgeDays, type CoolerStep, type FishFreshness } from "../spoilage.js";
+import { PLANTS, PLANT_BY_ID } from "../garden-plants.js";
+import { GARDEN_CONFIG } from "../garden-math.js";
 import { MUSEUM_PERKS, type CaseHolder, type PerkKey } from "../collections.js";
 import { chargeFine, fenceDemandFactor, fencePrice, impoundFee, type FineBase } from "../warden-math.js";
 import { CREATE_CARDS_TABLE_SQL, latestCard, recordCard, type CardRef } from "./card-registry.js";
@@ -63,6 +65,24 @@ export interface StorePerkPrices {
   items: Record<ItemId, number>;
   junk: number | null;
 }
+
+// Today's garden prices for a chat, after the museum's seed discount and today's sale (what a buy charges).
+export interface GardenPrices {
+  seeds: Record<string, number>; // what a seed costs now: the list price less the museum's discount, then the sale
+  plots: number[]; // by tier; tier 0 is free
+  listSeeds: Record<string, number>; // the same before the sale, for the page's strikethrough
+  listPlots: number[];
+  onSale: boolean;
+}
+
+// One piece of produce's worth right now: its freshness, the store's price, and the food a pet gets from it.
+export interface ProduceQuote {
+  freshness: FishFreshness;
+  price: number;
+  food: number;
+}
+
+export type ProduceSaleResult = { ok: true; amount: number; balance: number };
 
 export type JunkSaleResult =
   | { ok: true; amount: number; balance: number }
@@ -551,6 +571,71 @@ export class Store extends DurableObject<Env> {
       input.item
     );
     return { ok: true, amount: price, balance: this.payOut({ ...input, amount: price }) };
+  }
+
+  // What seeds and plot tiers cost right now. A seed is its list price less the Harvest Basket's SEED_DISCOUNT (never below 1),
+  // then today's sale; a plot tier is its price with the sale. The Store DO prices and charges, so the Garden DO never sees beans.
+  async gardenPrices(chatId: number): Promise<GardenPrices> {
+    const onSale = this.saleOn(chatId);
+    const discount = this.hasPerk("seed_discount") ? MUSEUM_PERKS.SEED_DISCOUNT : 0;
+    const listSeeds = Object.fromEntries(PLANTS.map((plant) => [plant.id, Math.max(1, plant.seedPrice - discount)]));
+    const listPlots = GARDEN_CONFIG.PLOTS.map((tier) => tier.price);
+    const seeds = Object.fromEntries(Object.entries(listSeeds).map(([id, price]) => [id, salePrice(price, onSale)]));
+    return { seeds, plots: listPlots.map((price) => salePrice(price, onSale)), listSeeds, listPlots, onSale };
+  }
+
+  // What each piece of produce is worth now, for the pantry and for feeding. Spoil age is the same as a fish's (the owner's
+  // cooler counts), run through the plant's own keep days. An unknown plant id quotes as rotten and worthless to feed.
+  async produceQuotes(userId: number, items: { plant: string; pickedAt: number }[]): Promise<ProduceQuote[]> {
+    return this.quoteProduce(userId, items);
+  }
+
+  private quoteProduce(userId: number, items: { plant: string; pickedAt: number }[]): ProduceQuote[] {
+    const history = items.length > 0 ? this.coolerLogOf(userId) : [];
+    const since = items.length > 0 ? this.spoilingSince() : 0;
+    const now = nowSec();
+    return items.map((item) => {
+      const plant = PLANT_BY_ID.get(item.plant);
+      const age = spoilAgeDays(item.pickedAt, now, since, history, COOLER_RATES);
+      const freshness = freshnessOf(age, plant ? { freshDays: plant.keepDays[0], rottenDays: plant.keepDays[1] } : undefined);
+      return {
+        freshness,
+        price: plant ? freshPrice(plant.value, freshness) : SPOILAGE.ROTTEN_PRICE,
+        food: plant ? freshFood(plant.petFood, freshness) : 0,
+      };
+    });
+  }
+
+  // Pays for a piece of produce the Garden DO has already marked sold: a ledger 'sale' row with source 'produce' and the produce id
+  // as item_id, and the payout, in one transaction. A retry of the same piece pays nothing more and reports the first amount.
+  async sellProduce(input: { userId: number; firstName: string; produceId: number; plant: string; pickedAt: number }): Promise<ProduceSaleResult> {
+    this.settleRoyalties();
+    return this.ctx.storage.transactionSync(() => {
+      const previous = this.ctx.storage.sql
+        .exec<{ delta: number }>(`SELECT delta FROM ledger WHERE reason = 'sale' AND source = 'produce' AND item_id = ?`, input.produceId)
+        .toArray()[0];
+      if (previous) {
+        return { ok: true as const, amount: previous.delta, balance: this.balance(input.userId) };
+      }
+      const [quote] = this.quoteProduce(input.userId, [{ plant: input.plant, pickedAt: input.pickedAt }]);
+      const amount = quote!.price;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'sale', 'produce', ?, ?)`,
+        input.userId,
+        input.firstName,
+        amount,
+        input.produceId,
+        PLANT_BY_ID.get(input.plant)?.name ?? input.plant
+      );
+      return { ok: true as const, amount, balance: this.payOut({ userId: input.userId, firstName: input.firstName, amount }) };
+    });
+  }
+
+  // Whether these produce ids already have their sale row, for a caller whose sellProduce threw (the sale may have committed
+  // anyway) to tell what's paid for and what is safe to give back. Read-only.
+  async paidForProduce(produceIds: number[]): Promise<number[]> {
+    const sql = this.ctx.storage.sql;
+    return produceIds.filter((id) => sql.exec(`SELECT 1 FROM ledger WHERE reason = 'sale' AND source = 'produce' AND item_id = ?`, id).toArray().length > 0);
   }
 
   // Puts a sale's beans in the wallet, in the same synchronous step as its ledger row, so nothing can spend them in

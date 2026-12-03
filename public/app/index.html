@@ -7,7 +7,7 @@
     <title>The Lake</title>
     <!-- Telegram's Mini App script: sets window.Telegram.WebApp and the --tg-theme-* CSS variables. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="app.css?v=d14159d4d7" />
+    <link rel="stylesheet" href="app.css?v=f0d62399aa" />
   </head>
   <body>
     <main id="app" class="app">
@@ -264,6 +264,78 @@
         </div>
       </div>
 
+      <!-- 🌱 The Garden (docs/garden-plan.md). Three tabs (GARDEN_TABS in app.js): the plot (tiles you tap, with a mode row; the
+           bottom button does the mode's action), the seed shop, and the pantry. Its data arrives from GET /app/api/garden. -->
+      <div class="place" id="place-garden" role="tabpanel" aria-labelledby="garden-title" hidden>
+        <header class="place-header">
+          <h1 class="title" id="garden-title">🌱 Garden</h1>
+          <div class="stats" id="garden-stats" hidden>
+            <div class="stat">
+              <span class="stat-label">Your beans</span>
+              <span class="stat-value" id="garden-balance"></span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Season</span>
+              <span class="stat-value" id="garden-season"></span>
+              <span class="stat-note" id="garden-size"></span>
+            </div>
+          </div>
+        </header>
+
+        <p class="sale-banner" id="garden-sale" hidden>
+          <span class="sale-emoji" aria-hidden="true">🏷️</span>
+          <span class="sale-text"><strong class="sale-lead">Sale today:</strong> seeds and plots are marked down</span>
+        </p>
+
+        <!-- Shown until the Garden's data arrives, or the error when it didn't. -->
+        <p class="empty" id="garden-loading" role="status" hidden>Loading…</p>
+
+        <div class="subtabs" id="garden-tabs"></div>
+
+        <div id="garden-tab-plot">
+          <section class="section" aria-labelledby="plot-heading">
+            <h2 class="section-title" id="plot-heading">🌱 Your plot <span class="count" id="plot-thirst"></span></h2>
+            <div class="chips garden-modes" id="garden-modes" role="group" aria-label="What to do">
+              <button type="button" class="chip" data-mode="plant" aria-pressed="false"><span class="chip-emoji">🌱</span><span class="chip-label">Plant</span></button>
+              <button type="button" class="chip" data-mode="water" aria-pressed="false"><span class="chip-emoji">💧</span><span class="chip-label">Water</span></button>
+              <button type="button" class="chip" data-mode="harvest" aria-pressed="false"><span class="chip-emoji">🧺</span><span class="chip-label">Harvest</span></button>
+              <button type="button" class="chip" data-mode="clear" aria-pressed="false"><span class="chip-emoji">🧹</span><span class="chip-label">Clear</span></button>
+            </div>
+            <!-- The held seeds, only in Plant mode. -->
+            <div class="tray" id="garden-tray" hidden></div>
+            <div class="plot" id="plot"></div>
+            <p class="bucket-note" id="garden-hint"></p>
+            <button type="button" class="more" id="garden-all-thirsty" hidden>💧 Pick every thirsty plant</button>
+          </section>
+
+          <section class="section" aria-labelledby="garden-plot-heading">
+            <h2 class="section-title" id="garden-plot-heading">🪴 Plot</h2>
+            <ul class="list" id="garden-plot-rows"></ul>
+          </section>
+        </div>
+
+        <div id="garden-tab-seeds" hidden>
+          <section class="section" aria-labelledby="seeds-heading">
+            <h2 class="section-title" id="seeds-heading">🛒 Seeds</h2>
+            <ul class="list" id="seed-shop"></ul>
+            <!-- How many the bottom button buys, while a seed is picked. -->
+            <div class="chips" id="seed-counts" role="group" aria-label="How many seeds" hidden>
+              <button type="button" class="chip" data-count="1" aria-pressed="false"><span class="chip-label">Buy 1</span></button>
+              <button type="button" class="chip" data-count="3" aria-pressed="false"><span class="chip-label">Buy 3</span></button>
+              <button type="button" class="chip" data-count="5" aria-pressed="false"><span class="chip-label">Buy 5</span></button>
+            </div>
+          </section>
+        </div>
+
+        <div id="garden-tab-pantry" hidden>
+          <section class="section" aria-labelledby="pantry-heading">
+            <h2 class="section-title" id="pantry-heading">🧺 Pantry <span class="count" id="pantry-count"></span></h2>
+            <ul class="list" id="pantry"></ul>
+            <p class="empty" id="pantry-empty" hidden>Nothing picked yet. Harvest something from your plot.</p>
+          </section>
+        </div>
+      </div>
+
       <!-- 🕶️ The Black Market (see docs/poaching-execution.md, slice 4). Only for a viewer who has unlocked it: nobody
            else gets a pill, and a link to it opens the store. Tapping a Stash fish opens its chips (fence it, feed it to a
            pet) under it, and the bottom button does the picked one. One row under the list fences the whole Stash. -->
@@ -305,6 +377,6 @@
       <button type="button" class="mock-main" id="mock-main"></button>
     </div>
 
-    <script src="app.js?v=a977098b18"></script>
+    <script src="app.js?v=1c33563887"></script>
   </body>
 </html>

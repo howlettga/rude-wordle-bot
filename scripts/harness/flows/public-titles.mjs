@@ -1,5 +1,5 @@
-// Titles are visible to everyone in their own case: the three public ones always show (unearned, with the holder's name or
-// null, until you hold one), held ones are earned and pinnable, 🦹 Most Wanted shows to everyone but only ever as "Someone", an unheld title
+// Titles are visible to everyone in their own case: the public ones always show (unearned, with the holder's name or
+// null, until you hold one), held ones are earned and pinnable, 🦹 Most Wanted shows only to its holder, an unheld title
 // can't be pinned, and /trophies' public view still shows only held titles. Real Museum DO.
 export const name = "public-titles";
 
@@ -8,11 +8,11 @@ export async function run(w) {
   const titlesOf = async (u) => (await museumJson(u)).trophies.filter((t) => t.title);
   const awardCount = () => q(m.db, `SELECT COUNT(*) AS n FROM awards`)[0].n;
 
-  log("== 1. Nobody holds anything: the three public titles show unearned and unclaimed ==");
+  log("== 1. Nobody holds anything: the four public titles show unearned and unclaimed ==");
   let t = await titlesOf(CAL);
   check(
-    JSON.stringify(t.map((x) => x.id)) === JSON.stringify(["title:most_decorated", "title:head_curator", "title:pets_favorite", "title:most_wanted"]),
-    `Cal sees the three public titles in order, no Most Wanted: ${t.map((x) => x.id)}`
+    JSON.stringify(t.map((x) => x.id)) === JSON.stringify(["title:most_decorated", "title:head_curator", "title:pets_favorite", "title:top_gardener"]),
+    `Cal sees the four public titles in order, no Most Wanted: ${t.map((x) => x.id)}`
   );
   check(t.every((x) => !x.earned && x.takenBy === null && x.title === true && x.blurb), "all unearned, takenBy null, with blurbs");
   const first = (await museumJson(CAL)).trophies[0];

@@ -1,9 +1,10 @@
 // Checks the museum's pure data and rules (Node 24+ runs the .ts imports directly): the catalogue in
 // src/fishing-math.ts, the trophies in src/awards.ts, and the collections in src/collections.ts. Run after adding a
 // species, junk, a trophy, or a collection: `npm run test:museum`. Exits non-zero if anything fails.
-import { CATALOGUE, JUNK_CATALOGUE, SPECIES_CATALOGUE, weightRangeLabel } from "../src/fishing-math.ts";
+import { CATALOGUE, JUNK_CATALOGUE, PRODUCE_CATALOGUE, SPECIES_CATALOGUE, weightRangeLabel } from "../src/fishing-math.ts";
+import { PLANTS } from "../src/garden-plants.ts";
 import { AWARDS_VERSION, BACKFILL_SETS, MONTHLY_AWARDS, TITLES, awardsFor, honorDetail, monthLabel, monthName, monthlyAwardOf, statUpdates } from "../src/awards.ts";
-import { COLLECTIONS, HOLDER_COLLECTIONS, collectionItems, collectionOf } from "../src/collections.ts";
+import { COLLECTIONS, HOLDER_COLLECTIONS, MUSEUM_PERKS, collectionItems, collectionOf } from "../src/collections.ts";
 
 const failures = [];
 const check = (ok, label) => {
@@ -60,7 +61,7 @@ const unknownSpecies = speciesKeys.filter((k) => k.startsWith("species:") && !SP
 check(unknownSpecies.length === 0, `trophies only name real species${unknownSpecies.length ? `: not ${unknownSpecies.join(", ")}` : ""}`);
 const unknownJunk = speciesKeys.filter((k) => k.startsWith("junk:") && !JUNK_CATALOGUE.some((e) => `junk:${e.id}` === k));
 check(unknownJunk.length === 0, `trophies only name real junk${unknownJunk.length ? `: not ${unknownJunk.join(", ")}` : ""}`);
-check(AWARDS_VERSION >= 3, `version ${AWARDS_VERSION}: the lawless and spoilage trophies re-check everyone once`);
+check(AWARDS_VERSION >= 4, `version ${AWARDS_VERSION}: the lawless and spoilage trophies re-check everyone once`);
 check(
   BACKFILL_SETS.join(",") === "fishing:1,bottles:1,store:1,pet:1",
   `the backfill sets are unchanged: ${BACKFILL_SETS.join(", ")} (lawless counters are forward-only)`
@@ -350,7 +351,7 @@ check(
 check(NEW_KEYS.every((k) => !BACKFILL_SETS.includes(k)), "no new counter names a backfill set");
 
 console.log("\nMonthly awards");
-check(MONTHLY_AWARDS.map((a) => a.prefix).join(" ") === "champion: enemy:", "the registry: champion and public enemy");
+check(MONTHLY_AWARDS.map((a) => a.prefix).join(" ") === "champion: enemy: gardener:", "the registry: champion, public enemy and gardener");
 const champion = MONTHLY_AWARDS.find((a) => a.prefix === "champion:");
 const enemy = MONTHLY_AWARDS.find((a) => a.prefix === "enemy:");
 check(champion.emoji === "🎖️" && champion.group === "champion" && champion.announced && champion.source === "biggest_catch", "🎖️ Champion: the biggest catch, announced");
@@ -360,6 +361,42 @@ check(monthlyAwardOf("champion:2026-11")?.def === champion && monthlyAwardOf("mo
 check(`${monthLabel("2026-10")} ${enemy.title}` === "October 2026 Public Enemy" && monthName("2026-10") === "October", "the name is {Month Year} Public Enemy");
 check(AWARDS.every((a) => MONTHLY_AWARDS.every((m) => !a.id.startsWith(m.prefix))), "no registry trophy id starts like a monthly award");
 check(new Set(MONTHLY_AWARDS.map((a) => a.prefix)).size === MONTHLY_AWARDS.length && MONTHLY_AWARDS.every((a) => a.prefix.endsWith(":")), "monthly prefixes are unique and end in ':'");
+
+console.log("\nGarden");
+const harvestable = PLANTS.filter((p) => p.harvest);
+check(
+  PRODUCE_CATALOGUE.map((e) => `${e.id}${e.emoji}`).join(",") === harvestable.map((p) => `${p.id}${p.harvest.produce}`).join(","),
+  `the produce catalogue is every harvestable plant, in order (${PRODUCE_CATALOGUE.length})`
+);
+check(PRODUCE_CATALOGUE.every((e) => e.kind === "produce" && e.tier === "produce" && e.minLb === 0 && e.maxLb === 0), "produce entries are kind and tier produce, weightless");
+check(CATALOGUE.slice(-PRODUCE_CATALOGUE.length).every((e) => e.kind === "produce"), "produce comes after the junk in CATALOGUE");
+check(!SPECIES_CATALOGUE.some((e) => e.kind === "produce") && SPECIES_CATALOGUE.length === 27, "produce is not in SPECIES_CATALOGUE (the field guide, record wall and every-species trophies read it)");
+const basket = COLLECTIONS.find((c) => c.id === "harvest_basket");
+check(basket?.emoji === "🧺" && basket.perk === "seed_discount" && basket.reward === "Seeds cost 🫘1 less", "Harvest Basket: reward and perk");
+check(collectionItems(basket, CATALOGUE).join(",") === PRODUCE_CATALOGUE.map((e) => e.id).join(","), "Harvest Basket holds exactly the produce");
+check(collectionOf(PRODUCE_CATALOGUE[0])?.id === "harvest_basket" && !HOLDER_COLLECTIONS.includes("harvest_basket"), "a carrot-like case is Harvest Basket, which pays no case holder");
+check(MUSEUM_PERKS.SEED_DISCOUNT === 1, "the seed discount is 1 bean");
+const GARDEN_TROPHIES = [["green_thumb", "🌱"], ["bumper_crop", "🧺"], ["brown_thumb", "🍂"], ["deck_the_halls", "🎄"]];
+check(GARDEN_TROPHIES.every(([id, emoji]) => byId(id)?.group === "garden" && byId(id).emoji === emoji && !byId(id).honor && !byId(id).secret), "the four garden trophies, in group garden");
+const harvest = (count) => ({ kind: "harvest", plant: "carrot", count });
+check(show(moves(harvest(3))) === "harvests add 3, harvests:2026-11 add 3", `harvest: ${show(moves(harvest(3)))}`);
+check(show(moves({ kind: "plant_lost" })) === "plants_lost add 1", "plant_lost moves plants_lost");
+check(show(moves({ kind: "planted", plant: "holiday_tree", holiday: true })) === "holiday_planted add 1" && moves({ kind: "planted", plant: "carrot", holiday: false }).length === 0, "planted moves a counter only for a holiday plant");
+check([harvest(2), { kind: "plant_lost" }, { kind: "planted", plant: "shamrock", holiday: true }].every((e) => moves(e).every((u) => u.set === undefined)), "every garden counter is forward-only");
+check(person().event(harvest(1)).earned.has("green_thumb") && !person().event(harvest(1)).earned.has("bumper_crop"), "one crop is Green Thumb, not Bumper Crop");
+const farmer = person().event(harvest(60)).event(harvest(39));
+check(!farmer.earned.has("bumper_crop"), "99 crops is not Bumper Crop");
+check(farmer.event(harvest(1)).earned.has("bumper_crop"), "the 100th is");
+check(person().event({ kind: "plant_lost" }).earned.has("brown_thumb"), "a lost plant is Brown Thumb");
+check(
+  person().event({ kind: "planted", plant: "holiday_tree", holiday: true }).earned.has("deck_the_halls") && !person().event({ kind: "planted", plant: "carrot", holiday: false }).earned.has("deck_the_halls"),
+  "a holiday planting is Deck the Halls; an ordinary one is not"
+);
+const gardenerTitle = TITLES.find((t) => t.id === "title:top_gardener");
+check(gardenerTitle?.emoji === "🧑‍🌾" && gardenerTitle.name === "Top Gardener" && gardenerTitle.public === true, "the 🧑‍🌾 Top Gardener title is public");
+const gardener = MONTHLY_AWARDS.find((a) => a.prefix === "gardener:");
+check(gardener.emoji === "🧑‍🌾" && gardener.title === "Gardener of the Month" && gardener.group === "champion" && gardener.announced && gardener.source === "most_harvests", "🧑‍🌾 Gardener of the Month: most harvests, announced");
+check(`${monthLabel("2026-10")} ${gardener.title}` === "October 2026 Gardener of the Month" && monthlyAwardOf("gardener:2026-10")?.def === gardener, "the name is {Month Year} Gardener of the Month");
 
 if (failures.length > 0) {
   console.log(`\n${failures.length} failed`);

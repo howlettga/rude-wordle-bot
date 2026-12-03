@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased - The garden
+
+- **🌱 A garden of your own.** A new Garden place in the store page gives everyone a 3×3 plot to plant, water and harvest. Plants grow over days and weeks, and one watering lasts a week. Expand to 4×4, 5×5 and 6×6 with beans.
+- **🛒 The seed shop.** Seeds have their own shop in the Garden: vegetables, fruit, herbs and flowers, plus decorative plants (daisies, cacti, trees) that are hardier and need watering less often.
+- **❄️ Seasons.** Some plants only grow in their season and rest the rest of the year. Winter is broccoli and evergreens, and there are holiday plants: 🎄 all of December, ☘️ in March.
+- **🥀 Forgiving neglect.** A dry plant stops growing, wilts after a few more days, and only dies after two weeks without water.
+- **🧺 The pantry.** Sell what you pick, feed it to a pet (a smaller meal than a fish), or donate it to the museum. Picked produce spoils like fish, and coolers help.
+- **📣 Show it off.** Share your plot to the chat once a day.
+- **🏛️ Museum.** A 🧺 Harvest Basket collection (finish it and seeds cost 🫘1 less), four garden trophies, the 🧑‍🌾 Top Gardener title, and a monthly 🧑‍🌾 Gardener of the Month.
+
 ## Unreleased - Public titles
 
 - **Titles show for everyone.** 👑 Most Decorated, 🏛️ Head Curator and 🐾 Pet's Favorite are always on your Trophies tab. The ones you don't hold are dimmed with who holds them now (or "Unclaimed"), and tapping one shows how to win it.

@@ -1,4 +1,4 @@
-// Shared setup for the flow harness: the real Fishing, Store, Pet and Museum Durable Objects on in-memory node:sqlite,
+// Shared setup for the flow harness: the real Fishing, Store, Pet, Museum and Garden Durable Objects on in-memory node:sqlite,
 // Telegram stubbed on grammy's Api.prototype (every send and edit is recorded), a fake clock, and a signed store-page
 // session helper for calling the /app/api endpoints.
 //
@@ -14,8 +14,8 @@
 //     }
 //   Helpers on `w`: sayFish / sayFish2 (/fish; sayFish2 also stamps the catch with the fake time), tapButton / tapReply
 //   (inline buttons), call (a signed store-page API call: `call(user, "POST", "/app/api/tip", body, place)`), castAs,
-//   giveBeans, balance, alarm (fires Fishing.alarm), museumAlarm (fires Museum.alarm; w.museumAlarmAt is when it's set), dayKick, storage, env, the raw DOs (fishing, store, pet, museum)
-//   and their sqlite handles (f, s, p, m with `.db`), q(db, sql, ...args), and the users ANN BOB CAL DAN FAY GUS HAL IVY.
+//   giveBeans, balance, alarm (fires Fishing.alarm), museumAlarm (fires Museum.alarm; w.museumAlarmAt is when it's set), dayKick, storage, env, the raw DOs (fishing, store, pet, museum, garden)
+//   and their sqlite handles (f, s, p, m, g with `.db`), q(db, sql, ...args), and the users ANN BOB CAL DAN FAY GUS HAL IVY.
 //   `check(ok, label)` prints an ok / FAIL line and counts failures. `log(...)` prints only with FLOW_VERBOSE=1.
 //
 // THE FAKED CLOCK
@@ -70,6 +70,7 @@ const { Fishing } = await import(srcUrl("durable-objects/fishing.ts"));
 const { Store } = await import(srcUrl("durable-objects/store.ts"));
 const { Pet } = await import(srcUrl("durable-objects/pet.ts"));
 const { Museum } = await import(srcUrl("durable-objects/museum.ts"));
+const { Garden } = await import(srcUrl("durable-objects/garden.ts"));
 const { buildStorage } = await import(srcUrl("build-storage.ts"));
 const { handleStoreApi } = await import(srcUrl("webapp/api.ts"));
 const { signStoreLink } = await import(srcUrl("webapp/store-link.ts"));
@@ -104,7 +105,9 @@ export async function createWorld({ verbose: v } = {}) {
   const m = sqlOn();
   let museumAlarmAt = null;
   const museum = new Museum({ storage: { sql: m.sql, getAlarm: async () => museumAlarmAt, setAlarm: async (ms) => { museumAlarmAt = ms; }, deleteAlarm: async () => { museumAlarmAt = null; } } }, env);
-  Object.assign(env, { FISHING: ns(fishing), STORE: ns(store), PET: ns(pet), MUSEUM: ns(museum), CHAT_PAUSE: ns({ getFeatureOverrides: async () => overrides }) });
+  const g = sqlOn();
+  const garden = new Garden({ storage: { sql: g.sql, transactionSync: (fn) => { g.db.exec("BEGIN"); try { const r = fn(); g.db.exec("COMMIT"); return r; } catch (e) { g.db.exec("ROLLBACK"); throw e; } } } }, env);
+  Object.assign(env, { FISHING: ns(fishing), STORE: ns(store), PET: ns(pet), MUSEUM: ns(museum), GARDEN: ns(garden), CHAT_PAUSE: ns({ getFeatureOverrides: async () => overrides }) });
   const storage = buildStorage(env);
 
   const ANN = U(2, "Ann"), BOB = U(5, "Bob"), CAL = U(3, "Cal"), DAN = U(1, "Dan"), FAY = U(6, "Fay"), GUS = U(4, "Gus"), HAL = U(7, "Hal"), IVY = U(8, "Ivy");
@@ -194,7 +197,7 @@ export async function createWorld({ verbose: v } = {}) {
   };
 
   return {
-    CHAT, OWNER, TOKEN, RealDate, env, storage, fishing, store, pet, museum, f, s, p, m,
+    CHAT, OWNER, TOKEN, RealDate, env, storage, fishing, store, pet, museum, garden, f, s, p, m, g,
     ANN, BOB, CAL, DAN, FAY, GUS, HAL, IVY,
     posts, popups, flushPosts, log, check, q, timers, alarm, museumAlarm, giveBeans, balance, wardenOf, features, setPoaching, dayKick,
     sayFish, sayFish2, tapButton, tapReply, lastFish, sentIdOf, replyOf, call, castAs, wsum, catchRows, stashJson, stampCatches,
