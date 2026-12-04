@@ -465,7 +465,14 @@ const SPECIES_BANDS: { maxLb: number; species: SpeciesEntry[] }[] = [
   { maxLb: 1, species: [common("minnow", "🐟"), common("sunfish", "🐠"), common("perch", "🐟"), rare("goldfish", "🐠")] },
   {
     maxLb: 5,
-    species: [common("trout", "🐟"), common("bass", "🐟"), common("walleye", "🐟"), rare("blobfish", "🫠"), rare("goldfish", "🐠", 3)],
+    species: [
+      common("trout", "🐟"),
+      common("bass", "🐟"),
+      common("walleye", "🐟"),
+      common("flounder", "🐟"),
+      rare("blobfish", "🫠"),
+      rare("goldfish", "🐠", 3),
+    ],
   },
   { maxLb: 15, species: [common("salmon", "🐟"), common("catfish", "🐟"), common("carp", "🐟"), rare("koi", "🎏")] },
   { maxLb: 40, species: [common("pike", "🐟"), common("striped bass", "🐟"), common("mahi-mahi", "🐠"), rare("electric eel", "⚡")] },
@@ -487,14 +494,31 @@ const SPECIES_BANDS: { maxLb: number; species: SpeciesEntry[] }[] = [
   },
 ];
 
+// Flounder Day: every December 4 (the fishing day's date, so from sunrise), a tribute to a flounder researcher in the
+// chat (see FLOUNDER_HONOREE and FLOUNDER_NOTES). All day the store wants flounder (see Store.demandOn) and flounder bite BITE times as often
+// in their band (see speciesForWeight). Nothing in the chat says why.
+export const FLOUNDER_DAY = { MONTH_DAY: "12-04", SPECIES: "flounder", EMOJI: "🐟", BITE: 3 } as const;
+
+export function isFlounderDay(dayNumber: number): boolean {
+  return new Date(dayNumber * 86_400_000).toISOString().slice(5, 10) === FLOUNDER_DAY.MONTH_DAY;
+}
+
 // rareWeight scales the rare entries only, so commons and the megalodon keep their own weights; 1 keeps the odds as they were.
+// flounderDay multiplies the flounder's weight by FLOUNDER_DAY.BITE (the other weights stay as they are).
 export function speciesForWeight(
   weight: number,
   random: () => number = Math.random,
-  rareWeight = 1
+  rareWeight = 1,
+  flounderDay = false
 ): { species: string; emoji: string } {
   const band = SPECIES_BANDS.find((b) => weight < b.maxLb)!;
-  const options = rareWeight === 1 ? band.species : band.species.map((s) => (s.tier === "rare" ? { ...s, weight: s.weight * rareWeight } : s));
+  const options = band.species.map((s) =>
+    s.tier === "rare" && rareWeight !== 1
+      ? { ...s, weight: s.weight * rareWeight }
+      : flounderDay && s.name === FLOUNDER_DAY.SPECIES
+        ? { ...s, weight: s.weight * FLOUNDER_DAY.BITE }
+        : s
+  );
   const picked = weightedPick(options, random);
   return { species: picked.name, emoji: picked.emoji };
 }

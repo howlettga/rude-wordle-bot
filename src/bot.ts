@@ -23,8 +23,16 @@ export class RudeBot {
   private storage: StorageService;
   private featureLookups = new WeakMap<MyContext, Promise<FeatureFlags>>();
 
-  // publicUrl: this Worker's own address (the PUBLIC_URL var), for the store card's banner image.
-  constructor(token: string, botInfo: UserFromGetMe, storage: StorageService, ownerChatId?: number, publicUrl?: string) {
+  // publicUrl: this Worker's own address (the PUBLIC_URL var), for the store card's banner image. flounderHonoree: the
+  // FLOUNDER_HONOREE secret, for the flounder's field notes.
+  constructor(
+    token: string,
+    botInfo: UserFromGetMe,
+    storage: StorageService,
+    ownerChatId?: number,
+    publicUrl?: string,
+    flounderHonoree?: string
+  ) {
     this.bot = new Bot<MyContext>(token, { botInfo });
     this.ownerChatId = ownerChatId;
     this.storage = storage;
@@ -52,7 +60,7 @@ export class RudeBot {
     // never swallows a mention forward or a count.
     this.gate("wordle", new WordleGolfComposer(this.storage), /^wordle_/);
     this.gate("market", new StockMarketComposer(this.storage, ownerChatId), /^(buy|sell|delist|reset|option_\w+):/);
-    this.gate("fishing", new FishingComposer(this.storage, ownerChatId, (ctx) => this.features(ctx)));
+    this.gate("fishing", new FishingComposer(this.storage, ownerChatId, (ctx) => this.features(ctx), flounderHonoree));
     // The store card's Open store button (and the pet card's Pick a fish) needs the bot's username for its t.me link, and
     // a link signed with the token at the moment the card is posted or edited (see webapp/store-link.ts). The store card's
     // banner needs this Worker's URL.

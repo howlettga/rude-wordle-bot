@@ -2341,7 +2341,7 @@
       name: "Pond Life",
       reward: "Worms cost 🫘2 less",
       kind: "fish",
-      items: [["minnow", "🐟", "under 1 lb"], ["sunfish", "🐠", "under 1 lb"], ["perch", "🐟", "under 1 lb"], ["trout", "🐟", "1-5 lb"], ["bass", "🐟", "1-5 lb"], ["walleye", "🐟", "1-5 lb"]],
+      items: [["minnow", "🐟", "under 1 lb"], ["sunfish", "🐠", "under 1 lb"], ["perch", "🐟", "under 1 lb"], ["trout", "🐟", "1-5 lb"], ["bass", "🐟", "1-5 lb"], ["walleye", "🐟", "1-5 lb"], ["flounder", "🐟", "1-5 lb"]],
     },
     {
       id: "mid_water",

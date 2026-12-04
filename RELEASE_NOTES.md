@@ -1,5 +1,9 @@
 # Release Notes
 
+## Unreleased - Flounder
+
+- **Flounder.** A new fish in the 1-5 lb range. 🎓
+
 ## Unreleased - Museum rewards
 
 - **Big Game.** Finishing it makes rare fish turn up more often for the whole chat: about 1 catch in 7 instead of 1 in 10.
