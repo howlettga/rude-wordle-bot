@@ -65,7 +65,7 @@ import type {
   HonorRow,
   TrophyEntry,
 } from "./durable-objects/museum.js";
-import type { Garden, GardenView, ProduceUse } from "./durable-objects/garden.js";
+import type { Garden, GardenView, ProduceUse, CommunityView } from "./durable-objects/garden.js";
 import { easternMonthRange } from "./eastern-time.js";
 import type { FirstCatch, MuseumEvent } from "./awards.js";
 import type { CaseHolder, PerkKey } from "./collections.js";
@@ -1055,6 +1055,63 @@ export class StorageService {
   getTopGardener(chatId: number, month: string) {
     const { from, to } = easternMonthRange(month);
     return this.gardenStub(chatId).topGardener(Math.floor(from.getTime() / 1000), Math.floor(to.getTime() / 1000));
+  }
+
+  // Our Community Garden (see the Garden DO): one shared plot per chat. The caller posts and edits the card.
+  community(chatId: number, userId: number, firstName: string): Promise<CommunityView> {
+    return this.gardenStub(chatId).community(userId, firstName);
+  }
+
+  communityPlant(chatId: number, input: { userId: number; firstName: string; row: number; col: number; plant: string }) {
+    return this.gardenStub(chatId).communityPlant(input);
+  }
+
+  communityWater(chatId: number, input: { userId: number; firstName: string; tiles?: { row: number; col: number }[] }) {
+    return this.gardenStub(chatId).communityWater(input);
+  }
+
+  communityHarvest(chatId: number, input: { userId: number; firstName: string; row?: number; col?: number }) {
+    return this.gardenStub(chatId).communityHarvest(input);
+  }
+
+  communityPull(chatId: number, input: { userId: number; firstName: string; row: number; col: number }) {
+    return this.gardenStub(chatId).communityPull(input);
+  }
+
+  communityCompost(chatId: number, input: { userId: number; firstName: string; row: number; col: number; produceId: number; rotten: boolean }) {
+    return this.gardenStub(chatId).communityCompost(input);
+  }
+
+  setCommunityLine(chatId: number, line: string): Promise<void> {
+    return this.gardenStub(chatId).setCommunityLine(line);
+  }
+
+  // The garden's capped posts: trouble and a big crop (the weekly and plots posts aren't capped).
+  claimGardenPost(chatId: number, kind: "trouble" | "big_crop"): Promise<boolean> {
+    return this.gardenStub(chatId).claimPost(kind);
+  }
+
+  // The month's most soil built ("2026-10"), for the Gardener of the Month award.
+  getTopSoilBuilder(chatId: number, month: string) {
+    const { from, to } = easternMonthRange(month);
+    return this.gardenStub(chatId).topSoilBuilder(Math.floor(from.getTime() / 1000), Math.floor(to.getTime() / 1000));
+  }
+
+  getTopSoilBuilders(chatId: number, fromSec: number, toSec: number, n: number) {
+    return this.gardenStub(chatId).topSoilBuilders(fromSec, toSec, n);
+  }
+
+  // Whether personal plots are open (the community garden is at its biggest). The API also checks gardenPlotsOn.
+  getPersonalOpen(chatId: number): Promise<boolean> {
+    return this.gardenStub(chatId).personalOpen();
+  }
+
+  recordGardenCard(chatId: number, card: { messageId: number; threadId: number | null }): Promise<void> {
+    return this.gardenStub(chatId).recordGardenCard(card);
+  }
+
+  latestGardenCard(chatId: number): Promise<{ messageId: number; threadId: number | null } | null> {
+    return this.gardenStub(chatId).latestGardenCard();
   }
 
   private gardenStub(chatId: number) {

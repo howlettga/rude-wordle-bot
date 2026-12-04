@@ -8,11 +8,11 @@ export async function run(w) {
   const titlesOf = async (u) => (await museumJson(u)).trophies.filter((t) => t.title);
   const awardCount = () => q(m.db, `SELECT COUNT(*) AS n FROM awards`)[0].n;
 
-  log("== 1. Nobody holds anything: the four public titles show unearned and unclaimed ==");
+  log("== 1. Nobody holds anything: the five public titles show unearned and unclaimed ==");
   let t = await titlesOf(CAL);
   check(
-    JSON.stringify(t.map((x) => x.id)) === JSON.stringify(["title:most_decorated", "title:head_curator", "title:pets_favorite", "title:top_gardener"]),
-    `Cal sees the four public titles in order, no Most Wanted: ${t.map((x) => x.id)}`
+    JSON.stringify(t.map((x) => x.id)) === JSON.stringify(["title:most_decorated", "title:head_curator", "title:pets_favorite", "title:top_gardener", "title:garden_raccoon"]),
+    `Cal sees the five public titles in order, no Most Wanted: ${t.map((x) => x.id)}`
   );
   check(t.every((x) => !x.earned && x.takenBy === null && x.title === true && x.blurb), "all unearned, takenBy null, with blurbs");
   const first = (await museumJson(CAL)).trophies[0];
@@ -25,7 +25,7 @@ export async function run(w) {
   t = await titlesOf(ANN);
   const annCrown = t.find((x) => x.id === "title:most_decorated");
   check(annCrown.earned && annCrown.takenBy === null, "Ann holds 👑: earned, takenBy null");
-  check(t.length === 4 && !t.find((x) => x.id === "title:head_curator").earned, "her other three are shown unearned");
+  check(t.length === 5 && !t.find((x) => x.id === "title:head_curator").earned, "her other four are shown unearned");
   t = await titlesOf(CAL);
   const calCrown = t.find((x) => x.id === "title:most_decorated");
   check(!calCrown.earned && calCrown.takenBy === "Ann", `Cal sees 👑 held by Ann: ${calCrown.takenBy}`);

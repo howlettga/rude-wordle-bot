@@ -9,10 +9,12 @@
 //   POST /app/api/bottle { text, distance }  pay for a message in a bottle and throw it out to sea
 //   POST /app/api/fund { amount }  chip in to the pet fund (see docs/pet-fund-plan.md, package P)
 //   POST /app/api/donate { fishId } or { junkId } or { produceId }  give it to the museum (see docs/museum-plan.md)
-//   GET  /app/api/garden          the Garden place's data (plot, seeds shop, pantry), fetched the first time it opens
+//   GET  /app/api/garden          the Garden place's data (Our Garden, personal plot or null, seeds shop, pantry), fetched the first time it opens
 //   POST /app/api/garden/buy { plant, count } or { plot: true }  buy seeds, or the next plot size
 //   POST /app/api/garden/plant { idx, plant }  /water { idxs }  /harvest { idx }  /clear { idx }  /sell { produceId }  /share {}
 //        each answers { text, garden, trophies }, and the page redraws from that garden (see docs/garden-execution.md)
+//   POST /app/api/garden/community/plant { row, col, plant }  /water { tiles? }  /harvest { row, col }  /pull { row, col }
+//        /compost { row, col, produceId }  Our Garden's shared work, answering the same way (docs/community-garden-execution.md)
 //   POST /app/api/feed { produceId, petId }  feed a pantry item to a pet, like a fish
 //   POST /app/api/flair { awardId }  pin a trophy next to your name ({ awardId: null } unpins)
 //   POST /app/api/junk { junkId }  sell a piece of junk (once the museum's Junk Drawer is done)
@@ -65,13 +67,22 @@
 // Evidence room (both public, so a viewer without the market sees them too; 0 is their empty state, which hides them).
 // &mostwanted=1 holds the 🦹 Most Wanted title, which pins like any title. Lawless trophies pin too (a brag).
 // The Museum has three tabs (Trophies, Leaderboard, Collections); &mtab=leaderboard|collections opens on one.
-// The Garden (docs/garden-execution.md, package D): &place=garden opens on it, and &gtab=seeds|pantry on a tab. &garden=off hides it, as
-// with the garden switch off. &season=winter|spring|summer|fall picks the season (default winter, which is also what's in
-// season: out-of-season seeds can't be bought or planted), &plot=0..3 the plot tier (3x3 to 6x6), &seeds=0 starts with no seeds, &pantry=0 with an
-// empty pantry, and &garden=empty with a bare plot. The starting plot has a tile in each state (growing, ripe, thirsty,
-// wilted, dead, dormant); watering, planting, harvesting, clearing, buying, selling, feeding, donating and sharing all work
-// on it for real (a plant can't age in a mock session, so a new one stays at its first stage). &shared=1 starts with today's share used. Buying seeds
-// or plots follows &sale=1 too. The Harvest Basket collection in the museum fills by donating produce.
+// The Garden (docs/community-garden-execution.md, package 5): &place=garden opens on it (so does &origin=garden, as a link from the
+// 🌻 garden card does), and &gtab=community|seeds|pantry|plot on a tab. &garden=off hides it, as with the garden switch off.
+// Our Garden (the chat's shared plot) has tiles from several planters in every state and soil band, plants that belong to the
+// garden (🌍), a first-dibs window (Ann's lettuce, your own tomato), a regrowing apple ready to chop and drop, and a rotten
+// lettuce in the pantry to compost. &land=4|6|8 sets its size (default 6; 8 also opens personal plots, and your third plant puts you at the cap of 3), &plots=1 opens
+// 🏡 My plot at any size, and &can=0..3 sets how many waterings are in the shared can (default 2; each used one comes back
+// after 30 minutes, so &can=0 shows "the can is resting"). Planting, watering, harvesting, pulling and composting follow the
+// real rules (first dibs, the 3-plant cap, chop and drop only on an established plant, a wilted plant anyone can pull) and
+// answer with the contract's error codes; a mock plant never ages. The page never gets a soil number, only a band.
+// &season=winter|spring|summer|fall picks the season (default winter, which is also what's in season: out-of-season seeds
+// can't be bought or planted), &seeds=0 starts with no seeds, &pantry=0 with an empty pantry. My plot (&plots=1 or &land=8)
+// is the personal editor: &plot=0..3 the plot tier (3x3 to 6x6) and &garden=empty with a bare plot. Its starting plot has a
+// tile in each state (growing, ripe, thirsty, wilted, dead, dormant); watering, planting, harvesting, clearing, buying,
+// selling, feeding, donating and sharing all work on it for real. Without it the personal endpoints answer PLOTS_CLOSED.
+// &shared=1 starts with today's share used. Buying seeds or plots follows &sale=1 too. The Harvest Basket collection in the
+// museum fills by donating produce.
 // &origin=pet pretends the page was opened from a pet card's 🛒 Pick a fish button: it opens on the General Store, scrolled
 // to your fish. (From the /store card, the default, it opens at the top.)
 //
@@ -125,6 +136,7 @@
   // | { kind: "tip", id } (a tip line candidate's user id)
   let selected = null;
   let place = "store"; // a PLACES id; start() sets it from the link
+  let openedOnGarden = false; // a link from the garden card opens on the Garden once, then the player moves freely
   let bottleDistance = null; // the picked distance id for the bottle note; kept while something else is selected
   let busy = false;
   let noticeTimer = 0;
@@ -768,6 +780,10 @@
       if (place !== "garden" && gardenData) gardenStale = true; // a sale or feed elsewhere changes the pantry and the beans
       const [data] = await Promise.all([api("GET", "/app/api/state"), withMuseum ? loadMuseum() : null]);
       state = normalize(data);
+      if (!openedOnGarden) {
+        openedOnGarden = true;
+        if (state.openOn === "garden" && placeById("garden").visible(state)) place = "garden";
+      }
       mergeMuseum();
       wardenNotices = wardenNotices.concat(state.notices);
       render();
@@ -825,6 +841,8 @@
     return {
       // Which card the page was opened from: "pet" (a pet card's Pick a fish) or "store". Pet feeds and medicine show on that card.
       origin: data.origin === "pet" ? "pet" : "store",
+      // "garden" when the link came from the 🌻 garden card: the page opens on the Garden place.
+      openOn: data.openOn === "garden" ? "garden" : null,
       firstName: typeof data.firstName === "string" ? data.firstName : "",
       balance: typeof data.balance === "number" ? data.balance : 0,
       fishing: data.fishing === true,
@@ -1537,6 +1555,7 @@
     if (selected.kind === "item") return "item:" + selected.id;
     if (selected.kind === "tip") return "tip:" + selected.id;
     if (selected.kind === "gplot") return "gplot";
+    if (selected.kind === "cplot") return "cplot";
     if (selected.kind === "plot") return "plot:" + selected.how;
     if (selected.kind === "seed") return "seed:" + selected.plant;
     if (selected.kind === "produce") return "produce:" + selected.id;
@@ -1677,12 +1696,15 @@
     { id: "leaderboard", label: "🎣 Leaderboard", sections: [renderLeaderboard, renderRecords, renderBlotter, renderEvidence] },
     { id: "collections", label: "🏛️ Collections", sections: [renderCollections, renderJunk, renderGuide] },
   ];
-  // The Garden's tabs, the same way (renderPlot, renderSeeds and renderPantry are in the Garden section).
+  // The Garden's tabs, the same way (renderCommunity, renderSeeds, renderPantry and renderPlot are in the Garden section).
+  // 🏡 My plot is only there while personal plots are open (see gardenTabs).
   const GARDEN_TABS = [
-    { id: "plot", label: "🌱 Plot", sections: [renderPlot] },
+    { id: "community", label: "🌻 Our Garden", sections: [renderCommunity] },
     { id: "seeds", label: "🛒 Seeds", sections: [renderSeeds] },
     { id: "pantry", label: "🧺 Pantry", sections: [renderPantry] },
+    { id: "plot", label: "🏡 My plot", sections: [renderPlot] },
   ];
+  const gardenTabs = () => GARDEN_TABS.filter((t) => t.id !== "plot" || !!(gardenData && gardenData.personal));
   // The selected tab of each place that has tabs, kept for the session.
   const subTab = {
     museum: MOCK && MUSEUM_TABS.some((t) => t.id === params.get("mtab")) ? params.get("mtab") : MUSEUM_TABS[0].id,
@@ -2146,8 +2168,10 @@
         const item = gardenData.pantry.find((i) => i.id === selected.id);
         const pets = item && item.food > 0 ? state.pets : [];
         const donate = canDonateFish() ? [{ how: "donate", emoji: "🏛️", label: "Donate it" }] : [];
-        if (item && (pets.length > 0 || donate.length > 0)) {
-          target = { list: $("pantry"), key: "produce:" + selected.id, fallback: { how: "sell", emoji: "💰", label: "Sell it" }, extra: donate, pets };
+        // Rotten produce can feed Our Garden's soil instead of selling for a bean.
+        const compost = item && item.fresh === "rotten" ? [{ how: "compost", emoji: "🍂", label: "Compost it" }] : [];
+        if (item && (pets.length > 0 || donate.length > 0 || compost.length > 0)) {
+          target = { list: $("pantry"), key: "produce:" + selected.id, fallback: { how: "sell", emoji: "💰", label: "Sell it" }, extra: [...donate, ...compost], pets };
         }
       } else if (selected.kind === "stash" && place === "black_market" && state.blackMarket) {
         const fish = state.blackMarket.stash.find((f) => f.id === selected.id);
@@ -2270,10 +2294,12 @@
 
   // ---- The Garden ----
 
-  // The Garden place (docs/garden-plan.md, docs/garden-execution.md package D): three tabs. 🌱 Plot is a grid of tiles and a
-  // row of modes (plant, water, harvest, clear); tapping tiles picks them and Telegram's bottom button does the mode's action.
-  // 🛒 Seeds is the shop and 🧺 Pantry holds what's been picked. Its data (GET /app/api/garden) is fetched the first time it
-  // opens and kept; every garden POST answers with the whole garden again, so the page redraws from one response.
+  // The Garden place (docs/garden-plan.md, docs/community-garden-execution.md package 5): four tabs. 🌻 Our Garden is the chat's
+  // shared plot, a grid of tiles and a row of modes (plant, water, harvest, pull, compost); tapping tiles picks them and
+  // Telegram's bottom button does the mode's action. 🛒 Seeds is the shop, 🧺 Pantry holds what's been picked, and 🏡 My plot is
+  // the personal editor (plant, water, harvest, clear), there only while personal plots are open. Its data (GET /app/api/garden)
+  // is fetched the first time it opens and kept; every garden POST answers with the whole garden again, so the page redraws
+  // from one response. The server sends the words (moods, status lines, errors); the page only has static labels.
   const SEASON_LABELS = { winter: "❄️ Winter", spring: "🌸 Spring", summer: "☀️ Summer", fall: "🍂 Fall" };
   const TILE_STATES = new Set(["growing", "thirsty", "wilted", "dead", "ripe", "dormant"]);
   // A tile's corner mark by state; growing and dead have none (the emoji says it).
@@ -2285,7 +2311,23 @@
     harvest: "Tap a ripe ✨ plant, then press the button.",
     clear: "Tap a tile to clear, then press the button.",
   };
-  const GARDEN_SELECTIONS = new Set(["gplot", "plot", "seed", "produce"]);
+  // Our Garden's modes, in the same words. The soil band is the tile's colour: near-black loam down to grey sand.
+  const COMMUNITY_MODES = {
+    plant: "Pick a seed, then tap an empty tile. An established plant can be chopped and dropped to feed the soil.",
+    water: "Tap the thirsty plants (up to what's in the can), then press the button.",
+    harvest: "Tap a ripe ✨ plant you can pick, then press the button.",
+    pull: "Tap a plant to pull. Your own, or any that has wilted.",
+    compost: "Pick something rotten from your pantry, then tap a tile to feed.",
+  };
+  const SOIL_WORDS = { rich: "rich soil", good: "good soil", neutral: "ordinary soil", tired: "tired soil", depleted: "worn-out soil" };
+  const SOIL_COLORS = {
+    rich: "hsl(22 34% 13%)",
+    good: "hsl(24 36% 23%)",
+    neutral: "hsl(27 34% 34%)",
+    tired: "hsl(34 40% 56%)",
+    depleted: "hsl(46 9% 67%)",
+  };
+  const GARDEN_SELECTIONS = new Set(["gplot", "cplot", "plot", "seed", "produce"]);
   // Mirrors GARDEN_CONFIG.SEED_MAX_HELD (the page can't import server code); the server has the final say.
   const SEED_MAX_HELD = 20;
 
@@ -2297,12 +2339,21 @@
   let gardenSeed = null; // the plant id picked in the seed tray
   const gardenPicks = new Set(); // the picked tile indexes (one for plant, harvest and clear; any number for water)
   let gardenClearOk = -1; // the index of a living plant the player has confirmed clearing
+  // Our Garden: the mode, the picked tiles ("row,col"), the tile whose second press is confirmed (chop and drop, pull), the
+  // tile last tapped (its detail line), the pantry item picked to compost, and "water the thirstiest" instead of tiles.
+  let cMode = "plant";
+  const cPicks = new Set();
+  let cConfirm = null;
+  let cLook = null;
+  let compostItem = null;
+  let cThirstiest = false;
   let seedCount = 1; // how many seeds the bottom button buys
   // After watering: tile index -> its soil colour before, so the tile can fade to the new one; cleared once it has played.
   const waterFrom = new Map();
 
   const gardenLoaded = () => !!gardenData;
-  const tileAt = (idx) => (gardenData ? gardenData.tiles.find((t) => t.idx === idx) || null : null);
+  const tileAt = (idx) => (gardenData && gardenData.personal ? gardenData.personal.tiles.find((t) => t.idx === idx) || null : null);
+  const cTileAt = (key) => (gardenData ? gardenData.community.tiles.find((t) => t.key === key) || null : null);
   const needsWater = (t) => t.state === "thirsty" || t.state === "wilted";
 
   // Fetches the Garden's data (never throws: a failure is gardenLoad "error", shown with a retry).
@@ -2325,32 +2376,91 @@
     }
   }
 
+  const SOIL_BANDS = new Set(Object.keys(SOIL_WORDS));
+
+  // Our Garden's block of GET /app/api/garden. Soil arrives as a band and stays one: there's no number to read.
+  function normalizeCommunity(c) {
+    if (!c || typeof c !== "object" || typeof c.size !== "number") return null;
+    const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
+    const unit = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+    const count = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+    const when = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+    const str = (value) => (typeof value === "string" ? value : "");
+    const can = c.can && typeof c.can === "object" ? c.can : {};
+    const counts = c.counts && typeof c.counts === "object" ? c.counts : {};
+    return {
+      size: Math.min(8, Math.max(1, Math.floor(c.size))),
+      moodLine: str(c.moodLine),
+      statusLine: str(c.statusLine),
+      lastLine: str(c.lastLine),
+      counts: { thirsty: count(counts.thirsty), ripe: count(counts.ripe), wilting: count(counts.wilting), dead: count(counts.dead) },
+      can: { available: count(can.available), size: count(can.size) || 3, nextAt: when(can.nextAt) },
+      myPlants: count(c.myPlants),
+      maxPlants: count(c.maxPlants) || 3,
+      tiles: list(c.tiles)
+        .filter((t) => Number.isInteger(t.row) && Number.isInteger(t.col))
+        .map((t) => {
+          const plant = str(t.plant);
+          return {
+            key: t.row + "," + t.col,
+            row: t.row,
+            col: t.col,
+            plant,
+            name: str(t.name) || plant || "Plant",
+            emoji: plant ? str(t.emoji) || "🌱" : "",
+            state: plant ? (TILE_STATES.has(t.state) ? t.state : "growing") : "empty",
+            moisture: unit(t.moisture),
+            progress: unit(t.progress),
+            soil: SOIL_BANDS.has(t.soil) ? t.soil : "neutral",
+            planterId: typeof t.planterId === "number" ? t.planterId : null,
+            planterName: str(t.planterName),
+            garden: t.garden === true,
+            graceEndsAt: when(t.graceEndsAt),
+            establishedAt: when(t.establishedAt),
+            canHarvest: t.canHarvest === true,
+            canPull: t.canPull === true,
+            canPlantOver: t.canPlantOver === true,
+          };
+        }),
+    };
+  }
+
   function normalizeGarden(data) {
-    if (!data || typeof data !== "object" || typeof data.size !== "number") return null;
+    if (!data || typeof data !== "object") return null;
+    const community = normalizeCommunity(data.community);
+    if (!community) return null;
     const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
     const unit = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
     const text = (value, fallback) => (typeof value === "string" && value ? value : fallback);
-    const next = data.nextPlot && typeof data.nextPlot.size === "number" && typeof data.nextPlot.price === "number" ? data.nextPlot : null;
+    // The personal plot, only while personal plots are open (the server sends null otherwise).
+    const mine = data.personal && typeof data.personal === "object" && typeof data.personal.size === "number" ? data.personal : null;
+    const next = mine && mine.nextPlot && typeof mine.nextPlot.size === "number" && typeof mine.nextPlot.price === "number" ? mine.nextPlot : null;
     return {
-      tier: typeof data.tier === "number" ? data.tier : 0,
-      size: Math.min(8, Math.max(1, Math.floor(data.size))),
-      nextPlot: next ? { size: next.size, price: next.price, fullPrice: fullPriceOf(next) } : null,
+      community,
+      plotsOpen: data.plotsOpen === true,
+      personal: mine
+        ? {
+            tier: typeof mine.tier === "number" ? mine.tier : 0,
+            size: Math.min(8, Math.max(1, Math.floor(mine.size))),
+            nextPlot: next ? { size: next.size, price: next.price, fullPrice: fullPriceOf(next) } : null,
+            canShare: mine.canShare === true,
+            tiles: list(mine.tiles)
+              .filter((t) => Number.isInteger(t.idx))
+              .map((t) => ({
+                idx: t.idx,
+                plant: text(t.plant, ""),
+                name: text(t.name, text(t.plant, "Plant")),
+                emoji: text(t.emoji, "🌱"),
+                state: TILE_STATES.has(t.state) ? t.state : "growing",
+                stage: typeof t.stage === "number" ? t.stage : 0,
+                moisture: unit(t.moisture),
+                progress: unit(t.progress),
+              })),
+          }
+        : null,
       season: SEASON_LABELS[data.season] ? data.season : "winter",
       onSale: data.onSale === true,
-      canShare: data.canShare === true,
       balance: typeof data.balance === "number" ? data.balance : 0,
-      tiles: list(data.tiles)
-        .filter((t) => Number.isInteger(t.idx))
-        .map((t) => ({
-          idx: t.idx,
-          plant: text(t.plant, ""),
-          name: text(t.name, text(t.plant, "Plant")),
-          emoji: text(t.emoji, "🌱"),
-          state: TILE_STATES.has(t.state) ? t.state : "growing",
-          stage: typeof t.stage === "number" ? t.stage : 0,
-          moisture: unit(t.moisture),
-          progress: unit(t.progress),
-        })),
       seeds: list(data.seeds)
         .filter((s) => typeof s.plant === "string" && typeof s.count === "number" && s.count > 0)
         .map((s) => ({ plant: s.plant, name: text(s.name, s.plant), emoji: text(s.emoji, "🌱"), count: s.count })),
@@ -2401,8 +2511,9 @@
     if (!loaded) return;
     $("garden-balance").textContent = beans(state.balance);
     $("garden-season").textContent = SEASON_LABELS[gardenData.season];
-    $("garden-size").textContent = gardenData.size + "×" + gardenData.size + " plot";
-    renderTabbedPlace("garden", GARDEN_TABS);
+    $("garden-size").textContent = "Our garden " + gardenData.community.size + "×" + gardenData.community.size;
+    for (const t of GARDEN_TABS) $("garden-tab-" + t.id).hidden = true;
+    renderTabbedPlace("garden", gardenTabs());
   }
 
   // The soil behind a tile is its moisture meter: dark brown just watered, lighter as it dries, pale tan when thirsty, grey
@@ -2417,7 +2528,8 @@
   }
 
   function renderPlot() {
-    const g = gardenData;
+    const g = gardenData.personal;
+    if (!g) return;
     const thirsty = g.tiles.filter(needsWater).length;
     $("plot-thirst").textContent = thirsty ? "· " + (thirsty === 1 ? "1 needs water" : thirsty + " need water") : "";
     const grid = $("plot");
@@ -2430,10 +2542,10 @@
     // The tray of held seeds, only while planting.
     const tray = $("garden-tray");
     tray.hidden = gardenMode !== "plant";
-    if (gardenSeed && !g.seeds.some((s) => s.plant === gardenSeed)) gardenSeed = null;
+    if (gardenSeed && !gardenData.seeds.some((s) => s.plant === gardenSeed)) gardenSeed = null;
     tray.replaceChildren(
-      ...(g.seeds.length
-        ? g.seeds.map((seed) => {
+      ...(gardenData.seeds.length
+        ? gardenData.seeds.map((seed) => {
             const chip = el("button", "chip seed-chip");
             chip.type = "button";
             chip.dataset.plant = seed.plant;
@@ -2474,6 +2586,338 @@
     $("garden-plot-rows").replaceChildren(...rows);
   }
 
+  // ---- Our Garden (the chat's shared plot) ----
+
+  // "3:00pm", from epoch seconds.
+  function clockTime(sec) {
+    return new Date(sec * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/, (_, half) => half.toLowerCase() + "m");
+  }
+
+  const minutesUntil = (sec) => Math.max(1, Math.ceil((sec * 1000 - Date.now()) / 60000));
+  const inGrace = (t) => t.graceEndsAt !== null && t.graceEndsAt * 1000 > Date.now();
+  const rottenItems = () => (gardenLoaded() ? gardenData.pantry.filter((i) => i.fresh === "rotten") : []);
+
+  // "Ann's carrot", or "the garden's carrot" for a plant that belongs to the garden.
+  function ownedName(t) {
+    const who = t.garden || !t.planterName ? "the garden's" : t.planterName + "'s";
+    return who + " " + t.name.toLowerCase();
+  }
+
+  // The tapped tile's line: "Ann's tomato · ripe · Ann has first dibs until 3:00pm · rich soil", or "empty · tired soil".
+  function cTileWords(t) {
+    if (t.state === "empty") return "Empty · " + SOIL_WORDS[t.soil];
+    const parts = [capitalize(ownedName(t)), TILE_WORDS[t.state]];
+    if (t.state === "ripe" && !t.garden && inGrace(t)) {
+      parts.push(t.canHarvest ? "you have first dibs until " + clockTime(t.graceEndsAt) : (t.planterName || "the planter") + " has first dibs until " + clockTime(t.graceEndsAt));
+    }
+    if (t.garden && t.planterName) parts.push("planted by " + t.planterName + ", now the garden's");
+    parts.push(SOIL_WORDS[t.soil]);
+    return parts.join(" · ");
+  }
+
+  // Whether a tile can be picked in the current mode (plant ignores the seed and compost the item: those are asked for by
+  // cProblem when it's tapped).
+  function cUsable(t) {
+    if (cMode === "plant") return t.state === "empty" || t.state === "dead" || t.canPlantOver;
+    if (cMode === "water") return needsWater(t);
+    if (cMode === "harvest") return t.canHarvest;
+    if (cMode === "pull") return t.canPull;
+    return true;
+  }
+
+  // Why a tapped tile can't be picked (in kind words), or null when it can.
+  function cProblem(t) {
+    const can = gardenData.community.can;
+    if (cMode === "plant") {
+      if (!cUsable(t)) return "Something is growing there, and it isn't ready to be planted over yet.";
+      if (!gardenSeed) return "Pick a seed first.";
+    } else if (cMode === "water") {
+      if (t.state === "empty") return "Nothing is planted there.";
+      if (t.state === "dead") return "That one is past saving. Plant something new there.";
+      if (!cUsable(t)) return "That one isn't thirsty, but thank you for checking. 🌼";
+      if (can.available <= 0) return "The watering can is resting. " + (can.nextAt ? "The next watering is back at " + clockTime(can.nextAt) + "." : "");
+      if (!cPicks.has(t.key) && cPicks.size >= can.available) return "The can has " + plural(can.available, "watering") + " right now.";
+    } else if (cMode === "harvest") {
+      if (t.state === "empty") return "There's nothing to pick there.";
+      if (t.state === "ripe" && !t.canHarvest) return (t.planterName || "The planter") + " has first dibs" + (t.graceEndsAt ? " until " + clockTime(t.graceEndsAt) : "") + ". 🌻";
+      if (!cUsable(t)) return "Not ripe yet.";
+    } else if (cMode === "pull") {
+      if (t.state === "empty") return "That's already bare soil.";
+      if (!cUsable(t)) return (t.garden || !t.planterName ? "The garden" : t.planterName) + " looks after a healthy plant. If it wilts, anyone can pull it.";
+    } else if (compostItem === null) {
+      return "Pick something rotten from your pantry first.";
+    }
+    return null;
+  }
+
+  function renderCommunity() {
+    const c = gardenData.community;
+    // What was picked may have changed under us (a refresh): keep only what still exists.
+    for (const key of [...cPicks]) if (!cTileAt(key)) cPicks.delete(key);
+    if (cLook && !cTileAt(cLook)) cLook = null;
+    if (cConfirm && !cTileAt(cConfirm)) cConfirm = null;
+    if (compostItem !== null && !rottenItems().some((i) => i.id === compostItem)) compostItem = null;
+    const thirsty = c.counts.thirsty + c.counts.wilting;
+    $("c-thirst").textContent = thirsty ? "· " + (thirsty === 1 ? "1 needs water" : thirsty + " need water") : "";
+    $("c-mood").textContent = c.moodLine;
+    $("c-mood").hidden = !c.moodLine;
+    $("c-status").textContent = c.statusLine;
+    $("c-status").hidden = !c.statusLine;
+    $("c-plants").textContent = "Your plants: " + c.myPlants + " of " + c.maxPlants;
+    $("c-can").textContent = "🪣 ×" + c.can.available + (c.can.nextAt ? " · next back at " + clockTime(c.can.nextAt) : "");
+    const grid = $("c-plot");
+    grid.style.setProperty("--size", String(c.size));
+    grid.className = "plot community mode-" + cMode;
+    const byKey = new Map(c.tiles.map((t) => [t.key, t]));
+    const nodes = [];
+    for (let row = 0; row < c.size; row++) {
+      for (let col = 0; col < c.size; col++) {
+        const t = byKey.get(row + "," + col);
+        if (t) nodes.push(communityTile(t));
+      }
+    }
+    grid.replaceChildren(...nodes);
+    // The tray: held seeds to plant, or the rotten pantry items to compost.
+    const tray = $("c-tray");
+    tray.hidden = cMode !== "plant" && cMode !== "compost";
+    if (gardenSeed && !gardenData.seeds.some((s) => s.plant === gardenSeed)) gardenSeed = null;
+    if (cMode === "plant") {
+      tray.replaceChildren(
+        ...(gardenData.seeds.length
+          ? gardenData.seeds.map((seed) => {
+              const chip = el("button", "chip seed-chip");
+              chip.type = "button";
+              chip.dataset.plant = seed.plant;
+              chip.setAttribute("aria-pressed", "false");
+              chip.append(el("span", "chip-emoji", seed.emoji), el("span", "chip-label", seed.name + " ×" + seed.count));
+              chip.addEventListener("click", () => pickSeed(seed.plant));
+              return chip;
+            })
+          : [el("p", "tray-empty", "No seeds. Buy some in 🛒 Seeds.")])
+      );
+    } else if (cMode === "compost") {
+      const rotten = rottenItems();
+      tray.replaceChildren(
+        ...(rotten.length
+          ? rotten.map((item) => {
+              const chip = el("button", "chip seed-chip");
+              chip.type = "button";
+              chip.dataset.compost = String(item.id);
+              chip.setAttribute("aria-pressed", "false");
+              chip.append(el("span", "chip-emoji", item.emoji), el("span", "chip-label", item.name));
+              chip.addEventListener("click", () => pickCompost(item.id));
+              return chip;
+            })
+          : [el("p", "tray-empty", "Nothing rotten in your pantry. Produce that has gone off can feed the soil here.")])
+      );
+    }
+    renderCommunityNotes();
+    $("c-personal-note").hidden = !!gardenData.personal || gardenData.plotsOpen;
+  }
+
+  // The line under the grid (the tapped tile), the mode's hint, and "Water the thirstiest".
+  function renderCommunityNotes() {
+    const c = gardenData.community;
+    const look = cLook ? cTileAt(cLook) : null;
+    $("c-detail").textContent = look ? cTileWords(look) : "";
+    $("c-detail").hidden = !look;
+    let hint = COMMUNITY_MODES[cMode];
+    if (cMode === "water" && c.can.available <= 0) {
+      hint = "The watering can is resting." + (c.can.nextAt ? " The next watering is back at " + clockTime(c.can.nextAt) + " (in " + minutesUntil(c.can.nextAt) + " min)." : "");
+    } else if (cMode === "water" && c.counts.thirsty + c.counts.wilting === 0) {
+      hint = "Nothing is thirsty right now. Thank you for looking after it. 🌼";
+    }
+    $("c-hint").textContent = hint;
+    $("c-thirstiest").hidden = !(cMode === "water" && c.can.available > 0 && c.counts.thirsty + c.counts.wilting > 0);
+  }
+
+  function communityTile(t) {
+    const node = el("button", "plot-tile " + t.state);
+    node.type = "button";
+    node.dataset.cell = t.key;
+    node.setAttribute("aria-pressed", "false");
+    node.setAttribute("aria-label", cTileWords(t));
+    node.style.setProperty("--soil", SOIL_COLORS[t.soil]);
+    if (cMode !== "compost" && !cUsable(t)) node.classList.add("off");
+    node.append(el("span", "plot-emoji", t.emoji));
+    if (TILE_BADGES[t.state]) node.append(el("span", "plot-badge", TILE_BADGES[t.state]));
+    if (t.garden && t.state !== "empty" && t.state !== "dead") node.append(el("span", "plot-badge own", "🌍"));
+    if (t.state !== "empty" && t.state !== "dead") {
+      const bar = el("span", "plot-water");
+      const fill = el("i");
+      fill.style.width = Math.round(t.moisture * 100) + "%";
+      bar.append(fill);
+      node.append(bar);
+    }
+    node.addEventListener("click", () => cTap(t.key));
+    return node;
+  }
+
+  function pickCMode(mode) {
+    if (busy || mode === cMode) return;
+    cMode = mode;
+    cPicks.clear();
+    cConfirm = null;
+    cThirstiest = false;
+    if (selected && selected.kind === "cplot") selected = null;
+    haptic("select");
+    render();
+  }
+
+  function pickCompost(id) {
+    if (busy) return;
+    compostItem = compostItem === id ? null : id;
+    cConfirm = null;
+    haptic("select");
+    markSelection();
+    updateBottom();
+  }
+
+  // Tapping a tile shows its line, and picks it when the mode can use it (or says why not, kindly).
+  function cTap(key) {
+    if (busy || !gardenLoaded()) return;
+    const t = cTileAt(key);
+    if (!t) return;
+    cLook = key;
+    const problem = cProblem(t);
+    if (problem) {
+      renderCommunityNotes();
+      showNotice(problem, false);
+      return;
+    }
+    cThirstiest = false;
+    cConfirm = null;
+    if (cMode === "water") {
+      if (cPicks.has(key)) cPicks.delete(key);
+      else cPicks.add(key);
+    } else if (cPicks.has(key)) {
+      cPicks.clear();
+    } else {
+      cPicks.clear();
+      cPicks.add(key);
+    }
+    selected = cPicks.size ? { kind: "cplot" } : null;
+    renderCommunityNotes();
+    haptic("select");
+    markSelection();
+    updateBottom();
+  }
+
+  // "Water the thirstiest": the server picks the plants (what's in the can, thirstiest first), so no tiles are sent.
+  function pickThirstiest() {
+    if (busy || !gardenLoaded()) return;
+    cPicks.clear();
+    cConfirm = null;
+    cThirstiest = !cThirstiest;
+    selected = cThirstiest ? { kind: "cplot" } : null;
+    haptic("select");
+    markSelection();
+    updateBottom();
+  }
+
+  // The bottom button for Our Garden's picks. A living plant (chop and drop, pull) takes a second press.
+  function communityAction(done) {
+    const g = gardenData;
+    const c = g.community;
+    const base = { clear: true, after: gardenAfter };
+    if (cMode === "water") {
+      if (c.can.available <= 0) return { label: "The can is resting", active: false };
+      if (cThirstiest) {
+        return {
+          ...base,
+          label: "Water the thirstiest",
+          active: true,
+          path: "/app/api/garden/community/water",
+          body: {},
+          done: (result) => done(result, "💧 Thank you for watering!"),
+        };
+      }
+      const tiles = [...cPicks].map(cTileAt).filter((t) => t && needsWater(t));
+      if (!tiles.length) return null;
+      if (tiles.length > c.can.available) return { label: "The can has " + plural(c.can.available, "watering"), active: false };
+      return {
+        ...base,
+        label: "Water " + tiles.length,
+        active: true,
+        path: "/app/api/garden/community/water",
+        body: { tiles: tiles.map((t) => ({ row: t.row, col: t.col })) },
+        done: (result) => done(result, "💧 Thank you for watering!"),
+      };
+    }
+    const t = [...cPicks].map(cTileAt).filter(Boolean)[0];
+    if (!t) return null;
+    const cell = { row: t.row, col: t.col };
+    const living = t.state !== "empty" && t.state !== "dead";
+    if (cMode === "plant") {
+      const seed = g.seeds.find((s) => s.plant === gardenSeed);
+      if (!seed) return { label: "Pick a seed first", active: false };
+      if (!cUsable(t)) return null;
+      const request = {
+        ...base,
+        path: "/app/api/garden/community/plant",
+        body: { ...cell, plant: seed.plant },
+        done: (result) => done(result, "🌱 Thank you for planting!"),
+      };
+      if (living && cConfirm !== t.key) {
+        return {
+          label: "Plant " + seed.emoji + " " + seed.name + " over " + ownedName(t),
+          active: true,
+          confirm() {
+            cConfirm = t.key;
+            haptic("select");
+            showNotice("Chop and drop " + ownedName(t) + "? It'll feed the soil.", false);
+            updateBottom();
+          },
+        };
+      }
+      return { ...request, label: living ? "Tap again to chop and drop, then plant " + seed.emoji : "Plant " + seed.emoji + " " + seed.name, active: true };
+    }
+    if (cMode === "harvest") {
+      if (!t.canHarvest) return { label: "Not yours to pick yet", active: false };
+      return {
+        ...base,
+        label: "Harvest " + t.emoji + " " + ownedName(t),
+        active: true,
+        path: "/app/api/garden/community/harvest",
+        body: cell,
+        done: (result) => done(result, "🧺 Thank you for harvesting!"),
+      };
+    }
+    if (cMode === "pull") {
+      if (!t.canPull) return { label: "That's not yours to pull", active: false };
+      const request = {
+        ...base,
+        path: "/app/api/garden/community/pull",
+        body: cell,
+        done: (result) => done(result, "🧹 Pulled it."),
+      };
+      if (living && cConfirm !== t.key) {
+        return {
+          label: "Pull " + t.emoji + " " + ownedName(t) + " (it's alive)",
+          active: true,
+          confirm() {
+            cConfirm = t.key;
+            haptic("select");
+            showNotice("Pulling a living plant disturbs the soil.", false);
+            updateBottom();
+          },
+        };
+      }
+      return { ...request, label: living ? "Tap again to pull it for good" : "Pull " + t.emoji + " " + ownedName(t), active: true };
+    }
+    // Compost: the picked rotten piece goes onto the tile.
+    const item = rottenItems().find((i) => i.id === compostItem);
+    if (!item) return { label: "Pick something rotten first", active: false };
+    return {
+      ...base,
+      label: "Compost " + item.emoji + " " + item.name + " here",
+      active: true,
+      path: "/app/api/garden/community/compost",
+      body: { ...cell, produceId: item.id },
+      done: (result) => done(result, "🍂 Thank you for feeding the soil!"),
+    };
+  }
+
   function plotTile(idx, t) {
     const node = el("button", "plot-tile " + (t ? t.state : "empty"));
     node.type = "button";
@@ -2505,11 +2949,27 @@
       gardenPicks.clear();
       gardenClearOk = -1;
     }
+    if (!selected || selected.kind !== "cplot") {
+      cPicks.clear();
+      cConfirm = null;
+      cThirstiest = false;
+    }
     for (const node of document.querySelectorAll(".plot-tile")) {
-      const on = gardenPicks.has(Number(node.dataset.idx));
+      const on = node.dataset.cell ? cPicks.has(node.dataset.cell) : gardenPicks.has(Number(node.dataset.idx));
       node.classList.toggle("selected", on);
       node.setAttribute("aria-pressed", on ? "true" : "false");
     }
+    for (const chip of document.querySelectorAll(".chip[data-cmode]")) {
+      const on = chip.dataset.cmode === cMode;
+      chip.classList.toggle("selected", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    for (const chip of document.querySelectorAll(".chip[data-compost]")) {
+      const on = Number(chip.dataset.compost) === compostItem;
+      chip.classList.toggle("selected", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    $("c-thirstiest").setAttribute("aria-pressed", cThirstiest ? "true" : "false");
     for (const chip of document.querySelectorAll(".chip[data-mode]")) {
       const on = chip.dataset.mode === gardenMode;
       chip.classList.toggle("selected", on);
@@ -2586,9 +3046,9 @@
   }
 
   function pickAllThirsty() {
-    if (busy || !gardenLoaded()) return;
+    if (busy || !gardenLoaded() || !gardenData.personal) return;
     gardenPicks.clear();
-    for (const t of gardenData.tiles) if (needsWater(t)) gardenPicks.add(t.idx);
+    for (const t of gardenData.personal.tiles) if (needsWater(t)) gardenPicks.add(t.idx);
     selected = gardenPicks.size ? { kind: "gplot" } : null;
     haptic("select");
     markSelection();
@@ -2612,6 +3072,9 @@
     }
     gardenPicks.clear();
     gardenClearOk = -1;
+    cPicks.clear();
+    cConfirm = null;
+    cThirstiest = false;
   }
 
   // The bottom button for whatever the Garden has selected: a plot action, the next plot or a share, seeds, or produce.
@@ -2619,6 +3082,8 @@
     if (!gardenLoaded()) return null;
     const g = gardenData;
     const done = (result, fallback) => (typeof result.text === "string" && result.text ? result.text : fallback);
+    if (selected.kind === "cplot") return communityAction(done);
+    if ((selected.kind === "gplot" || selected.kind === "plot") && !g.personal) return null;
     if (selected.kind === "gplot") {
       const idxs = [...gardenPicks];
       const tiles = idxs.map(tileAt).filter(Boolean);
@@ -2692,8 +3157,9 @@
       return { ...request, label: alive ? "Tap again to clear " + t.name + " for good" : "Clear " + what, active: true };
     }
     if (selected.kind === "plot") {
+      const mine = g.personal;
       if (selected.how === "share") {
-        if (!g.canShare) return { label: "Already shared today", active: false };
+        if (!mine.canShare) return { label: "Already shared today", active: false };
         return {
           label: "Share your garden to the chat",
           active: true,
@@ -2704,7 +3170,7 @@
           done: (result) => done(result, "📣 Shared your garden."),
         };
       }
-      const next = g.nextPlot;
+      const next = mine.nextPlot;
       if (!next) return { label: "Your plot is as big as it gets", active: false };
       if (state.balance < next.price) return { label: "Not enough beans", active: false };
       return {
@@ -2752,6 +3218,23 @@
     }
     if (selected.how === "donate" && canDonateFish()) {
       return { ...donateAction(what, { produceId: item.id }), after: () => (gardenStale = true) };
+    }
+    // Compost: on to Our Garden in compost mode with this piece picked, where a tile takes it.
+    if (selected.how === "compost" && item.fresh === "rotten") {
+      return {
+        label: "Compost " + what + " in Our Garden",
+        active: true,
+        confirm() {
+          subTab.garden = "community";
+          cMode = "compost";
+          compostItem = item.id;
+          cPicks.clear();
+          selected = null;
+          haptic("select");
+          render();
+          window.scrollTo(0, 0);
+        },
+      };
     }
     return {
       label: "Sell " + what + " for " + beans(item.price),
@@ -3308,7 +3791,127 @@
           ],
       nextId: 100,
       shared: params.get("shared") === "1",
+      plotsOpen: Number(params.get("land")) === 8 || params.get("plots") === "1",
+      community: mockCommunityStart(),
     };
+  }
+
+  // ---- Mock Our Garden ----
+
+  const MOCK_BANDS = ["depleted", "tired", "neutral", "good", "rich"];
+  const MOCK_BAND_SCORE = { rich: 85, good: 66, neutral: 50, tired: 33, depleted: 12 };
+  const mockBump = (band, by) => MOCK_BANDS[Math.min(MOCK_BANDS.length - 1, Math.max(0, MOCK_BANDS.indexOf(band) + by))];
+  const MOCK_MY_ID = 1;
+  const MOCK_CAN_SIZE = 3;
+  const MOCK_CAN_SECONDS = 30 * 60;
+  const MOCK_MAX_PLANTS = 3;
+  const MOCK_MOODS = {
+    thriving: "🌱 Our garden is thriving",
+    healthy: "🌿 Our garden is healthy",
+    needs_love: "🌾 Our garden could use some love",
+    struggling: "🥀 Our garden is struggling. A little care will bring it back",
+  };
+
+  // Our Garden's fixture: 8x8 cells (&land=4|6|8 shows the top-left 4, 6 or 8 square), several planters, every state and every
+  // soil band, plants that belong to the garden (🌍), a grace window (Ann's lettuce, and your own tomato) and one past it
+  // (Bob's carrot), and a can with &can=0..3 waterings in it (2 by default; the ones used come back after 30 minutes).
+  // Soil stays a band here, as on the server. A mock plant never ages.
+  function mockCommunityStart() {
+    const now = Math.floor(Date.now() / 1000);
+    const hour = 3600;
+    const land = Number(params.get("land"));
+    const ann = { planterId: 11, planterName: "Ann" };
+    const bob = { planterId: 12, planterName: "Bob" };
+    const me = { planterId: MOCK_MY_ID, planterName: "Galen" };
+    const wild = { planterId: null, planterName: "" };
+    const cells = {};
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) cells[row + "," + col] = mockEmptyCell(MOCK_BANDS[(row * 2 + col * 3 + 1) % 5]);
+    }
+    const put = (key, plant, state, moisture, progress, soil, owner, extra) => {
+      Object.assign(cells[key], { plant, state, moisture, progress, soil, graceEndsAt: null, established: false, garden: false, harvests: 0 }, owner, extra);
+    };
+    put("0,0", "carrot", "growing", 0.8, 0.5, "rich", ann);
+    put("0,1", "lettuce", "ripe", 0.35, 1, "good", ann, { graceEndsAt: now + 3 * hour });
+    put("0,2", "tomato", "ripe", 0.6, 1, "neutral", me, { graceEndsAt: now + 5 * hour });
+    put("0,3", "tulip", "thirsty", 0, 0.6, "tired", bob);
+    put("1,0", "rose", "wilted", 0, 0.5, "depleted", bob);
+    put("1,1", "daisy", "dead", 0, 0.3, "tired", ann);
+    put("1,2", "lettuce", "ripe", 0.5, 1, "rich", ann, { garden: true, established: true });
+    put("1,3", "herbs", "growing", 0.9, 0.3, "good", wild, { garden: true, established: true });
+    put("2,0", "broccoli", "growing", 1, 0.15, "neutral", me);
+    put("2,1", "tomato", "dormant", 0.5, 0.4, "good", ann);
+    put("2,2", "apple", "growing", 0.7, 0.6, "rich", bob, { established: true });
+    put("4,1", "carrot", "ripe", 0.4, 1, "tired", bob, { graceEndsAt: now - 2 * hour });
+    put("4,3", "potato", "thirsty", 0, 0.5, "neutral", bob);
+    put("6,6", "onion", "growing", 0.7, 0.4, "good", me);
+    put("5,2", "garlic", "growing", 0.8, 0.3, "good", wild, { garden: true, established: true });
+    cells["2,3"].soil = "tired";
+    cells["3,0"].soil = "depleted";
+    cells["3,1"].soil = "neutral";
+    cells["3,2"].soil = "good";
+    cells["3,3"].soil = "rich";
+    // The can: each use comes back 30 minutes after it was made.
+    const used = [now - 18 * 60, now - 5 * 60, now - 60].slice(0, MOCK_CAN_SIZE - mockCount("can", 2, MOCK_CAN_SIZE));
+    return { size: [4, 6, 8].includes(land) ? land : 6, cells, usedAt: used, lastLine: "Ann watered the garden. Thank you! 💧" };
+  }
+
+  function mockEmptyCell(soil) {
+    return { plant: null, state: "empty", moisture: 0, progress: 0, soil, planterId: null, planterName: "", garden: false, graceEndsAt: null, established: false, harvests: 0 };
+  }
+
+  function mockCanState(usedAt, now) {
+    const active = usedAt.filter((t) => t + MOCK_CAN_SECONDS > now);
+    return { available: MOCK_CAN_SIZE - active.length, size: MOCK_CAN_SIZE, nextAt: active.length ? Math.min(...active) + MOCK_CAN_SECONDS : null };
+  }
+
+  // A tile as the API sends it, from the viewer's side (they're user MOCK_MY_ID).
+  function mockCommunityTileView(row, col, cell, now) {
+    if (!cell.plant) {
+      return { row, col, plant: null, name: null, emoji: "🟫", state: "empty", stage: 0, moisture: 0, progress: 0, soil: cell.soil, planterId: null, planterName: null, garden: false, graceEndsAt: null, establishedAt: null, canHarvest: false, canPull: false, canPlantOver: false };
+    }
+    const view = mockTileView(0, cell);
+    delete view.idx;
+    const grace = !cell.garden && cell.graceEndsAt ? cell.graceEndsAt : null;
+    const mine = cell.planterId === MOCK_MY_ID;
+    const living = cell.state !== "dead";
+    return {
+      ...view,
+      row,
+      col,
+      soil: cell.soil,
+      planterId: cell.planterId,
+      planterName: cell.planterName || null,
+      garden: cell.garden,
+      graceEndsAt: grace,
+      establishedAt: cell.established ? now - 3 * 86400 : now + 4 * 86400,
+      canHarvest: cell.state === "ripe" && (cell.garden || mine || !grace || grace <= now),
+      canPull: mine || cell.state === "wilted" || cell.state === "dead",
+      canPlantOver: living && cell.established && !(grace && grace > now),
+    };
+  }
+
+  // The community block of GET /app/api/garden.
+  function mockCommunity() {
+    const cm = mock.garden.community;
+    const now = Math.floor(Date.now() / 1000);
+    const tiles = [];
+    for (let row = 0; row < cm.size; row++) {
+      for (let col = 0; col < cm.size; col++) tiles.push(mockCommunityTileView(row, col, cm.cells[row + "," + col], now));
+    }
+    const count = (state) => tiles.filter((t) => t.state === state).length;
+    const counts = { thirsty: count("thirsty"), ripe: count("ripe"), wilting: count("wilted"), dead: count("dead") };
+    const can = mockCanState(cm.usedAt, now);
+    const average = tiles.reduce((sum, t) => sum + MOCK_BAND_SCORE[t.soil], 0) / tiles.length;
+    const mood = average >= 62 ? "thriving" : average >= 50 ? "healthy" : average >= 38 ? "needs_love" : "struggling";
+    const parts = [];
+    if (counts.thirsty) parts.push("💧 " + counts.thirsty + " thirsty");
+    if (counts.ripe) parts.push("✨ " + counts.ripe + " ripe");
+    if (counts.wilting) parts.push("🥀 " + counts.wilting + " wilting");
+    if (!parts.length) parts.push("🌼 All is well");
+    if (can.available) parts.push("🪣 " + can.available + " in the can");
+    const mine = tiles.filter((t) => t.planterId === MOCK_MY_ID && !t.garden && t.state !== "dead").length;
+    return { size: cm.size, mood, moodLine: MOCK_MOODS[mood], statusLine: parts.join(" · "), tiles, counts, can, myPlants: mine, maxPlants: MOCK_MAX_PLANTS, lastLine: cm.lastLine };
   }
 
   // GET /app/api/garden, and what each garden POST answers as garden.
@@ -3318,13 +3921,19 @@
     const next = MOCK_PLOTS[g.tier + 1];
     return JSON.parse(
       JSON.stringify({
-        tier: g.tier,
-        size: plot.size,
-        nextPlot: next ? { size: next.size, ...mockPriceFields(next.price) } : null,
+        community: mockCommunity(),
+        personal: g.plotsOpen
+          ? {
+              tier: g.tier,
+              size: plot.size,
+              nextPlot: next ? { size: next.size, ...mockPriceFields(next.price) } : null,
+              canShare: !g.shared,
+              tiles: Object.keys(g.tiles).map((idx) => mockTileView(Number(idx), g.tiles[idx])),
+            }
+          : null,
+        plotsOpen: g.plotsOpen,
         season: g.season,
         onSale: !!MOCK_SALE,
-        canShare: !g.shared,
-        tiles: Object.keys(g.tiles).map((idx) => mockTileView(Number(idx), g.tiles[idx])),
         seeds: Object.keys(g.seeds)
           .filter((id) => g.seeds[id] > 0)
           .map((id) => ({ plant: id, name: mockPlant(id).name, emoji: mockPlant(id).stages[mockPlant(id).stages.length - 1], count: g.seeds[id] })),
@@ -3393,6 +4002,11 @@
     }
     if (method !== "POST" || !path.startsWith("/app/api/garden/")) return undefined;
     const action = path.slice("/app/api/garden/".length);
+    if (action.startsWith("community/")) return mockCommunityApi(action.slice("community/".length), body);
+    // Personal plots answer PLOTS_CLOSED until the community garden is at 8x8.
+    if (!g.plotsOpen && (["plant", "water", "harvest", "clear", "share"].includes(action) || (action === "buy" && body && body.plot === true))) {
+      fail(409, "PLOTS_CLOSED", "Personal plots open when Our Community Garden reaches 8×8.");
+    }
 
     if (action === "buy") {
       if (body && body.plot === true) {
@@ -3485,6 +4099,140 @@
       if (g.shared) fail(409, "TOO_SOON", "You already shared your garden today.");
       g.shared = true;
       return mockGardenReply("📣 Shared your garden with the chat.");
+    }
+    return undefined;
+  }
+
+  // The community POSTs, with the real rules and the contract's error codes (see docs/community-garden-execution.md).
+  function mockCommunityApi(action, body) {
+    const fail = (status, code, message) => {
+      throw new ApiError(status, code, message);
+    };
+    const g = mock.garden;
+    const cm = g.community;
+    const b = body || {};
+    const now = Math.floor(Date.now() / 1000);
+    const cellAt = (row, col) => (Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0 && row < cm.size && col < cm.size ? cm.cells[row + "," + col] : null);
+    const viewOf = (cell, row, col) => mockCommunityTileView(row, col, cell, now);
+    const reply = (text, line, trophies) => {
+      cm.lastLine = line;
+      return mockGardenReply(text, trophies);
+    };
+    const clear = (cell) => {
+      Object.assign(cell, mockEmptyCell(cell.soil));
+    };
+    const whose = (cell) => (cell.garden || !cell.planterName ? "the garden's" : cell.planterName + "'s") + " " + mockPlant(cell.plant).name.toLowerCase();
+    const me = mock.firstName;
+    const needsWater = (cell) => !!cell.plant && (cell.state === "thirsty" || cell.state === "wilted");
+
+    if (action === "plant") {
+      const cell = cellAt(b.row, b.col);
+      if (!cell) fail(409, "OFF_PLOT", "That's not part of our garden.");
+      const plant = mockPlant(b.plant);
+      if (!plant) fail(400, "BAD_REQUEST", "Pick a seed to plant.");
+      const view = viewOf(cell, b.row, b.col);
+      let chopped = null;
+      if (cell.plant && cell.state !== "dead") {
+        if (!cell.established) fail(409, "NOT_ESTABLISHED", "That plant is still settling in. Once it's established, anyone can plant over it. 🌱");
+        if (!view.canPlantOver) fail(409, "IN_GRACE", (cell.planterName || "The planter") + " still has first dibs on that plant. 🌻");
+        chopped = whose(cell);
+      }
+      if (!(g.seeds[plant.id] > 0)) fail(409, "NO_SEED", "You don't have any " + plant.name.toLowerCase() + " seeds.");
+      if (!mockInSeason(plant)) fail(409, "OUT_OF_SEASON", plant.name + " can't be planted this time of year.");
+      const mineNow = Object.keys(cm.cells).filter((key) => {
+        const other = cm.cells[key];
+        const [row, col] = key.split(",").map(Number);
+        return row < cm.size && col < cm.size && other !== cell && other.plant && other.planterId === MOCK_MY_ID && !other.garden && other.state !== "dead";
+      }).length;
+      if (mineNow >= MOCK_MAX_PLANTS) fail(409, "TOO_MANY_PLANTS", "You have " + MOCK_MAX_PLANTS + " plants growing already. Let them settle in, then plant more. 🌱");
+      g.seeds[plant.id] -= 1;
+      if (chopped) cell.soil = mockBump(cell.soil, 1);
+      Object.assign(cell, { plant: plant.id, state: "growing", moisture: 1, progress: 0, harvests: 0, planterId: MOCK_MY_ID, planterName: me, garden: false, graceEndsAt: null, established: false });
+      delete cell.mature;
+      const line = chopped ? me + " chopped and dropped " + chopped + ". It feeds the soil. 🌱" : me + " planted " + plant.name.toLowerCase() + ". Thank you! 🌱";
+      return reply(chopped ? "🌱 Chopped and dropped " + chopped + ", and planted " + plant.name.toLowerCase() + ". Thank you!" : "🌱 Planted " + plant.name.toLowerCase() + ". Thank you!", line, plant.holiday ? mockEarn("deck_the_halls") : []);
+    }
+
+    if (action === "water") {
+      const can = mockCanState(cm.usedAt, now);
+      if (can.available <= 0) fail(409, "CAN_RESTING", "The watering can is resting. The next watering is back in " + minutesUntil(can.nextAt) + " minutes. 💧");
+      let targets = [];
+      if (Array.isArray(b.tiles) && b.tiles.length) {
+        if (b.tiles.length > MOCK_CAN_SIZE) fail(400, "BAD_REQUEST", "The can holds " + MOCK_CAN_SIZE + " waterings.");
+        const seen = new Set();
+        for (const t of b.tiles) {
+          const cell = t ? cellAt(t.row, t.col) : null;
+          if (cell && needsWater(cell) && !seen.has(t.row + "," + t.col)) {
+            seen.add(t.row + "," + t.col);
+            targets.push(cell);
+          }
+        }
+      } else {
+        for (let row = 0; row < cm.size; row++) for (let col = 0; col < cm.size; col++) if (needsWater(cm.cells[row + "," + col])) targets.push(cm.cells[row + "," + col]);
+        targets.sort((a, c) => (a.state === "wilted" ? 0 : 1) - (c.state === "wilted" ? 0 : 1) || a.moisture - c.moisture);
+      }
+      if (!targets.length) fail(409, "NOTHING_THIRSTY", "Nothing is thirsty right now. Thank you for looking! 🌼");
+      targets = targets.slice(0, can.available);
+      for (const cell of targets) {
+        // A wilted plant loses a quarter of its growth; a thirsty one just wakes up.
+        if (cell.state === "wilted") cell.progress = Math.round(cell.progress * 75) / 100;
+        cell.state = "growing";
+        cell.moisture = 1;
+        cm.usedAt.push(now);
+      }
+      const others = targets.filter((cell) => cell.planterId !== MOCK_MY_ID).length;
+      return reply("💧 Thank you for watering " + plural(targets.length, "plant") + (others ? ", " + others + " of them your neighbours'" : "") + "!", me + " watered the garden. Thank you! 💧");
+    }
+
+    if (action === "harvest") {
+      const cell = cellAt(b.row, b.col);
+      if (!cell || !cell.plant) fail(409, "EMPTY", "There's nothing planted there.");
+      const plant = mockPlant(cell.plant);
+      if (cell.state !== "ripe" || !plant.harvest) fail(409, "NOT_RIPE", "That isn't ripe yet.");
+      const view = viewOf(cell, b.row, b.col);
+      if (!view.canHarvest) fail(409, "FIRST_DIBS", cell.planterName + " has first dibs until " + clockTime(cell.graceEndsAt) + ". 🌻");
+      const h = plant.harvest;
+      const count = h.min + Math.floor(Math.random() * (h.max - h.min + 1));
+      for (let n = 0; n < count; n++) g.pantry.push({ id: g.nextId++, plant: plant.id, band: "fresh" });
+      const from = cell.planterId !== MOCK_MY_ID && !cell.garden && cell.planterName ? cell.planterName : null;
+      const what = count + " " + h.produce + " " + plant.name.toLowerCase();
+      cell.harvests += 1;
+      if (h.regrow && cell.harvests < h.maxHarvests) {
+        cell.state = "growing";
+        cell.progress = (plant.grow - h.regrow) / plant.grow;
+        cell.graceEndsAt = null;
+      } else {
+        // A one-harvest plant clears its tile, and the soil pays for it.
+        cell.soil = mockBump(cell.soil, -1);
+        clear(cell);
+      }
+      return reply("🧺 Harvested " + what + (from ? " from " + from + "'s plant" : "") + ". Thank you!", me + " harvested " + what + ". 🧺", mockEarn("green_thumb"));
+    }
+
+    if (action === "pull") {
+      const cell = cellAt(b.row, b.col);
+      if (!cell || !cell.plant) fail(409, "EMPTY", "There's nothing planted there.");
+      const view = viewOf(cell, b.row, b.col);
+      if (!view.canPull) {
+        const owner = cell.planterId && !cell.garden ? cell.planterName : null;
+        fail(409, "NOT_ALLOWED", owner ? "Only " + owner + " can pull a healthy plant. If it wilts, anyone can. 🌱" : "A healthy plant stays put. If it wilts, anyone can pull it. 🌱");
+      }
+      const name = mockPlant(cell.plant).name.toLowerCase();
+      const living = cell.state !== "dead";
+      if (living) cell.soil = mockBump(cell.soil, -1);
+      clear(cell);
+      return reply(living ? "🧹 Pulled the " + name + ". The soil was disturbed." : "🧹 Cleared the " + name + ". Thank you!", me + " pulled a " + name + ". 🧹");
+    }
+
+    if (action === "compost") {
+      const cell = cellAt(b.row, b.col);
+      if (!cell) fail(409, "OFF_PLOT", "That's not part of our garden.");
+      const item = g.pantry.find((i) => i.id === b.produceId);
+      if (!item) fail(409, "GONE", "That's already gone.");
+      if (item.band !== "rotten") fail(409, "NOT_ROTTEN", "That hasn't gone off yet, so it's better eaten or sold. 🥕");
+      g.pantry.splice(g.pantry.indexOf(item), 1);
+      cell.soil = mockBump(cell.soil, 1);
+      return reply("🍂 Composted onto the soil. Thank you!", me + " composted something rotten. Thank you! 🍂");
     }
     return undefined;
   }
@@ -3653,6 +4401,7 @@
     return JSON.parse(
       JSON.stringify({
         origin: params.get("origin") === "pet" ? "pet" : "store",
+        openOn: params.get("origin") === "garden" ? "garden" : null,
         firstName: mock.firstName,
         balance: mock.balance,
         fishing: mock.fishing,
@@ -4139,6 +4888,8 @@
     for (const chip of document.querySelectorAll(".chip[data-mode]")) chip.addEventListener("click", () => pickMode(chip.dataset.mode));
     for (const chip of document.querySelectorAll(".chip[data-count]")) chip.addEventListener("click", () => pickSeedCount(Number(chip.dataset.count)));
     $("garden-all-thirsty").addEventListener("click", pickAllThirsty);
+    $("c-thirstiest").addEventListener("click", pickThirstiest);
+    for (const chip of document.querySelectorAll(".chip[data-cmode]")) chip.addEventListener("click", () => pickCMode(chip.dataset.cmode));
     for (const id of Object.keys(expanded)) $(id + "-more").addEventListener("click", () => toggleExpanded(id));
     window.setInterval(tickDawn, 30_000);
     showBuild();

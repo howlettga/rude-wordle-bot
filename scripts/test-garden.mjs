@@ -6,7 +6,24 @@ import {
   GARDEN_CONFIG,
   advanceTile,
   canPlant,
+  canState,
+  establishedAt,
+  goesToSeedAt,
+  graceEndsAt,
   harvestTile,
+  isPerennialOrCover,
+  judgeLand,
+  judgementsBetween,
+  landMood,
+  mayHarvest,
+  mayPlantOver,
+  mayPull,
+  soilAfter,
+  soilBand,
+  soilEvent,
+  soilGrowthScale,
+  soilYield,
+  thirstiest,
   inSeason,
   nextPlot,
   plantTile,
@@ -15,6 +32,7 @@ import {
   tileView,
   waterTile,
 } from "../src/garden-math.ts";
+import * as L from "../src/garden-lines.ts";
 import { SPOILAGE, freshFood, freshPrice, freshnessOf } from "../src/spoilage.ts";
 
 const failures = [];
@@ -230,6 +248,280 @@ check(near(freshnessOf(14, pumpkinKeep).value, 1) && near(freshnessOf(29.5, pump
 check(freshnessOf(44.99, pumpkinKeep).value > SPOILAGE.RIPE_FLOOR, "just under rotten stays above the floor");
 check(freshPrice(45, freshnessOf(1, pumpkinKeep)) === 45 && freshPrice(45, freshnessOf(50, pumpkinKeep)) === 1, "fresh pays full, rotten pays 1");
 check(freshFood(25, freshnessOf(50, pumpkinKeep)) === 0, "rotten produce feeds nothing");
+
+// ---------------------------------------------------------------------------------------------------------------------------
+console.log("\nOur Community Garden: soil");
+const C = GARDEN_CONFIG.COMMUNITY;
+const S = C.SOIL;
+check(soilAfter(50, 10, "bare", false) < 50, "bare soil falls");
+check(soilAfter(50, 1, "living", false) > 50 && soilAfter(50, 1, "perennial_or_cover", false) > soilAfter(50, 1, "living", false), "living roots build soil, perennials faster");
+check(soilAfter(50, 1, "mulch", false) > 50 && soilAfter(50, 1, "mulch", false) < soilAfter(50, 1, "living", false), "mulch builds a little");
+check(soilAfter(50, 5, "living", true) > soilAfter(50, 5, "living", false), "diversity adds a bonus on a planted tile");
+check(near(soilAfter(50, 5, "bare", true), soilAfter(50, 5, "bare", false)), "diversity does nothing for a bare tile");
+check(near(soilAfter(70, 1000, "mulch", false), S.NEUTRAL + S.MULCH / S.DRIFT, 0.01), "a mulched tile settles at NEUTRAL + MULCH / DRIFT");
+check(near(soilAfter(100, 1000, "perennial_or_cover", true), Math.min(100, S.NEUTRAL + (S.PERENNIAL_OR_COVER + S.DIVERSITY_BONUS) / S.DRIFT), 0.01) && near(soilAfter(0, 1000, "bare", false), S.NEUTRAL + S.BARE / S.DRIFT, 0.01) && soilAfter(0, 1, "bare", false) >= 0, "clamped to 0..100, and bare soil settles at NEUTRAL + BARE / DRIFT");
+check(near(soilAfter(soilAfter(40, 1.3, "living", false), 2.7, "living", false), soilAfter(40, 4, "living", false), 1e-9), "pieces compose exactly");
+check(near(soilAfter(60, 1, "bare", false), 60 + S.BARE + (S.NEUTRAL - 60) * S.DRIFT), "one day: cover rate, then drift toward neutral");
+check(soilAfter(90, 1, "bare", false) - 90 < soilAfter(60, 1, "bare", false) - 60, "drift pulls a rich tile back harder");
+check(near(soilEvent(50, "chop_drop"), 58) && near(soilEvent(50, "go_to_seed"), 55) && near(soilEvent(50, "compost"), 56), "chop-drop +8, seed +5, compost +6");
+check(near(soilEvent(50, "till"), 42) && near(soilEvent(50, "harvest_once"), 44) && near(soilEvent(50, "harvest_regrow"), 48), "till -8, harvest once -6, regrow -2");
+check(soilEvent(97, "chop_drop") === 100 && soilEvent(3, "till") === 0, "events clamp");
+check([100, 75, 74.9, 58, 57.9, 42, 41.9, 25, 24.9, 0].map(soilBand).join() === "rich,rich,good,good,neutral,neutral,tired,tired,depleted,depleted", "soil bands");
+check([100, 62, 61.9, 50, 49.9, 38, 37.9, 0].map(landMood).join() === "thriving,thriving,healthy,healthy,needs_love,needs_love,struggling,struggling", "land moods");
+check(near(soilGrowthScale(100), 1.25) && near(soilGrowthScale(50), 1) && near(soilGrowthScale(0), 0.8) && near(soilGrowthScale(75), 1.125) && near(soilGrowthScale(25), 0.9), "growth scale is linear through 1 at 50");
+check(soilYield(2, 80) === 3 && soilYield(2, 79.9) === 2 && soilYield(2, 19.9) === 1 && soilYield(1, 5) === 1 && soilYield(2, 20) === 2, "yield +1 rich, -1 worn out, never below 1");
+const rich = advanceTile(plantTile("carrot", 0), carrot, 2 * DAY, NORTH, soilGrowthScale(100));
+check(near(rich.growth, 2.5) && advanceTile(plantTile("carrot", 0), carrot, 2 * DAY, NORTH).growth === 2, "growthScale multiplies growth (default 1)");
+check(near(advanceTile(plantTile("carrot", 0), carrot, 20 * DAY, NORTH, 1.25).dry, 14), "scale never changes thirst");
+check(isPerennialOrCover(PLANT_BY_ID.get("herbs")) && isPerennialOrCover(PLANT_BY_ID.get("daisy")) && isPerennialOrCover(PLANT_BY_ID.get("tree")) && !isPerennialOrCover(carrot) && !isPerennialOrCover(PLANT_BY_ID.get("pumpkin")), "perennial or cover: regrowers and decorative");
+
+console.log("\nEstablishment (days in the ground before anyone may plant over a plant, and it becomes the garden's)");
+for (const p of PLANTS) console.log(`       ${p.id.padEnd(15)} grows ${String(p.growDays).padStart(2)}d  established after ${(establishedAt(0, p) / DAY).toString().padStart(2)}d`);
+const est = (id) => establishedAt(0, PLANT_BY_ID.get(id)) / DAY;
+check(est("lettuce") === 7 && est("carrot") === 7 && est("garlic") === 12 && est("pumpkin") === 18 && est("rose") === 14 && est("tree") === 25, "lettuce 7, carrot 7, garlic 12, pumpkin 18, rose 14, tree 25");
+check(PLANTS.every((p) => est(p.id) >= C.ESTABLISH_MIN_DAYS), "never under the minimum");
+
+console.log("\nGrace, going to seed, and the truth tables");
+const ripened = { ...plantTile("carrot", t0), growth: 3, ripeAt: t0 + 3 * DAY };
+check(graceEndsAt(ripened) === t0 + 4 * DAY && graceEndsAt(plantTile("carrot", t0)) === null, "grace ends 24 hours after ripening; none before");
+check(goesToSeedAt(ripened, false) === t0 + 3 * DAY + DAY + 3 * DAY, "a planter's crop goes to seed 3 days after its grace window");
+check(goesToSeedAt(ripened, true) === t0 + 3 * DAY + 3 * DAY, "a garden-owned crop has no grace, so 3 days after ripening");
+check(goesToSeedAt(plantTile("carrot", t0), false) === null, "an unripe crop never goes to seed");
+// mayHarvest(row, planterId, garden, userId, now): ann = 1, bob = 2
+const ripeT = t0 + 3 * DAY;
+const mh = (planter, garden, user, now) => mayHarvest(ripened, planter, garden, user, now);
+check(!mh(1, false, 1, ripeT - 1), "not before it ripens, even the planter");
+check(mh(1, false, 1, ripeT), "the planter, the moment it ripens");
+check(!mh(1, false, 2, ripeT) && !mh(1, false, 2, ripeT + DAY - 1), "a neighbour waits out the grace window");
+check(mh(1, false, 2, ripeT + DAY), "a neighbour once it ends");
+check(mh(1, true, 2, ripeT) && mh(null, false, 2, ripeT) && mh(null, true, 2, ripeT), "garden-owned and planter-less plants: anyone at once");
+check(!mayHarvest({ ...ripened, dead: true }, 1, false, 1, ripeT + DAY) && !mayHarvest(plantTile("carrot", t0), 1, false, 1, ripeT + DAY), "dead or unripe is never harvestable");
+check(mayPull("growing", 1, 1) && mayPull("thirsty", 1, 1) && mayPull("ripe", 1, 1), "you can always pull your own");
+check(!mayPull("growing", 1, 2) && !mayPull("thirsty", 1, 2) && !mayPull("ripe", 1, 2) && !mayPull("dormant", 1, 2), "never a neighbour's healthy plant (thirsty is not wilted)");
+check(mayPull("wilted", 1, 2) && mayPull("dead", 1, 2) && mayPull("wilted", null, 2) && mayPull("dead", null, 2) && !mayPull("growing", null, 2), "anyone's wilted or dead, garden-owned included");
+const carrotRow = plantTile("carrot", t0);
+const estT = t0 + 7 * DAY;
+check(mayPlantOver(null, null, null, t0), "an empty tile is open");
+check(mayPlantOver(carrotRow, "dead", carrot, t0), "a dead plant is cleared and planted over");
+check(!mayPlantOver(carrotRow, "growing", carrot, estT - 1) && mayPlantOver(carrotRow, "growing", carrot, estT), "a living plant only once established");
+const inGraceRow = { ...carrotRow, growth: 3, ripeAt: estT - DAY / 2 };
+check(!mayPlantOver(inGraceRow, "ripe", carrot, estT) && mayPlantOver(inGraceRow, "ripe", carrot, estT + DAY), "not inside the grace window");
+check(mayPlantOver(inGraceRow, "ripe", carrot, estT, true), "a garden-owned plant has no grace window");
+check(!mayPlantOver(carrotRow, "wilted", carrot, estT - 1) && mayPlantOver(carrotRow, "wilted", carrot, estT), "wilted is not dead: established first");
+
+console.log("\nThe Sunday judgement");
+check(judgeLand(6, 51, 1).size === 7 && judgeLand(6, 51, 1).results.join() === "grew", "above 50 grows");
+check(judgeLand(6, 49, 1).size === 5 && judgeLand(6, 50, 1).size === 6 && judgeLand(6, 50, 1).results.join() === "stayed", "below shrinks, exactly 50 stays");
+check(judgeLand(8, 90, 3).size === 8 && judgeLand(8, 90, 3).results.join() === "stayed,stayed,stayed", "clamped at 8");
+check(judgeLand(4, 10, 2).size === 4 && judgeLand(4, 10, 2).results.join() === "stayed,stayed", "clamped at 4");
+check(judgeLand(6, 60, 3).size === 8 && judgeLand(6, 60, 3).results.join() === "grew,grew,stayed", "several judgements in a row, in order");
+check(judgeLand(6, 60, 0).size === 6 && judgeLand(6, 60, 0).results.length === 0, "none to make");
+// 2026-12-06 is a Sunday. The sunrise is injected: 7am Eastern-ish (12:00 UTC) on the day.
+const sunrise = (dayStart) => dayStart + 7 * 3600 + 1800;
+const sun = (y, m, d) => easternMidnightOf(y, m, d);
+function easternMidnightOf(y, m, d) {
+  // Winter Eastern midnight is 05:00 UTC (Dec to Feb); good enough for the dates used here.
+  return Date.UTC(y, m - 1, d, 5) / 1000;
+}
+const js = judgementsBetween(sun(2026, 12, 1), sun(2026, 12, 26), sunrise);
+check(js.length === 3 && js[0] === sunrise(sun(2026, 12, 6)) && js[1] === sunrise(sun(2026, 12, 13)) && js[2] === sunrise(sun(2026, 12, 20)), "three Sundays in Dec 1 to Dec 26 (6, 13, 20), ascending");
+check(judgementsBetween(sunrise(sun(2026, 12, 6)), sunrise(sun(2026, 12, 13)), sunrise).length === 1, "(from, to]: excludes the start, includes the end");
+check(judgementsBetween(sunrise(sun(2026, 12, 6)) - 1, sunrise(sun(2026, 12, 6)), sunrise).length === 1 && judgementsBetween(sunrise(sun(2026, 12, 6)), sunrise(sun(2026, 12, 6)) + 100, sunrise).length === 0, "a judgement lands exactly at sunrise");
+check(judgementsBetween(sun(2026, 12, 7), sun(2026, 12, 12), sunrise).length === 0 && judgementsBetween(5, 5, sunrise).length === 0 && judgementsBetween(10, 5, sunrise).length === 0, "no Sunday in range, or an empty range");
+check(judgementsBetween(sun(2026, 12, 1), sun(2027, 1, 1), sunrise).length === 4, "Dec 1 to Jan 1 holds four (6, 13, 20, 27)");
+// A late sunrise (a day later than its Eastern midnight, like a far-north chat) is still found.
+check(judgementsBetween(sun(2026, 12, 6) + 86400 - 100, sun(2026, 12, 6) + 86400 + 100, (d) => d + 86400).length === 1, "a sunrise after the next midnight is still found");
+
+console.log("\nThe shared can and the thirstiest");
+const T0 = 1_000_000;
+check(canState([], T0).available === 3 && canState([], T0).nextAt === null, "a new can is full");
+check(canState([T0], T0).available === 2 && canState([T0], T0).nextAt === T0 + 1800, "one use: 2 left, the next back in 30 minutes");
+check(canState([T0 - 10, T0 - 5, T0], T0).available === 0 && canState([T0 - 10, T0 - 5, T0], T0).nextAt === T0 - 10 + 1800, "empty, with the earliest watering coming back first");
+check(canState([T0 - 10, T0 - 5, T0], T0 + 1790).available === 1 && canState([T0 - 10, T0 - 5, T0], T0 + 1790).nextAt === T0 - 5 + 1800, "the oldest use refills first");
+check(canState([T0 - 10, T0 - 5, T0], T0 + 1800).available === 3 || canState([T0 - 10, T0 - 5, T0], T0 + 1805).available === 3, "all back after 30 minutes");
+check(canState([T0 - 10000, T0 - 9000, T0 - 8000, T0], T0).available === 2, "old uses beyond the last three don't matter");
+const mk = (id, dry, dead = false) => ({ id, plant: carrot, row: { ...plantTile("carrot", 0), dry, dead } });
+const order = thirstiest([mk("a", 3), mk("b", 12), mk("c", 8), mk("d", 8), mk("dead", 20, true), mk("e", 9)], 4).map((t) => t.id).join();
+check(order === "b,e,c,d", `most overdue first, ties in order, dead left out (${order})`);
+check(thirstiest([mk("a", 1)], 3).length === 1 && thirstiest([mk("a", 1)], 0).length === 0, "n larger or zero");
+
+console.log("\nGarden lines");
+const rnd = (v) => () => v;
+const allLines = [
+  L.CARD_TITLE, ...["thriving", "healthy", "needs_love", "struggling"].map(L.landLine), ...["thriving", "healthy", "needs_love", "struggling"].map(L.moodNote),
+  ...["rich", "good", "neutral", "tired", "depleted"].map(L.soilWords),
+  L.statusLine({ thirsty: 4, ripe: 2, wilting: 1, can: 2 }), L.statusLine({ thirsty: 0, ripe: 0, wilting: 0, can: 3 }),
+  ...[0, 0.5, 0.99].flatMap((r) => [L.activityWatered("Ann", rnd(r)), L.activityHarvested("Ann", 2, "🥕", rnd(r)), L.watered(1, rnd(r)), L.watered(3, rnd(r)), L.harvested(2, "🥕", rnd(r))]),
+  L.activityPlanted("Ann", "Carrot"), L.activityChopped("Ann", "Lettuce"), L.activityPulled("Ann", "Carrot"), L.activityComposted("Ann"), L.activityWentToSeed("🥕", "Carrot"),
+  L.canResting(12), L.canResting(0.2), L.nothingThirsty, L.nothingToHarvest, L.firstDibs("Ann", "3:00pm"), L.planted, L.choppedAndDropped("Carrot"), L.pulled, L.composted,
+  L.tooManyPlants(3), L.occupied, L.notEstablished("Dec 9"), L.inGrace("Ann", "3:00pm"), L.noSeed, L.outOfSeason, L.offPlot, L.notAllowedToPull("Ann"), L.notRotten,
+  L.weekly("grew", 7), L.weekly("shrank", 5), L.weekly("stayed", 6), L.plotsOpened, L.plotsClosed, L.trouble, L.bigCrop("Bob", "Ann", "🍉", "Watermelon"), L.wentToSeed("🥕", "Carrot"),
+];
+check(allLines.every((l) => typeof l === "string" && l.length > 0 && l.length <= 200), "every line is non-empty and fits in 200 characters");
+check(allLines.every((l) => !/\{\w+\}/.test(l)), "no unfilled placeholder");
+check(allLines.every((l) => !/\bsoil \d|\d+\s*(soil|health)/i.test(l)), "no soil or health number in any line");
+check(L.statusLine({ thirsty: 4, ripe: 2, wilting: 1, can: 2 }) === "💧 4 thirsty · ✨ 2 ripe · 🥀 1 wilting · 🪣 2 in the can", "status line matches the card example");
+check(L.statusLine({ thirsty: 0, ripe: 1, wilting: 0, can: 0 }) === "✨ 1 ripe" && L.statusLine({ thirsty: 0, ripe: 0, wilting: 0, can: 3 }) === "🌼 All is well", "zero counts are left out; nothing to do is all well");
+check(L.canResting(12) === "The watering can is resting. The next watering is back in 12 minutes. 💧" && L.canResting(0.2).includes("1 minute."), "canResting rounds up");
+check(L.weekly("grew", 7) === "🌳 Our garden grew to 7×7 this week! Thank you, everyone." && L.weekly("shrank", 5).startsWith("🌱 Our garden is resting at 5×5"), "weekly posts");
+check(L.soilWords("rich") === "rich soil" && L.soilWords("depleted") === "worn-out soil" && L.soilWords("neutral") === "ordinary soil", "soil in words");
+check(L.watered(1, rnd(0)) !== L.watered(1, rnd(0.99)) && L.activityHarvested("A", 1, "x", rnd(0)) !== L.activityHarvested("A", 1, "x", rnd(0.99)), "variants rotate with the injected random");
+check(L.fillLine("{a} {zzz}", { a: "x" }) === "x {zzz}", "fillLine leaves an unknown placeholder");
+
+// ---------------------------------------------------------------------------------------------------------------------------
+console.log("\nSoil sim (6x6, four people, weekly average soil of the visible tiles; above 50 grows, below shrinks)");
+// A deliberately plain model of the Garden DO's settling: soil by cover (with the diversity check), growth scaled by soil, thirst,
+// establishment, going to seed, and the same events. People act once a day. June, northern, so summer crops are in season.
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function simulate({ weeks, policyFor, seedBase = 1, size = 6 }) {
+  const random = rng(seedBase);
+  const START = at(2026, 6, 1);
+  const people = [1, 2, 3, 4];
+  const tiles = [];
+  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) tiles.push({ r, c, row: null, soil: S.START, planter: null, garden: false });
+  const neighbours = (t) => tiles.filter((o) => Math.abs(o.r - t.r) + Math.abs(o.c - t.c) === 1);
+  const species = () => new Set(tiles.filter((t) => t.row && !t.row.dead).map((t) => t.row.plant)).size;
+  const ownCount = (u) => tiles.filter((t) => t.row && !t.row.dead && !t.garden && t.planter === u).length;
+  const weekly = [];
+  const world = { tiles, people, random, size, ownCount, neighbours, now: START, START };
+  const plantOn = (t, id, user) => {
+    t.row = plantTile(id, world.now, t.soil);
+    t.planter = user;
+    t.garden = user === null;
+  };
+  world.plantOn = plantOn;
+  world.harvest = (t, user) => {
+    const plant = PLANT_BY_ID.get(t.row.plant);
+    const h = harvestTile(t.row, plant, random);
+    const oneShot = h.row === null;
+    t.soil = soilEvent(t.soil, oneShot ? "harvest_once" : "harvest_regrow");
+    t.row = oneShot ? null : h.row;
+    if (oneShot) t.planter = null;
+    void user;
+  };
+  for (let day = 0; day < weeks * 7; day++) {
+    const prev = world.now;
+    world.now = START + (day + 1) * DAY;
+    world.day = day;
+    const diverse = species() >= S.DIVERSITY_SPECIES;
+    for (const t of tiles) {
+      const plant = t.row ? PLANT_BY_ID.get(t.row.plant) : null;
+      const cover = !t.row ? "bare" : t.row.dead ? "mulch" : isPerennialOrCover(plant) ? "perennial_or_cover" : "living";
+      const scale = soilGrowthScale(t.soil);
+      t.soil = soilAfter(t.soil, 1, cover, diverse);
+      if (t.row) {
+        t.row = advanceTile(t.row, plant, world.now, NORTH, scale);
+        if (!t.garden && world.now >= establishedAt(t.row.plantedAt, plant)) t.garden = true; // the planter stays recorded
+      }
+    }
+    // Going to seed.
+    for (const t of tiles) {
+      if (!t.row || t.row.dead) continue;
+      const plant = PLANT_BY_ID.get(t.row.plant);
+      const seedAt = goesToSeedAt(t.row, t.garden);
+      const view = tileView(t.row, plant, world.now, NORTH);
+      if (seedAt !== null && world.now >= seedAt && view.state !== "wilted") {
+        t.soil = soilEvent(t.soil, "go_to_seed");
+        const empty = neighbours(t).filter((o) => !o.row);
+        if (empty.length) plantOn(empty[Math.floor(random() * empty.length)], t.row.plant, null);
+        const h = harvestTile(t.row, plant, () => 0);
+        if (h.row) t.row = h.row;
+        else t.row = { ...t.row, dead: true };
+      }
+    }
+    policyFor(world);
+    void prev;
+    if ((day + 1) % 7 === 0) weekly.push(tiles.reduce((a, t) => a + t.soil, 0) / tiles.length);
+  }
+  return weekly;
+}
+const waterThirsty = (w, budget) => {
+  const thirsty = w.tiles
+    .filter((t) => t.row && !t.row.dead && ["thirsty", "wilted"].includes(tileView(t.row, PLANT_BY_ID.get(t.row.plant), w.now, NORTH).state))
+    .map((t) => ({ t, row: t.row, plant: PLANT_BY_ID.get(t.row.plant) }));
+  for (const x of thirstiest(thirsty, budget)) x.t.row = waterTile(x.t.row, x.plant, w.now, NORTH);
+};
+const MIX = ["herbs", "carrot", "rose", "tomato", "daisy", "potato", "strawberry", "garlic", "tulip", "tree", "pepper", "sunflower", "lettuce", "corn"];
+const MIX_OK = MIX.filter((id) => ["all", ...[]].includes(PLANT_BY_ID.get(id).seasons) || PLANT_BY_ID.get(id).seasons.includes("summer") || PLANT_BY_ID.get(id).seasons === "all");
+const mixed = (w) => {
+  waterThirsty(w, 6);
+  for (const u of w.people) {
+    // Harvest some of what is ripe and pickable; the rest is left to go to seed.
+    const ripe = w.tiles.filter((t) => t.row && mayHarvest(t.row, t.planter, t.garden, u, w.now) && tileView(t.row, PLANT_BY_ID.get(t.row.plant), w.now, NORTH).state === "ripe");
+    if (ripe.length && w.random() < 0.4) w.harvest(ripe[Math.floor(w.random() * ripe.length)], u);
+    // Plant: an empty or dead tile, a mix of plants, up to your own three.
+    while (w.ownCount(u) < C.PLANTS_PER_PERSON) {
+      const open = w.tiles.filter((t) => !t.row || t.row.dead);
+      if (!open.length) break;
+      const t = open[Math.floor(w.random() * open.length)];
+      t.row = null;
+      w.plantOn(t, MIX_OK[Math.floor(w.random() * MIX_OK.length)], u);
+    }
+    // Chop and drop now and then over an established plant.
+    if (w.random() < 0.05 && w.ownCount(u) < C.PLANTS_PER_PERSON) {
+      const over = w.tiles.filter((t) => t.row && !t.row.dead && mayPlantOver(t.row, tileView(t.row, PLANT_BY_ID.get(t.row.plant), w.now, NORTH).state, PLANT_BY_ID.get(t.row.plant), w.now, t.garden));
+      if (over.length) {
+        const t = over[Math.floor(w.random() * over.length)];
+        t.soil = soilEvent(t.soil, "chop_drop");
+        t.row = null;
+        w.plantOn(t, MIX_OK[Math.floor(w.random() * MIX_OK.length)], u);
+      }
+    }
+  }
+};
+// Fast annuals replanted and picked the moment they ripen: the commercial way to farm it. Each person keeps their three going.
+const stripMine = (w) => {
+  waterThirsty(w, 6);
+  for (const u of w.people) {
+    for (const t of w.tiles) {
+      if (t.row && t.planter === u && tileView(t.row, PLANT_BY_ID.get(t.row.plant), w.now, NORTH).state === "ripe") {
+        w.harvest(t, u);
+      }
+    }
+    while (w.ownCount(u) < C.PLANTS_PER_PERSON) {
+      const open = w.tiles.filter((t) => !t.row || t.row.dead);
+      if (!open.length) break;
+      const t = open[Math.floor(w.random() * open.length)];
+      t.row = null;
+      w.plantOn(t, w.random() < 0.5 ? "lettuce" : "carrot", u);
+    }
+  }
+};
+// A week of mixed care, then everyone leaves (nobody waters, plants or picks).
+const careThenLeave = (leaveDay) => (w) => {
+  if (w.day < leaveDay) mixed(w);
+};
+const fmt = (a) => a.map((v) => v.toFixed(1).padStart(5)).join(" ");
+const range = (a, b) => a.every((v) => v >= b[0] && v <= b[1]);
+const SEEDS = [1, 2, 3, 4, 5];
+const run = (label, args) => {
+  const runs = SEEDS.map((s) => simulate({ ...args, seedBase: s }));
+  const mean = runs[0].map((_, i) => runs.reduce((a, r) => a + r[i], 0) / runs.length);
+  console.log(`  ${label.padEnd(30)} ${fmt(mean)}   (range of final week ${Math.min(...runs.map((r) => r.at(-1))).toFixed(1)} to ${Math.max(...runs.map((r) => r.at(-1))).toFixed(1)})`);
+  return { mean, runs };
+};
+console.log(`  ${"weekly average, weeks 1..8".padEnd(30)} ${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `w${n}`.padStart(5)).join(" ")}`);
+const mixedRun = run("mixed, caring play", { weeks: 8, policyFor: mixed });
+const stripRun = run("strip mining fast annuals", { weeks: 8, policyFor: stripMine });
+const leaveRun = run("mixed 1 week, then left alone", { weeks: 8, policyFor: careThenLeave(7) });
+const noneRun = run("nobody ever plays", { weeks: 8, policyFor: () => {} });
+check(mixedRun.mean.every((v) => v > 50) && mixedRun.runs.every((r) => r.slice(1).every((v) => v > 50)), "mixed care: every week above 50 (mean of five seeds, and every seed after week 1)");
+check(mixedRun.mean.at(-1) > 55 && mixedRun.mean.at(-1) < 90, `mixed care ends well above 50 but below the ceiling (${mixedRun.mean.at(-1).toFixed(1)})`);
+check(stripRun.runs.every((r) => r.slice(1).every((v) => v < 50)) && stripRun.mean.every((v) => v < 50), "strip mining: every week below 50");
+check(stripRun.mean.at(-1) < mixedRun.mean.at(-1) - 10, "stripping ends well under caring play");
+check(leaveRun.mean.slice(2).every((v, i, a) => i === 0 || v < a[i - 1]) && leaveRun.mean[2] - leaveRun.mean[7] < 6, `left alone: declines slowly week after week (${leaveRun.mean[2].toFixed(1)} -> ${leaveRun.mean[7].toFixed(1)})`);
+check(noneRun.mean[1] < 50 && noneRun.mean[7] < noneRun.mean[1], "a garden nobody ever touches drifts down");
+check(noneRun.mean[1] < S.NEUTRAL, `a fully neglected garden is judged below 50 within two weeks (${noneRun.mean[1].toFixed(1)}), so it shrinks`);
+void range;
 
 if (failures.length) {
   console.log(`\n${failures.length} FAILED`);

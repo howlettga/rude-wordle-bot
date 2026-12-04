@@ -902,7 +902,7 @@ export class Museum extends DurableObject<Env> {
 
   // Who holds each title right now (see TITLES): 👑 Most Decorated for the most awards (trophies, ribbons, and badges,
   // but nothing lawless: 👑 is public), 🏛️ Head Curator for the most cases credited, 🐾 Pet's Favorite for the most feeds
-  // this Eastern month, 🧑‍🌾 Top Gardener for the most harvests this month. Each needs at least one, and ties go to whoever got there first (or whose name sorts first), so a
+  // this Eastern month, 🧑‍🌾 Top Gardener for the most harvests this month, 🦝 Garden Raccoon for the most harvests from others' plants this month. Each needs at least one, and ties go to whoever got there first (or whose name sorts first), so a
   // title doesn't flicker. Then the live titles another DO worked out (see LiveTitle), as given.
   private titles(live: LiveTitle[]): MuseumTitle[] {
     const titles: MuseumTitle[] = [];
@@ -949,6 +949,10 @@ export class Museum extends DurableObject<Env> {
     const gardener = monthLeader("harvests");
     if (gardener) {
       add("title:top_gardener", gardener.user_id, gardener.first_name);
+    }
+    const raccoon = monthLeader("harvests_others");
+    if (raccoon) {
+      add("title:garden_raccoon", raccoon.user_id, raccoon.first_name);
     }
     for (const title of live) {
       add(title.id, title.userId, title.name);

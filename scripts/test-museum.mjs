@@ -378,25 +378,36 @@ check(collectionOf(PRODUCE_CATALOGUE[0])?.id === "harvest_basket" && !HOLDER_COL
 check(MUSEUM_PERKS.SEED_DISCOUNT === 1, "the seed discount is 1 bean");
 const GARDEN_TROPHIES = [["green_thumb", "🌱"], ["bumper_crop", "🧺"], ["brown_thumb", "🍂"], ["deck_the_halls", "🎄"]];
 check(GARDEN_TROPHIES.every(([id, emoji]) => byId(id)?.group === "garden" && byId(id).emoji === emoji && !byId(id).honor && !byId(id).secret), "the four garden trophies, in group garden");
-const harvest = (count) => ({ kind: "harvest", plant: "carrot", count });
+const harvest = (count, fromOther = false) => ({ kind: "harvest", plant: "carrot", count, fromOther, garden: "community" });
 check(show(moves(harvest(3))) === "harvests add 3, harvests:2026-11 add 3", `harvest: ${show(moves(harvest(3)))}`);
 check(show(moves({ kind: "plant_lost" })) === "plants_lost add 1", "plant_lost moves plants_lost");
 check(show(moves({ kind: "planted", plant: "holiday_tree", holiday: true })) === "holiday_planted add 1" && moves({ kind: "planted", plant: "carrot", holiday: false }).length === 0, "planted moves a counter only for a holiday plant");
-check([harvest(2), { kind: "plant_lost" }, { kind: "planted", plant: "shamrock", holiday: true }].every((e) => moves(e).every((u) => u.set === undefined)), "every garden counter is forward-only");
+check([harvest(2), { kind: "plant_lost" }, { kind: "planted", plant: "shamrock", holiday: true, garden: "community" }, { kind: "garden_water", tiles: 3, others: 2 }, { kind: "soil_built", amount: 5 }].every((e) => moves(e).every((u) => u.set === undefined)), "every garden counter is forward-only");
 check(person().event(harvest(1)).earned.has("green_thumb") && !person().event(harvest(1)).earned.has("bumper_crop"), "one crop is Green Thumb, not Bumper Crop");
 const farmer = person().event(harvest(60)).event(harvest(39));
 check(!farmer.earned.has("bumper_crop"), "99 crops is not Bumper Crop");
 check(farmer.event(harvest(1)).earned.has("bumper_crop"), "the 100th is");
 check(person().event({ kind: "plant_lost" }).earned.has("brown_thumb"), "a lost plant is Brown Thumb");
 check(
-  person().event({ kind: "planted", plant: "holiday_tree", holiday: true }).earned.has("deck_the_halls") && !person().event({ kind: "planted", plant: "carrot", holiday: false }).earned.has("deck_the_halls"),
+  person().event({ kind: "planted", plant: "holiday_tree", holiday: true, garden: "community" }).earned.has("deck_the_halls") && !person().event({ kind: "planted", plant: "carrot", holiday: false, garden: "personal" }).earned.has("deck_the_halls"),
   "a holiday planting is Deck the Halls; an ordinary one is not"
 );
 const gardenerTitle = TITLES.find((t) => t.id === "title:top_gardener");
 check(gardenerTitle?.emoji === "🧑‍🌾" && gardenerTitle.name === "Top Gardener" && gardenerTitle.public === true, "the 🧑‍🌾 Top Gardener title is public");
 const gardener = MONTHLY_AWARDS.find((a) => a.prefix === "gardener:");
-check(gardener.emoji === "🧑‍🌾" && gardener.title === "Gardener of the Month" && gardener.group === "champion" && gardener.announced && gardener.source === "most_harvests", "🧑‍🌾 Gardener of the Month: most harvests, announced");
+check(gardener.emoji === "🧑‍🌾" && gardener.title === "Gardener of the Month" && gardener.group === "champion" && gardener.announced && gardener.source === "most_soil" && gardener.blurb === "Built the most soil in Our Community Garden in a month", "🧑‍🌾 Gardener of the Month: most soil, announced");
 check(`${monthLabel("2026-10")} ${gardener.title}` === "October 2026 Gardener of the Month" && monthlyAwardOf("gardener:2026-10")?.def === gardener, "the name is {Month Year} Gardener of the Month");
+
+// The community garden
+check(show(moves(harvest(3, true))) === "harvests add 3, harvests:2026-11 add 3, harvests_others:2026-11 add 3", `harvest from others: ${show(moves(harvest(3, true)))}`);
+check(show(moves({ kind: "garden_water", tiles: 4, others: 3 })) === "watered_others add 3" && moves({ kind: "garden_water", tiles: 4, others: 0 }).length === 0, "watering counts only other people's plants");
+check(show(moves({ kind: "soil_built", amount: 7 })) === "soil_built add 7" && moves({ kind: "soil_built", amount: 0 }).length === 0, "soil built adds positive amounts only");
+check(person().event({ kind: "garden_water", tiles: 50, others: 49 }).earned.has("good_neighbor") === false && person().event({ kind: "garden_water", tiles: 50, others: 50 }).earned.has("good_neighbor"), "Good Neighbor at 50 watered plants of others");
+check(byId("good_neighbor")?.emoji === "🤝" && byId("steward")?.emoji === "🌳" && byId("good_neighbor").group === "garden" && byId("steward").group === "garden", "Good Neighbor and Steward are garden trophies");
+check(!person().event({ kind: "soil_built", amount: 99 }).earned.has("steward") && person().event({ kind: "soil_built", amount: 99 }).event({ kind: "soil_built", amount: 1 }).earned.has("steward"), "Steward at 100 soil");
+check(byId("brown_thumb").blurb === "Lose a plant on your own plot", "Brown Thumb's blurb says own plot");
+const raccoonTitle = TITLES.find((t) => t.id === "title:garden_raccoon");
+check(raccoonTitle?.emoji === "🦝" && raccoonTitle.name === "Garden Raccoon" && raccoonTitle.public === true, "the 🦝 Garden Raccoon title is public");
 
 if (failures.length > 0) {
   console.log(`\n${failures.length} failed`);

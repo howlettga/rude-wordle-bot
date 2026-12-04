@@ -2,29 +2,43 @@
 // CANT_AFFORD), seasons (summer seeds refused in October, the holiday tree only in December), growing and harvesting,
 // neglect (a plant left 14 days dies, reported once), selling produce (fresh, then ripe at a lower price, with its ledger
 // row), feeding a pet (a carrot, and a WONT_EAT onion), donating to the museum (then HAVE_ONE), the plot upgrade, sharing,
-// and GARDEN_OFF with the switch off.
+// PLOTS_CLOSED while the community garden is small (or the personal-plots switch is off), and GARDEN_OFF with the switch off.
+// Personal plots open only at the community garden's biggest size, so the flow starts the garden at 8x8 and keeps its soil up
+// across the long time jumps (a Sunday judgement would otherwise shrink it and close the plots).
 export const name = "garden";
 
 export async function run(w) {
-  const { ANN, BOB, CHAT, call, check, log, giveBeans, balance, setNow, setRand, nowS, g, s, p, q, pet, store, env, flushPosts } = w;
+  const { ANN, BOB, CHAT, call, check, log, giveBeans, balance, setRand, nowS, g, s, p, q, pet, store, env, flushPosts, gardenSize, gardenSoil, gardenSync } = w;
   const DAY = 86400000;
   const api = (u, method, path, body) => call(u, method, path, body, "store");
   const get = (u) => api(u, "GET", "/app/api/garden");
   const post = (u, route, body) => api(u, "POST", `/app/api/garden/${route}`, body);
   const shopRow = (garden, plant) => garden.shop.find((r) => r.plant === plant);
-  const tileAt = (garden, idx) => garden.tiles.find((t) => t.idx === idx);
+  const tileAt = (garden, idx) => garden.personal.tiles.find((t) => t.idx === idx);
   const start = w.now;
   giveBeans(ANN, 1000);
+  await gardenSize(8);
+  gardenSoil(100);
+  // Moves the clock, in steps of at most 20 days with the community soil topped up between them, so the garden stays at 8x8.
+  const setNow = async (ms) => {
+    gardenSoil(100);
+    while (ms - w.now > 20 * DAY) {
+      w.setNow(w.now + 20 * DAY);
+      await gardenSync();
+      gardenSoil(100);
+    }
+    w.setNow(ms);
+  };
 
   log("== 1. the page sees a garden, and its shop prices ==");
   const st = await api(ANN, "GET", "/app/api/state");
   check(st.status === 200 && st.json.garden && typeof st.json.garden === "object", `the state carries garden: ${JSON.stringify(st.json.garden)}`);
   const first = await get(ANN);
-  check(first.status === 200 && first.json.size === 3 && first.json.tier === 0 && first.json.tiles.length === 0, "a 3x3 plot, nothing planted");
+  check(first.status === 200 && first.json.personal.size === 3 && first.json.personal.tier === 0 && first.json.personal.tiles.length === 0, "a 3x3 plot, nothing planted");
   check(first.json.season === "fall", `October in RDU is fall: ${first.json.season}`);
   check(first.json.shop.length > 20 && first.json.shop[0].plant === "lettuce", "the shop lists every plant in catalog order");
   check(shopRow(first.json, "carrot").price === 3 && shopRow(first.json, "carrot").inSeason, "a carrot seed is 🫘3 and in season");
-  check(first.json.nextPlot.size === 4 && first.json.nextPlot.price === 150, `the next plot is 4x4 for 150: ${JSON.stringify(first.json.nextPlot)}`);
+  check(first.json.personal.nextPlot.size === 4 && first.json.personal.nextPlot.price === 150, `the next plot is 4x4 for 150: ${JSON.stringify(first.json.personal.nextPlot)}`);
   check(first.json.balance === 1000 && first.json.onSale === false, "balance 1000, no sale today");
 
   log("== 2. buying seeds, and CANT_AFFORD ==");
@@ -67,10 +81,10 @@ export async function run(w) {
   check(unripe.status === 409 && unripe.json.error === "NOT_RIPE", "a seedling isn't ripe");
   const empty = await post(ANN, "harvest", { idx: 5 });
   check(empty.status === 409 && empty.json.error === "EMPTY", "nothing on tile 5");
-  setNow(start + 1 * DAY);
+  await setNow(start + 1 * DAY);
   const watered = await post(ANN, "water", { idxs: [0, 1, 5] });
   check(watered.status === 200 && /Watered 2/.test(watered.json.text), `only the two planted tiles count: ${watered.json.text}`);
-  setNow(start + 3 * DAY + 1000);
+  await setNow(start + 3 * DAY + 1000);
   const ripe = await get(ANN);
   check(tileAt(ripe.json, 0)?.state === "ripe", `the carrot is ripe after three days: ${tileAt(ripe.json, 0)?.state}`);
   setRand(() => 0.99);
@@ -119,14 +133,14 @@ export async function run(w) {
 
   log("== 8. a lettuce left alone for 14 days dies, reported once ==");
   await post(ANN, "plant", { idx: 2, plant: "lettuce" });
-  setNow(start + 3 * DAY + 1000 + 10 * DAY);
+  await setNow(start + 3 * DAY + 1000 + 10 * DAY);
   const ripeSale = await get(ANN);
   const carrotNow = ripeSale.json.pantry.find((x) => x.id === c4);
   check(carrotNow?.band === "ripe" && carrotNow.price === 2, `the last carrot is ripe now, worth 2: ${JSON.stringify(carrotNow)}`);
   const b1 = await balance(ANN);
   const sold2 = await post(ANN, "sell", { produceId: c4 });
   check(sold2.status === 200 && sold2.json.garden.balance === b1 + 2, "the ripe carrot sells for less (2)");
-  setNow(start + 3 * DAY + 1000 + 14 * DAY + 1000);
+  await setNow(start + 3 * DAY + 1000 + 14 * DAY + 1000);
   const dead = await get(ANN);
   check(tileAt(dead.json, 2)?.state === "dead", `the lettuce is dead: ${tileAt(dead.json, 2)?.state}`);
   check((dead.json.trophies ?? []).some((t) => /Brown Thumb/.test(t.name)), `Brown Thumb on the first read: ${JSON.stringify(dead.json.trophies)}`);
@@ -145,7 +159,7 @@ export async function run(w) {
   const tilesAfter = q(g.db, `SELECT idx, plant FROM tiles WHERE user_id = ? ORDER BY idx`, ANN.id);
   const expected = tilesBefore.map((t) => ({ idx: Math.floor(t.idx / 3) * 4 + (t.idx % 3), plant: t.plant })).sort((x, y) => x.idx - y.idx);
   check(tilesBefore.some((t) => t.idx === 8) && JSON.stringify(tilesAfter) === JSON.stringify(expected), `every tile keeps its row and column (idx 8 on the 3x3 is idx 10 on the 4x4): ${JSON.stringify(tilesBefore)} -> ${JSON.stringify(tilesAfter)}`);
-  check(up.status === 200 && up.json.garden.size === 4 && up.json.garden.nextPlot.size === 5 && up.json.garden.nextPlot.price === 600, `a 4x4 plot: ${JSON.stringify(up.json.garden?.nextPlot)}`);
+  check(up.status === 200 && up.json.garden.personal.size === 4 && up.json.garden.personal.nextPlot.size === 5 && up.json.garden.personal.nextPlot.price === 600, `a 4x4 plot: ${JSON.stringify(up.json.garden?.personal?.nextPlot)}`);
   check(q(s.db, `SELECT delta FROM ledger WHERE reason = 'buy' AND source = 'plot'`)[0]?.delta === -150, "the plot cost 150");
   const poorPlot = await post(BOB, "buy", { plot: true });
   check(poorPlot.status === 409 && poorPlot.json.error === "CANT_AFFORD", "Bob can't afford a plot");
@@ -156,14 +170,14 @@ export async function run(w) {
   const share = await post(ANN, "share", {});
   check(share.status === 200, `shared: ${JSON.stringify(share.json)}`);
   const posted = flushPosts().filter((x) => x.op === "send").map((x) => x.text);
-  const lines = (posted.find((t) => t.includes("garden")) ?? "").split("\n");
+  const lines = (posted.find((t) => t.startsWith("🌻 Ann's garden")) ?? "").split("\n");
   check(lines[0] === "🌻 Ann's garden" && lines.length === 5, `the post is a header and four rows: ${JSON.stringify(lines)}`);
   check(lines[2]?.includes("🌱") && lines[1]?.startsWith("🟫"), `row 1 has the sprout, soil elsewhere: ${lines[2]}`);
   const soon = await post(ANN, "share", {});
   check(soon.status === 409 && soon.json.error === "TOO_SOON", "a second share the same day is TOO_SOON");
 
   log("== 11. December: the holiday tree ==");
-  setNow(Date.UTC(2026, 11, 5, 17, 0, 0));
+  await setNow(Date.UTC(2026, 11, 5, 17, 0, 0));
   const dec = await post(ANN, "buy", { plant: "holiday_tree", count: 1 });
   check(dec.status === 200 && dec.json.garden.season === "winter", `holiday tree seeds allowed in December: ${dec.json.error ?? "ok"}`);
   const planted = await post(ANN, "plant", { idx: 6, plant: "holiday_tree" });
@@ -171,16 +185,42 @@ export async function run(w) {
 
   log("== 12. a sale day takes 25% off seeds and plots ==");
   env.TIDE_SECRET = "garden-flow-secret";
-  for (let i = 0; i < 90 && !(await store.card(CHAT)).sale; i++) w.dayKick();
+  for (let i = 0; i < 90 && !(await store.card(CHAT)).sale; i++) {
+    w.dayKick();
+    await gardenSync();
+    gardenSoil(100);
+  }
   check((await store.card(CHAT)).sale === true, "found a sale day");
   const sale = (await get(ANN)).json;
-  check(sale.onSale === true && shopRow(sale, "rose").price === 9 && sale.nextPlot.price === 450, `rose 9, the 5x5 plot 450: ${shopRow(sale, "rose").price}, ${sale.nextPlot.price}`);
+  check(sale.onSale === true && shopRow(sale, "rose").price === 9 && sale.personal.nextPlot.price === 450, `rose 9, the 5x5 plot 450: ${shopRow(sale, "rose").price}, ${sale.personal.nextPlot.price}`);
   const b2 = await balance(ANN);
   const roseBuy = await post(ANN, "buy", { plant: "rose", count: 1 });
   check(roseBuy.status === 200 && roseBuy.json.garden.balance === b2 - 9, `a rose seed charged 9: ${roseBuy.json.garden?.balance}`);
-  check(roseBuy.json.garden.nextPlot.price === 450, "and the sale shows on the plot price");
+  check(roseBuy.json.garden.personal.nextPlot.price === 450, "and the sale shows on the plot price");
 
-  log("== 13. GARDEN_OFF ==");
+  log("== 13. PLOTS_CLOSED: the garden is smaller, or the switch is off ==");
+  const openGet = await get(ANN);
+  check(openGet.json.plotsOpen === true && openGet.json.personal !== null && openGet.json.community.size === 8, "at 8x8 the personal plot is there");
+  g.db.prepare(`UPDATE community SET size = 7`).run();
+  const smallGet = await get(ANN);
+  check(smallGet.status === 200 && smallGet.json.personal === null && smallGet.json.plotsOpen === false && smallGet.json.community.size === 7, "at 7x7 personal is null and plotsOpen false");
+  for (const [route, body] of [["plant", { idx: 0, plant: "lettuce" }], ["water", { idxs: [0] }], ["harvest", { idx: 0 }], ["clear", { idx: 0 }], ["share", {}], ["buy", { plot: true }]]) {
+    const r = await post(ANN, route, body);
+    check(r.status === 409 && r.json.error === "PLOTS_CLOSED", `${route} while closed: ${r.status} ${r.json.error}`);
+  }
+  const seedsClosed = await post(ANN, "buy", { plant: "carrot", count: 1 });
+  check(seedsClosed.status === 200 && seedsClosed.json.garden.personal === null, "seeds still sell while the plots rest");
+  g.db.prepare(`UPDATE community SET size = 8`).run();
+  check((await get(ANN)).json.personal !== null, "back at 8x8 the plot is back");
+  const flags = await env.CHAT_PAUSE.get().getFeatureOverrides();
+  flags.push({ key: "garden_plots", enabled: false, changedAtEpochSec: 0 });
+  const switched = await get(ANN);
+  check(switched.status === 200 && switched.json.personal === null, "with garden_plots off personal is null");
+  const switchedPlant = await post(ANN, "plant", { idx: 0, plant: "lettuce" });
+  check(switchedPlant.status === 409 && switchedPlant.json.error === "PLOTS_CLOSED", "and a personal plant is PLOTS_CLOSED");
+  flags.pop();
+
+  log("== 14. GARDEN_OFF ==");
   const overrides = await env.CHAT_PAUSE.get().getFeatureOverrides();
   overrides.push({ key: "garden", enabled: false, changedAtEpochSec: 0 });
   const offGet = await get(ANN);

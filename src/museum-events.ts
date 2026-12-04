@@ -127,7 +127,7 @@ export async function announceMonthly(env: Env, chatId: number, posts: string[])
 }
 
 // Who wins a month for each source of MONTHLY_AWARDS, from the Fishing and Garden DOs. The biggest catch counts poached fish; a
-// chat with no crimes has no public enemy, and one that harvested nothing has no gardener.
+// chat with no crimes has no public enemy, and one that built no soil has no gardener.
 const MONTHLY_SOURCES: Record<MonthlySource, (storage: StorageService, chatId: number, month: string) => Promise<MonthlyWinner | null>> = {
   async biggest_catch(storage, chatId, month) {
     const { from, to } = easternMonthRange(month);
@@ -146,13 +146,14 @@ const MONTHLY_SOURCES: Record<MonthlySource, (storage: StorageService, chatId: n
     const detail = `${enemy.crimes} ${enemy.crimes === 1 ? "crime" : "crimes"}`;
     return { userId: enemy.userId, firstName: enemy.firstName, detail, phrase: detail };
   },
-  async most_harvests(storage, chatId, month) {
-    const gardener = await storage.getTopGardener(chatId, month);
-    if (!gardener) {
+  // No soil number is ever shown: the amount is internal.
+  async most_soil(storage, chatId, month) {
+    const builder = await storage.getTopSoilBuilder(chatId, month);
+    if (!builder) {
       return null;
     }
-    const detail = `${gardener.harvests} ${gardener.harvests === 1 ? "harvest" : "harvests"}`;
-    return { userId: gardener.userId, firstName: gardener.firstName, detail, phrase: detail };
+    const detail = "the most soil built";
+    return { userId: builder.userId, firstName: builder.firstName, detail, phrase: detail };
   },
 };
 

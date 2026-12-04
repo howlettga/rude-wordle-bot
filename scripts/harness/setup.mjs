@@ -94,7 +94,7 @@ export async function createWorld({ verbose: v } = {}) {
   popups.length = 0;
 
   const overrides = [{ key: "crime", enabled: true, changedAtEpochSec: 0 }];
-  const env = { BOT_TOKEN: TOKEN };
+  const env = { BOT_TOKEN: TOKEN, BOT_INFO: JSON.stringify({ username: "bot" }) };
   let alarmAt = null;
   const f = sqlOn();
   const fishing = new Fishing({ storage: { sql: f.sql, setAlarm: async (ms) => { alarmAt = ms; }, deleteAlarm: async () => { alarmAt = null; } } }, env);
@@ -174,6 +174,21 @@ export async function createWorld({ verbose: v } = {}) {
     await Promise.all(pending);
     return { status: res.status, json };
   };
+  // Community garden helpers. They touch the Garden DO's tables directly, so each settles the garden at the faked "now" first
+  // (storage.community with user 0) and, as that read spends any stored settling events, a flow that asserts on events must
+  // not call them between moving the clock and its own read.
+  const gardenSync = () => storage.community(CHAT, 0, "");
+  // Every tile on the biggest plot gets this much soil (0..100), so a flow decides what a Sunday judgement will say.
+  const gardenSoil = (value) => { const st = g.db.prepare(`INSERT OR REPLACE INTO soil_tiles (row, col, soil, updated_at) VALUES (?, ?, ?, ?)`); for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) st.run(r, c, value, nowS()); };
+  const soilOf = (row, col) => g.db.prepare(`SELECT soil FROM soil_tiles WHERE row = ? AND col = ?`).get(row, col)?.soil ?? 50;
+  // Starts the garden at this size (creates the row on first use; settling sets plots_open from it, silently).
+  const gardenSize = async (n) => { await gardenSync(); g.db.prepare(`UPDATE community SET size = ?`).run(n); };
+  // Puts a plant on a community tile as of now: ageDays in the ground, dry days, and ripeAgoSec (seconds since it ripened; null: not ripe).
+  const putTile = async ({ row, col, plant, planterId = null, planterName = null, garden = 0, ageDays = 0, growth = 0, dry = 0, harvests = 0, dead = 0, ripeAgoSec = null }) => {
+    await gardenSync();
+    g.db.prepare(`INSERT OR REPLACE INTO community_tiles (row, col, plant, planter_id, planter_name, garden, planted_at, growth, dry, harvests, dead, ripe_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row, col, plant, planterId, planterName, garden, nowS() - Math.round(ageDays * 86400), growth, dry, harvests, dead, ripeAgoSec === null ? null : nowS() - ripeAgoSec, nowS());
+  };
   const lbf = (x) => `${x.weight.toFixed(1)} lb ${x.species}`;
   const castAs = async (u) => {
     const r = await storage.castFishing(CHAT, { userId: u.id, firstName: u.first_name, license: 1, crime: true });
@@ -201,7 +216,7 @@ export async function createWorld({ verbose: v } = {}) {
     ANN, BOB, CAL, DAN, FAY, GUS, HAL, IVY,
     posts, popups, flushPosts, log, check, q, timers, alarm, museumAlarm, giveBeans, balance, wardenOf, features, setPoaching, dayKick,
     sayFish, sayFish2, tapButton, tapReply, lastFish, sentIdOf, replyOf, call, castAs, wsum, catchRows, stashJson, stampCatches,
-    museumJson, enemyLine, clock, nowS, lbf,
+    museumJson, enemyLine, clock, nowS, lbf, gardenSync, gardenSoil, soilOf, gardenSize, putTile,
     get now() { return state.now; },
     setNow: (ms) => { state.now = ms; },
     get rand() { return state.rand; },

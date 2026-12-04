@@ -1,14 +1,15 @@
 # Release Notes
 
-## Unreleased - The garden
+## Unreleased - Our Community Garden
 
-- **🌱 A garden of your own.** A new Garden place in the store page gives everyone a 3×3 plot to plant, water and harvest. Plants grow over days and weeks, and one watering lasts a week. Expand to 4×4, 5×5 and 6×6 with beans.
-- **🛒 The seed shop.** Seeds have their own shop in the Garden: vegetables, fruit, herbs and flowers, plus decorative plants (daisies, cacti, trees) that are hardier and need watering less often.
-- **❄️ Seasons.** Some plants only grow in their season and rest the rest of the year. Winter is broccoli and evergreens, and there are holiday plants: 🎄 all of December, ☘️ in March.
-- **🥀 Forgiving neglect.** A dry plant stops growing, wilts after a few more days, and only dies after two weeks without water.
-- **🧺 The pantry.** Sell what you pick, feed it to a pet (a smaller meal than a fish), or donate it to the museum. Picked produce spoils like fish, and coolers help.
-- **📣 Show it off.** Share your plot to the chat once a day.
-- **🏛️ Museum.** A 🧺 Harvest Basket collection (finish it and seeds cost 🫘1 less), four garden trophies, the 🧑‍🌾 Top Gardener title, and a monthly 🧑‍🌾 Gardener of the Month.
+- **🌻 Our Community Garden.** One shared garden for the whole chat. Send `/garden` for its card: see the plot, water it and harvest it right in the chat, or open it in the store page to plant, pull and compost.
+- **🌱 Grow it together.** Anyone can plant (up to 3 plants each at a time) and anyone can water, with one watering can the whole chat shares (3 waterings, each back after 30 minutes).
+- **🧺 First dibs, then sharing.** When something ripens, whoever planted it gets first dibs for a day. After that, anyone can pick it.
+- **🪱 Look after the soil.** Every patch of soil gets richer or poorer depending on how it's treated. Letting crops go to seed, planting over old plants instead of digging them up, composting rotten produce, and growing perennials and flowers all build it up. Ripping plants out and harvesting quick crops for beans wears it down. Rich soil grows things faster and bigger.
+- **🌳 The garden grows with you.** Every Sunday morning, a well-cared-for garden grows a size, and a worn-out one shrinks. At its biggest, personal plots open up for everyone.
+- **🛒 Seeds, 🧺 pantry and seasons.** Seeds have their own shop in the Garden. Picked produce can be sold, fed to a pet, donated to the museum or composted. Some plants only grow in their season, and there are holiday plants (🎄 in December, ☘️ in March).
+- **🏛️ Museum.** The 🧺 Harvest Basket collection, new garden trophies (🤝 Good Neighbor, 🌳 Steward and more), the 🧑‍🌾 Top Gardener and 🦝 Garden Raccoon titles, and a monthly 🧑‍🌾 Gardener of the Month for whoever looked after the soil best.
+- **💛 A kinder voice.** The garden is the one place the bot is nice to you.
 
 ## Unreleased - Public titles
 
