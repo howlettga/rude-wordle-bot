@@ -61,6 +61,9 @@ export interface Env {
   // Default "lat,lon" for chats that haven't set their own with /setlocation: the fishing day turns over at sunrise
   // there (see fishingDay in fishing-math.ts). Unset or unparseable means RDU.
   FISHING_LOCATION?: string;
+  // Who the flounder's field notes are in honor of, as the chat should see it (see FLOUNDER_NOTES). A secret, so the
+  // name never lands in git. Unset means the notes go out with just the 🎓.
+  FLOUNDER_HONOREE?: string;
   // "1" logs every warden hearing (see Fishing.wardenLog) for `wrangler tail --env dev`. Set only in env.dev.vars.
   WARDEN_DEBUG?: string;
   // Dev only: epoch seconds that replace the Store DO's stored spoilage_since, so fish age on dev without waiting days (see
@@ -77,7 +80,7 @@ export default {
       return handleStoreApi(request, env, ctx);
     }
     const ownerChatId = env.OWNER_CHAT_ID ? Number(env.OWNER_CHAT_ID) : undefined;
-    const bot = new RudeBot(env.BOT_TOKEN, JSON.parse(env.BOT_INFO), buildStorage(env), ownerChatId, env.PUBLIC_URL);
+    const bot = new RudeBot(env.BOT_TOKEN, JSON.parse(env.BOT_INFO), buildStorage(env), ownerChatId, env.PUBLIC_URL, env.FLOUNDER_HONOREE);
     return bot.handleUpdate(request);
   },
 

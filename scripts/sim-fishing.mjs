@@ -1,7 +1,7 @@
 // Simulates /fish with the real math in src/fishing-math.ts (Node 24+ runs the .ts import directly), prints
 // the odds tables, and checks them against the tuning targets. Run after changing FISHING_CONFIG, the tide
 // multipliers, the pet's fish food, the store's prices, gear, or bottles: `npm run sim:fishing`. Exits non-zero if a target is missed.
-import { DEFAULT_LOCATION, FISHING_CONFIG, TIDE_CHART, speciesOfTheDay, seededUniform, fishingDay, nextFishingDayStart, sunriseUtc, bestCastDay, castFactors, castLegality, depthFactor, junkChance, lakeTier, outingRest, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, spotRest, tideFor, tideForecast } from "../src/fishing-math.ts";
+import { DEFAULT_LOCATION, FISHING_CONFIG, FLOUNDER_DAY, TIDE_CHART, isFlounderDay, speciesOfTheDay, seededUniform, fishingDay, nextFishingDayStart, sunriseUtc, bestCastDay, castFactors, castLegality, depthFactor, junkChance, lakeTier, outingRest, rollCatch, rollWeight, rotatingLine, speciesForWeight, speciesTier, spotRest, tideFor, tideForecast } from "../src/fishing-math.ts";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, isSaleDay, salePrice } from "../src/store-math.ts";
 import { GEAR_LINES, castGear } from "../src/gear.ts";
 import { MUSEUM_PERKS } from "../src/collections.ts";
@@ -337,6 +337,22 @@ check(rareShare >= 0.08 && rareShare <= 0.12, `about 1 fish in 10 is rare (${(ra
 check(boostedRareShare >= 0.12 && boostedRareShare <= 0.16, `with Big Game done, about 1 fish in 7 is rare (${(boostedRareShare * 100).toFixed(1)}%)`);
 check(specials[specials.length - 1] === "megalodon", `the megalodon is the rarest rare-or-legendary fish (${specials[specials.length - 1]})`);
 check(megalodonYears <= 3, `our chat still lands a megalodon within 3 years (${megalodonYears.toFixed(1)})`);
+// Flounder Day (FLOUNDER_DAY): every December 4 and no other day, and in the 1-5 lb band the flounder bites BITE times as often.
+const flounderDays = Array.from({ length: 3 * 365 }, (_, i) => 20_000 + i).filter(isFlounderDay);
+check(
+  flounderDays.length === 3 && flounderDays.every((d) => new Date(d * 86_400_000).toISOString().slice(5, 10) === "12-04") && isFlounderDay(Date.UTC(2026, 11, 4) / 86_400_000),
+  `Flounder Day is December 4 each year (${flounderDays.length} in 3 years)`
+);
+const flounderShare = (flounderDay) => {
+  let n = 0;
+  for (let i = 0; i < 100_000; i++) if (speciesForWeight(3, Math.random, 1, flounderDay).species === "flounder") n++;
+  return n / 100_000;
+};
+const [flounderNormal, flounderOnDay] = [flounderShare(false), flounderShare(true)];
+check(
+  flounderOnDay / flounderNormal > FLOUNDER_DAY.BITE * 0.6 && flounderOnDay > 0.4,
+  `on Flounder Day, flounder bite more in the 1-5 lb band (${(flounderNormal * 100).toFixed(0)}% -> ${(flounderOnDay * 100).toFixed(0)}%)`
+);
 check(beansPerPersonDay >= 20 && beansPerPersonDay <= 30, `a player earns about 25 beans a day selling everything (${beansPerPersonDay.toFixed(0)})`);
 check(pct(indexes, 0.05) >= 0.3 && pct(indexes, 0.95) <= 3, `fish prices stay between 0.3x and 3x base 90% of the time (${pct(indexes, 0.05).toFixed(2)}x-${pct(indexes, 0.95).toFixed(2)}x)`);
 check(pct(moves, 0.5) >= 0.2 && pct(moves, 0.5) <= 0.5, `the market is lively: the typical day-to-day move is 20-50% (${(pct(moves, 0.5) * 100).toFixed(0)}%)`);

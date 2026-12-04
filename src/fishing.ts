@@ -3,9 +3,9 @@ import { type MyContext, replyToMessage, replyHTML } from "./context.js";
 import type { StorageService } from "./storage-service.js";
 import type { BottleListing, FishingLeaderboardEntry } from "./durable-objects/fishing.js";
 import { crimeOn, type FeatureFlags } from "./features.js";
-import { FISHING_CONFIG, parseLocation, rotatingLine, sunriseUtc, type GeoLocation } from "./fishing-math.js";
+import { FISHING_CONFIG, FLOUNDER_DAY, parseLocation, rotatingLine, sunriseUtc, type GeoLocation } from "./fishing-math.js";
 import { easternParts, formatEasternClock, formatEasternDateTime } from "./eastern-time.js";
-import { ALREADY_FISHED_LINES, HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "./fishing-lines.js";
+import { ALREADY_FISHED_LINES, FLOUNDER_NOTES, flounderNotePrefix, HIGH_TIDE_LINES, HINT_LINES, JUNK_LINES, LAKE_LINES } from "./fishing-lines.js";
 import { NUDGE_LINES } from "./warden-lines.js";
 import { petDesireLine } from "./pet.js";
 import { fishingSellButton } from "./store.js";
@@ -66,7 +66,8 @@ export class FishingComposer extends Composer<MyContext> {
   constructor(
     private storage: StorageService,
     private ownerChatId: number | undefined,
-    private features: (ctx: MyContext) => Promise<FeatureFlags>
+    private features: (ctx: MyContext) => Promise<FeatureFlags>,
+    private flounderHonoree?: string
   ) {
     super();
     this.command("fish", (ctx) => this.handleFish(ctx));
@@ -196,14 +197,17 @@ export class FishingComposer extends Composer<MyContext> {
       }
     }
     // Exactly one flavor line, so the reply never runs on. Each kind supersedes the ones before it: the
-    // lake line is the fallback, a poor-catch hint beats it, a high tide beats that, and a hungry or
-    // lonely pet beats everything.
+    // lake line is the fallback, a poor-catch hint beats it, a high tide beats that, a flounder's field note
+    // beats that, and a hungry or lonely pet beats everything.
     let flavor = pick(LAKE_LINES[result.lake], `lake:${result.lake}`);
     if (result.hint) {
       flavor = pick(HINT_LINES[result.hint], `hint:${result.hint}`);
     }
     if (result.highTide) {
       flavor = pick(HIGH_TIDE_LINES, "tide");
+    }
+    if (result.kind === "fish" && result.catch.species === FLOUNDER_DAY.SPECIES) {
+      flavor = `${flounderNotePrefix(this.flounderHonoree)} ${pick(FLOUNDER_NOTES, "flounder")}`;
     }
     lines.push((await this.petBegging(ctx, result.kind)) ?? flavor);
     lines.push(...nudge, ...news.publicLines);

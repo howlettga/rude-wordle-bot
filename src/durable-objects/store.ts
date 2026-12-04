@@ -1,6 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../main.js";
-import { seededNormal, seededUniform, speciesOfTheDay, speciesTier, storedOrDefaultLocation, type GeoLocation } from "../fishing-math.js";
+import {
+  FLOUNDER_DAY,
+  isFlounderDay,
+  seededNormal,
+  seededUniform,
+  speciesOfTheDay,
+  speciesTier,
+  storedOrDefaultLocation,
+  type GeoLocation,
+} from "../fishing-math.js";
 import { fishingDayNow } from "../fishing-day.js";
 import { nowSec } from "../util.js";
 import { STORE_CONFIG, fishPriceIndex, fishPricePerLb, fishSalePrice, saleBonus, isSaleDay, salePrice } from "../store-math.js";
@@ -1468,8 +1477,12 @@ export class Store extends DurableObject<Env> {
   }
 
   // Today's species of the day in this chat (see DEMAND_SPECIES), seeded like the sale and the tide, so it's the same
-  // all day and turns over at sunrise. Without the secret there isn't one.
+  // all day and turns over at sunrise. Without the secret there isn't one, except on Flounder Day (see FLOUNDER_DAY),
+  // when it's always flounder.
   private demandOn(chatId: number): { species: string; emoji: string } | null {
+    if (isFlounderDay(this.dayNumber())) {
+      return { species: FLOUNDER_DAY.SPECIES, emoji: FLOUNDER_DAY.EMOJI };
+    }
     const roll = this.dailyRoll(chatId, "demand");
     return roll === null ? null : speciesOfTheDay(roll);
   }

@@ -14,7 +14,7 @@ const AWARDS = awardsFor(SPECIES_CATALOGUE);
 
 console.log("Catalogue");
 check(new Set(CATALOGUE.map((e) => e.id)).size === CATALOGUE.length, `every catalogue id is unique (${CATALOGUE.length} cases)`);
-check(SPECIES_CATALOGUE.length === 27, `27 species today (${SPECIES_CATALOGUE.length})`);
+check(SPECIES_CATALOGUE.length === 28, `28 species today (${SPECIES_CATALOGUE.length})`);
 check(JUNK_CATALOGUE.length === 15, `15 pieces of junk today (${JUNK_CATALOGUE.length})`);
 const goldfish = SPECIES_CATALOGUE.find((e) => e.id === "goldfish");
 const megalodon = SPECIES_CATALOGUE.find((e) => e.id === "megalodon");
