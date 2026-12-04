@@ -1602,8 +1602,8 @@
 
   // The titles row: every public title is always here (👑 Most Decorated and friends), so you can see what's worth winning.
   // One you hold is tappable to pin; one you don't is dimmed like an unearned trophy, with who holds it now under it
-  // ("Unclaimed" when nobody does), and tapping it shows how to win it. The server sends 🦹 Most Wanted only to its holder,
-  // so it shows only then. Hidden when there are no titles at all.
+  // ("Unclaimed" when nobody does), and tapping it shows how to win it. 🦹 Most Wanted never names its holder: the server
+  // sends "Someone" as the name. Hidden when there are no titles at all.
   function renderTitles() {
     const museum = state.museum;
     const titles = museum.trophies.filter((t) => t.title);
@@ -2417,6 +2417,7 @@
     { id: "title:most_decorated", emoji: "👑", name: "Most Decorated", blurb: "Have more trophies than anyone in the chat. Yours only while you lead", title: true, takenBy: "Sam", group: "title" },
     { id: "title:head_curator", emoji: "🏛️", name: "Head Curator", blurb: "Have the most museum cases credited to you. Yours only while you lead", title: true, group: "title" },
     { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", title: true, earned: true, group: "title" },
+    { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts", title: true, takenBy: "Someone", group: "title" },
     { id: "wet_line", emoji: "🎣", name: "Wet Line", blurb: "Catch your first fish", earned: true, earnedAt: 1757000000 },
     { id: "bucket_list", emoji: "🪣", name: "Bucket List", blurb: "Catch 25 fish", earned: true, earnedAt: 1760000000 },
     { id: "centurion", emoji: "💯", name: "Centurion", blurb: "Catch 100 fish" },

@@ -761,7 +761,8 @@ export class Museum extends DurableObject<Env> {
         earnedAt: null,
         detail: null,
         secret: false,
-        takenBy: mineNow ? null : (holder?.name ?? null),
+        // An anonymous title never names its holder.
+        takenBy: mineNow ? null : def.anonymous ? (holder ? "Someone" : null) : (holder?.name ?? null),
         title: true,
         group: "title",
       });
