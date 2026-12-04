@@ -113,7 +113,8 @@ import { verifyStoreLink, type StoreOrigin } from "./store-link.js";
 //   POST /app/api/garden/community/water    { tiles?: [{ row, col }] } (at most the can's size; 409 CAN_RESTING, NOTHING_THIRSTY)
 //   POST /app/api/garden/community/harvest  { row, col } (409 NOT_RIPE, EMPTY, FIRST_DIBS)
 //   POST /app/api/garden/community/pull     { row, col } (409 EMPTY, NOT_ALLOWED)
-//   POST /app/api/garden/community/compost  { row, col, produceId } (409 NOT_YOURS, GONE, NOT_ROTTEN, OFF_PLOT)
+//   POST /app/api/garden/community/compost  { row, col, produceId } or { row, col, fishId } (a rotten bucket fish; needs fishing)
+//                        (409 NOT_YOURS, GONE, NOT_ROTTEN, OFF_PLOT, FISHING_OFF)
 //                        Each answers { text, garden, trophies } like the rest. No soil or health number is ever sent: soil is a band
 //                        per tile and the land is a mood. After each, the card's last line is set, the card refreshed and the
 //                        garden's news posted (see garden.ts); a read that settled something (a Sunday judgement) does the same.
@@ -2451,12 +2452,15 @@ async function communityPull(session: Session, request: Request): Promise<Respon
   return communityReply(session, { text: gardenLines.pulled, line: gardenLines.activityPulled(user.first_name, plant) });
 }
 
-// Composting a rotten piece of produce onto a tile. The Store prices it first (the Garden DO can't), and only a rotten one
-// goes in.
+// Composting something rotten onto a tile: a piece of produce from the pantry, or a fish from the bucket. Produce: the Store
+// prices it first (the Garden DO can't), and only a rotten one goes in. A fish: taken out of the bucket first (marked
+// composted), checked rotten by the Store, then fed to the tile, and put back if anything says no, the same take-then-give-back
+// shape as donating. A Stash fish works too for a viewer whose Black Market is unlocked (anyone else gets GONE, as with feeding),
+// and nothing about it says it was poached. A laced fish is refused.
 async function communityCompost(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);
-  const { row, col, produceId } = body ?? {};
-  if (!isCoord(row) || !isCoord(col) || !isId(produceId)) {
+  const { row, col, produceId, fishId } = body ?? {};
+  if (!isCoord(row) || !isCoord(col) || isId(produceId) === isId(fishId)) {
     return fail(400, "BAD_REQUEST", "Pick something rotten and a tile.");
   }
   const off = gardenOff(session);
@@ -2464,19 +2468,49 @@ async function communityCompost(session: Session, request: Request): Promise<Res
     return off;
   }
   const { storage, chatId, user } = session;
-  const { view } = await readGarden(session);
-  const piece = view.produce.find((p) => p.id === produceId);
-  // Not in the pantry: the DO says whose it was or that it's gone (rotten is moot then).
-  const quote = piece ? (await storage.getProduceQuotes(chatId, user.id, [piece]))[0] : undefined;
-  const result = await storage.communityCompost(chatId, {
-    userId: user.id,
-    firstName: user.first_name,
-    row,
-    col,
-    produceId,
-    rotten: quote?.freshness.band === "rotten",
-  });
+  let rotten: boolean;
+  let giveBack: () => Promise<void> = async () => {};
+  if (isId(fishId)) {
+    if (!session.fishing) {
+      return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
+    }
+    const taken = await takeOwnFish(session, fishId, "compost", "composted");
+    if (!taken.ok) {
+      if (taken.reason === "NOT_YOURS") return fail(403, "NOT_YOURS", MESSAGES.NOT_YOURS);
+      if (taken.reason === "LACED") return fail(409, "LACED", gardenLines.lacedCompost);
+      return fail(409, "GONE", "That's already gone.");
+    }
+    giveBack = () => storage.giveBackFish(chatId, [taken.fish]);
+    try {
+      const [state] = await storage.getFishFreshness(chatId, user.id, [taken.fish.caughtAt]);
+      rotten = state?.band === "rotten";
+    } catch (err) {
+      await giveBack();
+      throw err;
+    }
+  } else {
+    const { view } = await readGarden(session);
+    const piece = view.produce.find((p) => p.id === produceId);
+    // Not in the pantry: the DO says whose it was or that it's gone (rotten is moot then).
+    const quote = piece ? (await storage.getProduceQuotes(chatId, user.id, [piece]))[0] : undefined;
+    rotten = quote?.freshness.band === "rotten";
+  }
+  let result;
+  try {
+    result = await storage.communityCompost(chatId, {
+      userId: user.id,
+      firstName: user.first_name,
+      row,
+      col,
+      produceId: isId(produceId) ? produceId : null,
+      rotten,
+    });
+  } catch (err) {
+    await giveBack();
+    throw err;
+  }
   if (!result.ok) {
+    await giveBack();
     switch (result.reason) {
       case "OFF_PLOT":
         return fail(409, "OFF_PLOT", gardenLines.offPlot);

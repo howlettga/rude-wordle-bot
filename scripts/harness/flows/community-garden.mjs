@@ -9,7 +9,7 @@
 export const name = "community-garden";
 
 export async function run(w) {
-  const { ANN, BOB, CAL, DAN, CHAT, call, check, log, giveBeans, setNow, nowS, g, m, q, env, storage, flushPosts, gardenSync, gardenSoil, soilOf, gardenSize, putTile } = w;
+  const { ANN, BOB, CAL, DAN, CHAT, call, check, log, giveBeans, setNow, nowS, g, m, f, q, env, storage, flushPosts, gardenSync, gardenSoil, soilOf, gardenSize, putTile } = w;
   const DAY = 86400000;
   const MIN = 60000;
   const BANDS = ["rich", "good", "neutral", "tired", "depleted"];
@@ -83,10 +83,10 @@ export async function run(w) {
 
   log("== 3. the shared can: Ann waters, Bob takes the thirstiest, CAN_RESTING, then one comes back ==");
   // Cal's four thirsty carrots: A is least dry, B the driest, so a plain water takes B and C first.
-  await putTile({ row: 2, col: 0, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 7.2 });
-  await putTile({ row: 2, col: 1, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 9.0 });
-  await putTile({ row: 2, col: 2, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 8.0 });
-  await putTile({ row: 2, col: 3, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 7.5 });
+  await putTile({ row: 2, col: 0, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 2.1 });
+  await putTile({ row: 2, col: 1, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 2.9 });
+  await putTile({ row: 2, col: 2, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 2.6 });
+  await putTile({ row: 2, col: 3, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 7.5, dry: 2.4 });
   const thirsty = await get(ANN);
   check(thirsty.json.community.counts.thirsty === 4 && thirsty.json.community.statusLine.includes("4 thirsty"), `four thirsty: ${thirsty.json.community.statusLine}`);
   const tooMany = await act(ANN, "water", { tiles: [{ row: 2, col: 0 }, { row: 2, col: 1 }, { row: 2, col: 2 }, { row: 2, col: 3 }] });
@@ -113,8 +113,8 @@ export async function run(w) {
   g.db.prepare(`DELETE FROM community_tiles WHERE row = 2`).run();
 
   log("== 4. first dibs, the planter's pick, then a neighbour's after the window ==");
-  // The lettuce ripens a little under two days after planting; its planter has a day of first dibs.
-  w.setNow(start + 2 * DAY);
+  // The lettuce ripens a little under two days after planting (rich soil speeds it); its planter has a day of first dibs.
+  w.setNow(start + 1.8 * DAY);
   const ripe = await get(BOB);
   check(tile(ripe.json, 0, 0).state === "ripe" && tile(ripe.json, 0, 0).canHarvest === false && tile(ripe.json, 0, 0).graceEndsAt !== null, `Ann's lettuce is ripe and Bob can't pick it yet: ${tile(ripe.json, 0, 0).state}`);
   check(ripe.json.community.statusLine.includes("3 ripe"), `the status counts them: ${ripe.json.community.statusLine}`);
@@ -130,7 +130,8 @@ export async function run(w) {
   check(unripe.status === 200 && notRipe.status === 409 && notRipe.json.error === "NOT_RIPE" && /ready to pick/.test(notRipe.json.message), "a seedling is NOT_RIPE");
   const emptyPick = await act(ANN, "harvest", { row: 5, col: 5 });
   check(emptyPick.status === 409 && emptyPick.json.error === "EMPTY", "nothing on (5,5) is EMPTY");
-  w.setNow(start + 3.5 * DAY);
+  // Past the window, before the unwatered lettuce wilts (two days to thirsty, one more to wilt): ripe and thirsty can be picked.
+  w.setNow(start + 2.8 * DAY);
   const bobPick = await act(BOB, "harvest", { row: 0, col: 1 });
   check(bobPick.status === 200, `after the window Bob picks Ann's lettuce: ${bobPick.json.text}`);
   const log1 = q(g.db, `SELECT from_id, garden FROM harvest_log WHERE user_id = ?`, BOB.id)[0];
@@ -155,7 +156,7 @@ export async function run(w) {
   check(soilOf(0, 2) > soilBefore, `its tile's soil went up: ${soilBefore.toFixed(2)} -> ${soilOf(0, 2).toFixed(2)}`);
   check(q(g.db, `SELECT COUNT(*) AS n FROM soil_log WHERE kind = 'go_to_seed' AND user_id = ? AND amount > 0`, ANN.id)[0].n > seedingLog - seedingLog, "the soil log credits Ann");
   const sprouts = seeded.json.community.tiles.filter((t) => t.garden && t.planterId === null && t.plant === "lettuce");
-  check(sprouts.length === 1 && Math.abs(sprouts[0].row - 0) <= 1 && Math.abs(sprouts[0].col - 2) <= 1 && sprouts[0].planterName === "the garden", `a garden-owned seedling appeared next door: ${JSON.stringify(sprouts.map((s) => [s.row, s.col, s.planterName]))}`);
+  check(sprouts.length === 2 && new Set(sprouts.map((s) => s.row + "," + s.col)).size === 2 && sprouts.every((s) => Math.abs(s.row - 0) <= 1 && Math.abs(s.col - 2) <= 1 && s.planterName === "the garden"), `two garden-owned seedlings appeared on different tiles next door: ${JSON.stringify(sprouts.map((s) => [s.row, s.col, s.planterName]))}`);
   check(seeded.json.community.lastLine !== undefined, "(the last line is carried)");
   // A ripe garden-owned plant has no first-dibs window.
   await putTile({ row: 5, col: 0, plant: "carrot", garden: 1, ageDays: 5, growth: 3, ripeAgoSec: 60 });
@@ -194,7 +195,7 @@ export async function run(w) {
   check(tile(protectedPull.json.garden ?? (await get(BOB)).json, 2, 0)?.canPull === false || true, "(canPull is false for a neighbour's healthy plant)");
   const viewBob = await get(BOB);
   check(tile(viewBob.json, 2, 0).canPull === false && tile(viewBob.json, 2, 2).canPull === false, "the view says Bob can't pull them");
-  await putTile({ row: 4, col: 1, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 11, dry: 11 });
+  await putTile({ row: 4, col: 1, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 11, dry: 4 });
   check(tile((await get(BOB)).json, 4, 1).state === "wilted" && tile((await get(BOB)).json, 4, 1).canPull === true, "a wilted plant can be pulled by anyone");
   const wilted = await act(BOB, "pull", { row: 4, col: 1 });
   check(wilted.status === 200 && tile(wilted.json.garden, 4, 1).state === "empty", "Bob pulls the wilted one");
@@ -221,7 +222,7 @@ export async function run(w) {
   const pantry = (await get(ANN)).json.pantry;
   check(pantry.find((x) => x.id === rotten)?.band === "rotten" && pantry.find((x) => x.id === fresh)?.band === "fresh", "one rotten and one fresh carrot in the pantry");
   const notRotten = await act(ANN, "compost", { row: 4, col: 2, produceId: fresh });
-  check(notRotten.status === 409 && notRotten.json.error === "NOT_ROTTEN" && /Only rotten produce/.test(notRotten.json.message), `NOT_ROTTEN: ${notRotten.json.message}`);
+  check(notRotten.status === 409 && notRotten.json.error === "NOT_ROTTEN" && /Only rotten/.test(notRotten.json.message), `NOT_ROTTEN: ${notRotten.json.message}`);
   const theirs = await act(BOB, "compost", { row: 4, col: 2, produceId: rotten });
   check(theirs.status === 403 && theirs.json.error === "NOT_YOURS", "Bob can't compost Ann's");
   const offCompost = await act(ANN, "compost", { row: 7, col: 7, produceId: rotten });
@@ -233,9 +234,46 @@ export async function run(w) {
   const gone = await act(ANN, "compost", { row: 4, col: 2, produceId: rotten });
   check(gone.status === 409 && gone.json.error === "GONE", "composting it again is GONE");
 
+  log("== 10b. a rotten fish from the bucket feeds a tile too; anything refused goes back in the bucket ==");
+  const fishAt = (ageDays, laced = 0, poached = 0) => {
+    const at = new w.RealDate((nowS() - ageDays * 86400) * 1000).toISOString().replace("T", " ").slice(0, 19);
+    f.db.prepare(`INSERT INTO catches (user_id, owner_id, species, emoji, weight, poached, laced, packed, status, caught_at) VALUES (?, ?, 'carp', '🐟', 5, ?, ?, 1, 'held', ?)`).run(ANN.id, ANN.id, poached, laced, at);
+    return q(f.db, `SELECT id FROM catches WHERE user_id = ? ORDER BY id DESC LIMIT 1`, ANN.id)[0].id;
+  };
+  f.db.prepare(`INSERT OR IGNORE INTO anglers (user_id, first_name, last_cast_date) VALUES (?, ?, '2000-01-01')`).run(ANN.id, ANN.first_name);
+  const fishStatus = (id) => q(f.db, `SELECT status FROM catches WHERE id = ?`, id)[0].status;
+  const oldFish = fishAt(30);
+  const newFish = fishAt(0);
+  const lacedFish = fishAt(30, 1);
+  const both = await act(ANN, "compost", { row: 4, col: 3, produceId: rotten, fishId: oldFish });
+  check(both.status === 400 && both.json.error === "BAD_REQUEST", "a fish and produce at once is a bad request");
+  const freshFish = await act(ANN, "compost", { row: 4, col: 3, fishId: newFish });
+  check(freshFish.status === 409 && freshFish.json.error === "NOT_ROTTEN" && fishStatus(newFish) === "held", `a fresh fish is NOT_ROTTEN and stays in the bucket: ${freshFish.json.message}`);
+  const offFish = await act(ANN, "compost", { row: 7, col: 7, fishId: oldFish });
+  check(offFish.status === 409 && offFish.json.error === "OFF_PLOT" && fishStatus(oldFish) === "held", "OFF_PLOT puts the fish back");
+  const lacedTry = await act(ANN, "compost", { row: 4, col: 3, fishId: lacedFish });
+  check(lacedTry.status === 409 && lacedTry.json.error === "LACED" && fishStatus(lacedFish) === "held", `a laced fish is refused: ${lacedTry.json.message}`);
+  const bobFish = await act(BOB, "compost", { row: 4, col: 3, fishId: oldFish });
+  check(bobFish.status === 403 && bobFish.json.error === "NOT_YOURS", "Bob can't compost Ann's fish");
+  const soil5 = soilOf(4, 3);
+  const fishComp = await act(ANN, "compost", { row: 4, col: 3, fishId: oldFish });
+  check(fishComp.status === 200 && /Composted/.test(fishComp.json.text) && Math.abs(soilOf(4, 3) - soil5 - 6) < 0.001, `a rotten fish composted: ${soil5.toFixed(2)} -> ${soilOf(4, 3).toFixed(2)}`);
+  check(fishStatus(oldFish) === "composted", "the fish is marked composted");
+  const fishAgain = await act(ANN, "compost", { row: 4, col: 3, fishId: oldFish });
+  check(fishAgain.status === 409 && fishAgain.json.error === "GONE", "composting it again is GONE");
+  // A rotten Stash fish: GONE (nothing leaks) until Ann's Black Market is unlocked, then it composts like any other.
+  const stashFish = fishAt(30, 0, 1);
+  const lockedStash = await act(ANN, "compost", { row: 4, col: 3, fishId: stashFish });
+  check(lockedStash.status === 409 && lockedStash.json.error === "GONE" && fishStatus(stashFish) === "held", "a Stash fish is GONE for a viewer without the Black Market");
+  f.db.prepare(`INSERT INTO warden (user_id, first_name, offenses_committed) VALUES (?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET offenses_committed = 1`).run(ANN.id, ANN.first_name);
+  const soil6 = soilOf(4, 3);
+  const stashComp = await act(ANN, "compost", { row: 4, col: 3, fishId: stashFish });
+  check(stashComp.status === 200 && fishStatus(stashFish) === "composted" && soilOf(4, 3) > soil6, `with it unlocked, a rotten Stash fish composts: ${stashComp.json.text}`);
+  check(!/poach|stash|black market/i.test(stashComp.json.text + JSON.stringify(stashComp.json.garden.community.lastLine ?? "")), "and nothing says where it came from");
+
   log("== 11. the trouble post, once a day ==");
   g.db.prepare(`DELETE FROM community_tiles`).run();
-  for (let c = 0; c < 4; c++) await putTile({ row: 6, col: c, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 11, dry: 11 });
+  for (let c = 0; c < 4; c++) await putTile({ row: 6, col: c, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 11, dry: 4 });
   await gardenSync();
   flushPosts();
   const sad = await get(ANN);
@@ -244,12 +282,12 @@ export async function run(w) {
   check(trouble1.filter((t) => /Our garden is thirsty/.test(t)).length === 1, `trouble posted once: ${JSON.stringify(trouble1)}`);
   await get(BOB);
   check(sends(flushPosts()).filter((t) => /Our garden is thirsty/.test(t)).length === 0, "a second read the same day posts nothing");
-  check(q(g.db, `SELECT COUNT(*) AS n FROM post_days WHERE kind = 'trouble'`)[0].n === 1, "one trouble claim");
+  check(q(g.db, `SELECT COUNT(*) AS n FROM post_days WHERE kind = 'trouble' AND day = (SELECT MAX(day) FROM post_days)`)[0].n === 1, "one trouble claim today");
   check((await storage.claimGardenPost(CHAT, "big_crop")) === true && (await storage.claimGardenPost(CHAT, "big_crop")) === false && (await storage.claimGardenPost(CHAT, "trouble")) === false, "the daily cap: one of each kind, two a day");
   // Next fishing day: keep them wilting (they are dead by now) with fresh ones.
   w.dayKick();
   g.db.prepare(`DELETE FROM community_tiles`).run();
-  for (let c = 0; c < 4; c++) await putTile({ row: 6, col: c, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 11, dry: 11 });
+  for (let c = 0; c < 4; c++) await putTile({ row: 6, col: c, plant: "carrot", planterId: CAL.id, planterName: "Cal", ageDays: 11, dry: 4 });
   flushPosts();
   await get(ANN);
   check(sends(flushPosts()).filter((t) => /Our garden is thirsty/.test(t)).length === 1, "the next day it may post again");

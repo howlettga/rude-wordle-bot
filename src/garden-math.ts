@@ -29,15 +29,27 @@ export const GARDEN_CONFIG = {
     CAN_SIZE: 3, // the chat's shared can: each watering returns CAN_REFILL_MINUTES after use
     CAN_REFILL_MINUTES: 30,
     PLANTS_PER_PERSON: 3, // your own, non-garden-owned, living plants at once
+    // Many hands, so the shared garden drinks faster than a personal plot and the can is worth sharing (see communityPace).
+    THIRST: {
+      CROP_DAYS: 2, // every harvestable plant
+      DECOR_DIVISOR: 4, // a decorative plant's personal thirstDays / this, rounded, kept within MIN..MAX (14 -> 4, 21 -> 5, 28 -> 7)
+      DECOR_MIN_DAYS: 4,
+      DECOR_MAX_DAYS: 7,
+      WILT_AFTER_DRY_DAYS: 1, // after thirstDays
+      DEATH_AFTER_DRY_DAYS: 4, // after thirstDays: three days wilted, so a quiet weekend wilts but doesn't kill
+    },
     JUDGE_WEEKDAY: 0, // Sunday; judged on the first touch after that day's sunrise
+    GROW_ABOVE: 55, // the week's average soil above this grows the plot a size
+    SHRINK_BELOW: 50, // below this shrinks it; anything from SHRINK_BELOW to GROW_ABOVE holds
+    SEEDLINGS: 2, // a crop gone to seed self-sows this many seedlings into empty tiles around it (fewer if there's less room)
     SOIL: {
       START: 50,
       NEUTRAL: 50,
       DRIFT: 0.05, // daily, toward NEUTRAL
       LIVING: 0.5, // daily per tile
       PERENNIAL_OR_COVER: 1,
-      MULCH: 0.1,
-      BARE: -0.3,
+      MULCH: 0.2, // dead plants left in place: the earth heals itself under them
+      BARE: 0, // bare land rests: neither builds nor wears
       DIVERSITY_SPECIES: 6, // daily bonus per planted tile when this many species grow at once
       DIVERSITY_BONUS: 0.25,
       CHOP_DROP: 8,
@@ -163,6 +175,24 @@ function boundaries(plant: PlantType, from: number, to: number): number[] {
   return out.filter((t) => t > from && t < to).sort((a, b) => a - b);
 }
 
+// Dry days past thirstDays before a plant wilts, and before it dies (its own pace, or the personal-plot defaults).
+export function wiltAfter(plant: PlantType): number {
+  return plant.wiltDays ?? GARDEN_CONFIG.WILT_AFTER_DRY_DAYS;
+}
+export function deathAfter(plant: PlantType): number {
+  return plant.deathDays ?? GARDEN_CONFIG.DEATH_AFTER_DRY_DAYS;
+}
+
+// The plant as Our Community Garden grows it: same plant, thirstier (COMMUNITY.THIRST). Every community tile is advanced,
+// viewed and watered with this; personal plots use the catalog plant as it is.
+export function communityPace(plant: PlantType): PlantType {
+  const T = GARDEN_CONFIG.COMMUNITY.THIRST;
+  const thirstDays = plant.harvest
+    ? T.CROP_DAYS
+    : Math.min(T.DECOR_MAX_DAYS, Math.max(T.DECOR_MIN_DAYS, Math.round(plant.thirstDays / T.DECOR_DIVISOR)));
+  return { ...plant, thirstDays, wiltDays: T.WILT_AFTER_DRY_DAYS, deathDays: T.DEATH_AFTER_DRY_DAYS };
+}
+
 // A fresh row for a seed planted now: counted as watered (dry 0), no growth yet.
 // The tile's soil carries over from whatever was there (default neutral, which is all a personal plot uses).
 export function plantTile(plantId: string, nowSec: number, soil: number = GARDEN_CONFIG.COMMUNITY.SOIL.NEUTRAL): TileRow {
@@ -180,7 +210,7 @@ export function advanceTile(row: TileRow, plant: PlantType, nowSec: number, lat:
   if (nowSec <= row.updatedAt) return row;
   const next: TileRow = { ...row, ripeAt: row.ripeAt ?? null, updatedAt: nowSec };
   if (row.dead) return next;
-  const deathAt = plant.thirstDays + GARDEN_CONFIG.DEATH_AFTER_DRY_DAYS;
+  const deathAt = plant.thirstDays + deathAfter(plant);
   const cuts = [row.updatedAt, ...boundaries(plant, row.updatedAt, nowSec), nowSec];
   for (let i = 0; i + 1 < cuts.length; i++) {
     const from = cuts[i]!;
@@ -225,7 +255,7 @@ export function tileView(
   let state: TileState;
   if (row.dead) state = "dead";
   else if (!live) state = "dormant";
-  else if (row.dry >= plant.thirstDays + GARDEN_CONFIG.WILT_AFTER_DRY_DAYS - EPSILON) state = "wilted";
+  else if (row.dry >= plant.thirstDays + wiltAfter(plant) - EPSILON) state = "wilted";
   else if (row.dry >= plant.thirstDays - EPSILON) state = "thirsty";
   else if (mature && plant.harvest !== null) state = "ripe";
   else state = "growing";
@@ -238,7 +268,7 @@ export function tileView(
 export function waterTile(row: TileRow, plant: PlantType, nowSec: number, lat: number): TileRow {
   void lat;
   if (row.dead) return row;
-  const wilted = row.dry >= plant.thirstDays + GARDEN_CONFIG.WILT_AFTER_DRY_DAYS - EPSILON;
+  const wilted = row.dry >= plant.thirstDays + wiltAfter(plant) - EPSILON;
   const growth = wilted ? row.growth * (1 - GARDEN_CONFIG.WILT_SETBACK) : row.growth;
   // A wilted plant that loses growth is no longer ripe; it ripens again when it regrows.
   const ripeAt = growth >= plant.growDays - EPSILON ? (row.ripeAt ?? null) : null;
@@ -389,15 +419,17 @@ export function mayPlantOver(row: TileRow | null, state: TileState | null, plant
 }
 
 // The land after `judgements` Sunday judgements in a row, each deciding on the same average (the caller re-averages between them
-// if it settles soil in between): above NEUTRAL grows a size, below shrinks, exactly NEUTRAL stays, always within MIN..MAX.
+// if it settles soil in between): above GROW_ABOVE grows a size, below SHRINK_BELOW shrinks, in between holds, always within
+// MIN..MAX. The hold band is wide on purpose: the earth keeps a left-alone garden a little above neutral, and only real care
+// grows it.
 export function judgeLand(size: number, averageSoil: number, judgements: number): { size: number; results: ("grew" | "shrank" | "stayed")[] } {
   const results: ("grew" | "shrank" | "stayed")[] = [];
   let now = size;
   for (let i = 0; i < judgements; i++) {
-    if (averageSoil > SOIL.NEUTRAL && now < CG.MAX_SIZE) {
+    if (averageSoil > CG.GROW_ABOVE && now < CG.MAX_SIZE) {
       now++;
       results.push("grew");
-    } else if (averageSoil < SOIL.NEUTRAL && now > CG.MIN_SIZE) {
+    } else if (averageSoil < CG.SHRINK_BELOW && now > CG.MIN_SIZE) {
       now--;
       results.push("shrank");
     } else {

@@ -1078,7 +1078,7 @@ export class StorageService {
     return this.gardenStub(chatId).communityPull(input);
   }
 
-  communityCompost(chatId: number, input: { userId: number; firstName: string; row: number; col: number; produceId: number; rotten: boolean }) {
+  communityCompost(chatId: number, input: { userId: number; firstName: string; row: number; col: number; produceId: number | null; rotten: boolean }) {
     return this.gardenStub(chatId).communityCompost(input);
   }
 

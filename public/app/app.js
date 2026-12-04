@@ -2313,11 +2313,12 @@
   };
   // Our Garden's modes, in the same words. The soil band is the tile's colour: near-black loam down to grey sand.
   const COMMUNITY_MODES = {
+    look: "Tap any tile to see what's growing there. Pick a job above to lend a hand, and tap it again to go back to looking.",
     plant: "Pick a seed, then tap an empty tile. An established plant can be chopped and dropped to feed the soil.",
     water: "Tap the thirsty plants (up to what's in the can), then press the button.",
     harvest: "Tap a ripe ✨ plant you can pick, then press the button.",
     pull: "Tap a plant to pull. Your own, or any that has wilted.",
-    compost: "Pick something rotten from your pantry, then tap a tile to feed.",
+    compost: "Pick something rotten from your pantry or bucket, then tap a tile to feed.",
   };
   const SOIL_WORDS = { rich: "rich soil", good: "good soil", neutral: "ordinary soil", tired: "tired soil", depleted: "worn-out soil" };
   const SOIL_COLORS = {
@@ -2339,13 +2340,14 @@
   let gardenSeed = null; // the plant id picked in the seed tray
   const gardenPicks = new Set(); // the picked tile indexes (one for plant, harvest and clear; any number for water)
   let gardenClearOk = -1; // the index of a living plant the player has confirmed clearing
-  // Our Garden: the mode, the picked tiles ("row,col"), the tile whose second press is confirmed (chop and drop, pull), the
-  // tile last tapped (its detail line), the pantry item picked to compost, and "water the thirstiest" instead of tiles.
-  let cMode = "plant";
+  // Our Garden: the mode (null is just looking: a tap shows the tile and picks nothing), the picked tiles ("row,col"), the tile
+  // whose second press is confirmed (chop and drop, pull), the tile last tapped (its detail line), the pantry item picked to
+  // compost, and "water the thirstiest" instead of tiles.
+  let cMode = null;
   const cPicks = new Set();
   let cConfirm = null;
   let cLook = null;
-  let compostItem = null;
+  let compostItem = null; // the rotten thing picked to compost, by its rottenItems key ("p:3" produce, "f:12" a fish)
   let cThirstiest = false;
   let seedCount = 1; // how many seeds the bottom button buys
   // After watering: tile index -> its soil colour before, so the tile can fade to the new one; cleared once it has played.
@@ -2502,6 +2504,8 @@
     $("garden-tabs").hidden = !loaded;
     $("garden-stats").hidden = !loaded;
     $("garden-sale").hidden = !(loaded && gardenData.onSale);
+    // Plots are only named once they're open: until then nobody knows they exist.
+    $("garden-sale-what").textContent = loaded && gardenData.personal ? "seeds and plots are" : "seeds are";
     for (const t of GARDEN_TABS) if (!loaded) $("garden-tab-" + t.id).hidden = true;
     if (gardenLoad === "idle" && (!loaded || gardenStale)) {
       loadGarden().then(() => {
@@ -2595,7 +2599,13 @@
 
   const minutesUntil = (sec) => Math.max(1, Math.ceil((sec * 1000 - Date.now()) / 60000));
   const inGrace = (t) => t.graceEndsAt !== null && t.graceEndsAt * 1000 > Date.now();
-  const rottenItems = () => (gardenLoaded() ? gardenData.pantry.filter((i) => i.fresh === "rotten") : []);
+  // What can go in the compost: rotten pantry produce, rotten bucket fish, then rotten Stash fish (only there for an unlocked
+  // viewer; never a laced one). Each has a key ("p:3", "f:12", "s:40"), its chip words, and what the compost request sends.
+  const rottenItems = () => [
+    ...(gardenLoaded() ? gardenData.pantry.filter((i) => i.fresh === "rotten") : []).map((i) => ({ key: "p:" + i.id, emoji: i.emoji, name: i.name, body: { produceId: i.id } })),
+    ...(state && state.fishing ? state.bucket.filter((f) => f.fresh === "rotten") : []).map((f) => ({ key: "f:" + f.id, emoji: f.emoji, name: f.species, body: { fishId: f.id } })),
+    ...(state && state.fishing && state.blackMarket ? state.blackMarket.stash.filter((f) => f.fresh === "rotten" && !f.laced) : []).map((f) => ({ key: "s:" + f.id, emoji: f.emoji, name: f.species, body: { fishId: f.id } })),
+  ];
 
   // "Ann's carrot", or "the garden's carrot" for a plant that belongs to the garden.
   function ownedName(t) {
@@ -2607,7 +2617,7 @@
   function cTileWords(t) {
     if (t.state === "empty") return "Empty · " + SOIL_WORDS[t.soil];
     const parts = [capitalize(ownedName(t)), TILE_WORDS[t.state]];
-    if (t.state === "ripe" && !t.garden && inGrace(t)) {
+    if ((t.state === "ripe" || t.state === "thirsty") && t.graceEndsAt && !t.garden && inGrace(t)) {
       parts.push(t.canHarvest ? "you have first dibs until " + clockTime(t.graceEndsAt) : (t.planterName || "the planter") + " has first dibs until " + clockTime(t.graceEndsAt));
     }
     if (t.garden && t.planterName) parts.push("planted by " + t.planterName + ", now the garden's");
@@ -2645,7 +2655,7 @@
       if (t.state === "empty") return "That's already bare soil.";
       if (!cUsable(t)) return (t.garden || !t.planterName ? "The garden" : t.planterName) + " looks after a healthy plant. If it wilts, anyone can pull it.";
     } else if (compostItem === null) {
-      return "Pick something rotten from your pantry first.";
+      return "Pick something rotten first.";
     }
     return null;
   }
@@ -2656,7 +2666,7 @@
     for (const key of [...cPicks]) if (!cTileAt(key)) cPicks.delete(key);
     if (cLook && !cTileAt(cLook)) cLook = null;
     if (cConfirm && !cTileAt(cConfirm)) cConfirm = null;
-    if (compostItem !== null && !rottenItems().some((i) => i.id === compostItem)) compostItem = null;
+    if (compostItem !== null && !rottenItems().some((i) => i.key === compostItem)) compostItem = null;
     const thirsty = c.counts.thirsty + c.counts.wilting;
     $("c-thirst").textContent = thirsty ? "· " + (thirsty === 1 ? "1 needs water" : thirsty + " need water") : "";
     $("c-mood").textContent = c.moodLine;
@@ -2667,7 +2677,7 @@
     $("c-can").textContent = "🪣 ×" + c.can.available + (c.can.nextAt ? " · next back at " + clockTime(c.can.nextAt) : "");
     const grid = $("c-plot");
     grid.style.setProperty("--size", String(c.size));
-    grid.className = "plot community mode-" + cMode;
+    grid.className = "plot community mode-" + (cMode || "look");
     const byKey = new Map(c.tiles.map((t) => [t.key, t]));
     const nodes = [];
     for (let row = 0; row < c.size; row++) {
@@ -2702,17 +2712,16 @@
           ? rotten.map((item) => {
               const chip = el("button", "chip seed-chip");
               chip.type = "button";
-              chip.dataset.compost = String(item.id);
+              chip.dataset.compost = item.key;
               chip.setAttribute("aria-pressed", "false");
               chip.append(el("span", "chip-emoji", item.emoji), el("span", "chip-label", item.name));
-              chip.addEventListener("click", () => pickCompost(item.id));
+              chip.addEventListener("click", () => pickCompost(item.key));
               return chip;
             })
-          : [el("p", "tray-empty", "Nothing rotten in your pantry. Produce that has gone off can feed the soil here.")])
+          : [el("p", "tray-empty", "Nothing rotten in your pantry or bucket. Things that have gone off can feed the soil here.")])
       );
     }
     renderCommunityNotes();
-    $("c-personal-note").hidden = !!gardenData.personal || gardenData.plotsOpen;
   }
 
   // The line under the grid (the tapped tile), the mode's hint, and "Water the thirstiest".
@@ -2721,7 +2730,7 @@
     const look = cLook ? cTileAt(cLook) : null;
     $("c-detail").textContent = look ? cTileWords(look) : "";
     $("c-detail").hidden = !look;
-    let hint = COMMUNITY_MODES[cMode];
+    let hint = COMMUNITY_MODES[cMode || "look"];
     if (cMode === "water" && c.can.available <= 0) {
       hint = "The watering can is resting." + (c.can.nextAt ? " The next watering is back at " + clockTime(c.can.nextAt) + " (in " + minutesUntil(c.can.nextAt) + " min)." : "");
     } else if (cMode === "water" && c.counts.thirsty + c.counts.wilting === 0) {
@@ -2753,9 +2762,10 @@
     return node;
   }
 
+  // Tapping the lit mode turns it off, back to just looking.
   function pickCMode(mode) {
-    if (busy || mode === cMode) return;
-    cMode = mode;
+    if (busy) return;
+    cMode = mode === cMode ? null : mode;
     cPicks.clear();
     cConfirm = null;
     cThirstiest = false;
@@ -2773,12 +2783,18 @@
     updateBottom();
   }
 
-  // Tapping a tile shows its line, and picks it when the mode can use it (or says why not, kindly).
+  // Tapping a tile shows its line, and picks it when the mode can use it (or says why not, kindly). With no mode it only looks.
   function cTap(key) {
     if (busy || !gardenLoaded()) return;
     const t = cTileAt(key);
     if (!t) return;
     cLook = key;
+    if (!cMode) {
+      renderCommunityNotes();
+      haptic("select");
+      markSelection();
+      return;
+    }
     const problem = cProblem(t);
     if (problem) {
       renderCommunityNotes();
@@ -2820,6 +2836,7 @@
     const g = gardenData;
     const c = g.community;
     const base = { clear: true, after: gardenAfter };
+    if (!cMode) return null;
     if (cMode === "water") {
       if (c.can.available <= 0) return { label: "The can is resting", active: false };
       if (cThirstiest) {
@@ -2906,14 +2923,14 @@
       return { ...request, label: living ? "Tap again to pull it for good" : "Pull " + t.emoji + " " + ownedName(t), active: true };
     }
     // Compost: the picked rotten piece goes onto the tile.
-    const item = rottenItems().find((i) => i.id === compostItem);
+    const item = rottenItems().find((i) => i.key === compostItem);
     if (!item) return { label: "Pick something rotten first", active: false };
     return {
       ...base,
       label: "Compost " + item.emoji + " " + item.name + " here",
       active: true,
       path: "/app/api/garden/community/compost",
-      body: { ...cell, produceId: item.id },
+      body: { ...cell, ...item.body },
       done: (result) => done(result, "🍂 Thank you for feeding the soil!"),
     };
   }
@@ -2955,7 +2972,9 @@
       cThirstiest = false;
     }
     for (const node of document.querySelectorAll(".plot-tile")) {
-      const on = node.dataset.cell ? cPicks.has(node.dataset.cell) : gardenPicks.has(Number(node.dataset.idx));
+      // Just looking, the tile being looked at is lit instead.
+      const cell = node.dataset.cell;
+      const on = cell ? cPicks.has(cell) || (!cMode && cell === cLook) : gardenPicks.has(Number(node.dataset.idx));
       node.classList.toggle("selected", on);
       node.setAttribute("aria-pressed", on ? "true" : "false");
     }
@@ -2965,7 +2984,7 @@
       chip.setAttribute("aria-pressed", on ? "true" : "false");
     }
     for (const chip of document.querySelectorAll(".chip[data-compost]")) {
-      const on = Number(chip.dataset.compost) === compostItem;
+      const on = chip.dataset.compost === compostItem;
       chip.classList.toggle("selected", on);
       chip.setAttribute("aria-pressed", on ? "true" : "false");
     }
@@ -3227,7 +3246,7 @@
         confirm() {
           subTab.garden = "community";
           cMode = "compost";
-          compostItem = item.id;
+          compostItem = "p:" + item.id;
           cPicks.clear();
           selected = null;
           haptic("select");
@@ -3247,32 +3266,26 @@
     };
   }
 
-  // The shop: every plant in catalog order, in season first. Out of season ones are greyed with ❄️ (or the holiday window).
+  // The shop: only what's in season, in catalog order. The rest turn up when their season (or holiday) comes round.
   function renderSeeds() {
-    const shop = gardenData.shop;
-    const ordered = [...shop.filter((p) => p.inSeason), ...shop.filter((p) => !p.inSeason)];
+    const inSeason = gardenData.shop.filter((p) => p.inSeason);
     $("seed-shop").replaceChildren(
-      ...ordered.map((p) => {
-        const grows = "Grows in " + plural(p.growDays, "day");
-        const sub = p.inSeason ? grows + " · " + (p.harvest || "Decorative · hardy") : "❄️ " + (p.holiday || seasonsText(p.seasons));
-        return row({
-          key: "seed:" + p.plant,
-          emoji: p.emoji,
-          title: p.name,
-          sub,
-          sub2: p.inSeason && p.held > 0 ? "You have " + p.held : p.inSeason ? undefined : grows + " · " + (p.harvest || "Decorative · hardy"),
-          price: beans(p.price),
-          fullPrice: p.fullPrice === null ? undefined : p.fullPrice,
-          dim: !p.inSeason || state.balance < p.price,
-          label: p.name + " seeds for " + beans(p.price) + saleLabel(p.fullPrice) + (p.inSeason ? "" : ", out of season"),
-        });
-      })
+      ...(inSeason.length
+        ? inSeason.map((p) =>
+            row({
+              key: "seed:" + p.plant,
+              emoji: p.emoji,
+              title: p.name,
+              sub: "Grows in " + plural(p.growDays, "day") + " · " + (p.harvest || "Decorative · hardy"),
+              sub2: p.held > 0 ? "You have " + p.held : undefined,
+              price: beans(p.price),
+              fullPrice: p.fullPrice === null ? undefined : p.fullPrice,
+              dim: state.balance < p.price,
+              label: p.name + " seeds for " + beans(p.price) + saleLabel(p.fullPrice),
+            })
+          )
+        : [el("li", "empty", "Nothing is in season right now. Check back soon. 🌱")])
     );
-  }
-
-  // "Summer" or "Spring, Summer" for a plant's seasons.
-  function seasonsText(seasons) {
-    return Array.isArray(seasons) && seasons.length ? seasons.map(capitalize).join(", ") : "Out of season";
   }
 
   // The pantry: what's been picked, oldest first, with the same freshness marks as the bucket.
@@ -4227,10 +4240,13 @@
     if (action === "compost") {
       const cell = cellAt(b.row, b.col);
       if (!cell) fail(409, "OFF_PLOT", "That's not part of our garden.");
-      const item = g.pantry.find((i) => i.id === b.produceId);
-      if (!item) fail(409, "GONE", "That's already gone.");
-      if (item.band !== "rotten") fail(409, "NOT_ROTTEN", "That hasn't gone off yet, so it's better eaten or sold. 🥕");
-      g.pantry.splice(g.pantry.indexOf(item), 1);
+      // A rotten bucket fish composts too.
+      const fish = b.fishId !== undefined ? mock.bucket.find((f) => f.id === b.fishId) || (mock.bm ? mock.stash.find((f) => f.id === b.fishId && !f.laced) : null) : null;
+      const item = fish ? null : g.pantry.find((i) => i.id === b.produceId);
+      if (!fish && !item) fail(409, "GONE", "That's already gone.");
+      if (fish ? mockFresh(fish) !== "rotten" : item.band !== "rotten") fail(409, "NOT_ROTTEN", "Only rotten things go in the compost. This one is still good to use. 🍂");
+      if (fish) (mock.bucket.includes(fish) ? mock.bucket : mock.stash).splice((mock.bucket.includes(fish) ? mock.bucket : mock.stash).indexOf(fish), 1);
+      else g.pantry.splice(g.pantry.indexOf(item), 1);
       cell.soil = mockBump(cell.soil, 1);
       return reply("🍂 Composted onto the soil. Thank you!", me + " composted something rotten. Thank you! 🍂");
     }

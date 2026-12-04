@@ -151,7 +151,8 @@ export const offPlot = "That spot is resting for now. It'll be back when our gar
 export function notAllowedToPull(planter: string): string {
   return `${planter} is still looking after this one. 🌱`;
 }
-export const notRotten = "Only rotten produce goes in the compost. This one is still good to use. 🍂";
+export const lacedCompost = "That one isn't safe for the soil. Let's keep it out of the garden. 🍂";
+export const notRotten = "Only rotten things go in the compost. This one is still good to use. 🍂";
 
 // Posts to the chat, rare and warm.
 export function weekly(result: "grew" | "shrank" | "stayed", size: number): string {

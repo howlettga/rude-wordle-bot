@@ -370,7 +370,7 @@ check(
 );
 check(PRODUCE_CATALOGUE.every((e) => e.kind === "produce" && e.tier === "produce" && e.minLb === 0 && e.maxLb === 0), "produce entries are kind and tier produce, weightless");
 check(CATALOGUE.slice(-PRODUCE_CATALOGUE.length).every((e) => e.kind === "produce"), "produce comes after the junk in CATALOGUE");
-check(!SPECIES_CATALOGUE.some((e) => e.kind === "produce") && SPECIES_CATALOGUE.length === 27, "produce is not in SPECIES_CATALOGUE (the field guide, record wall and every-species trophies read it)");
+check(!SPECIES_CATALOGUE.some((e) => e.kind === "produce") && SPECIES_CATALOGUE.length === 28, "produce is not in SPECIES_CATALOGUE (the field guide, record wall and every-species trophies read it)");
 const basket = COLLECTIONS.find((c) => c.id === "harvest_basket");
 check(basket?.emoji === "🧺" && basket.perk === "seed_discount" && basket.reward === "Seeds cost 🫘1 less", "Harvest Basket: reward and perk");
 check(collectionItems(basket, CATALOGUE).join(",") === PRODUCE_CATALOGUE.map((e) => e.id).join(","), "Harvest Basket holds exactly the produce");

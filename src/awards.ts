@@ -486,8 +486,9 @@ export const TITLES: TitleDef[] = [
   { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", public: true },
   { id: "title:top_gardener", emoji: "🧑‍🌾", name: "Top Gardener", blurb: "Harvest the most this month. Yours only while you lead", public: true },
   { id: "title:garden_raccoon", emoji: "🦝", name: "Garden Raccoon", blurb: "Pick the most from your neighbours' plants this month. Yours only while you lead", public: true },
-  // Held by whoever the Fishing DO says has the highest heat (a live title: see Museum.state's view.live).
-  { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts" },
+  // Held by whoever the Fishing DO says has the highest heat (a live title: see Museum.state's view.live). Everyone can
+  // see it's out there, never whose it is: a crime title doesn't name names.
+  { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts", public: true, anonymous: true },
 ];
 
 // Monthly awards: granted lazily by the Museum DO once a month is over (see Museum.grantMonthly), all through one

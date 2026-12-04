@@ -21,6 +21,8 @@ export interface PlantType {
   seasons: Season[] | "all";
   holiday?: HolidayWindow; // a holiday plant: plantable and "in season" only inside the window
   thirstDays: number; // days one watering lasts
+  wiltDays?: number; // dry days past thirstDays before it wilts (default GARDEN_CONFIG.WILT_AFTER_DRY_DAYS)
+  deathDays?: number; // dry days past thirstDays before it dies (default GARDEN_CONFIG.DEATH_AFTER_DRY_DAYS)
   harvest: {
     produce: string; // emoji
     count: [number, number]; // inclusive

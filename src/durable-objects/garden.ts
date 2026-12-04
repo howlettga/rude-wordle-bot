@@ -10,6 +10,7 @@ import {
   advanceTile,
   canPlant,
   canState,
+  communityPace,
   establishedAt,
   graceEndsAt,
   goesToSeedAt,
@@ -44,6 +45,13 @@ import { CREATE_CARDS_TABLE_SQL, latestCard, recordCard, type CardRef } from "./
 const CG = GARDEN_CONFIG.COMMUNITY;
 const DAY = 86400;
 const MAX_SIDE = CG.MAX_SIZE;
+// Every plant at Our Community Garden's thirstier pace (communityPace). Community tiles always look their plant up here.
+const COMMUNITY_PLANTS: Map<string, PlantType> = new Map([...PLANT_BY_ID].map(([id, plant]) => [id, communityPace(plant)]));
+// A community plant can be picked while ripe, or ripe and thirsty: at the garden's pace a crop is often thirsty by the time it
+// ripens, and needing the can before every pick would make the can a toll. A wilted plant can't be picked until it's watered.
+function ripeToPick(row: TileRow, state: TileState): boolean {
+  return state === "ripe" || (state === "thirsty" && row.ripeAt !== null && row.ripeAt !== undefined);
+}
 
 export interface CommunityTileView {
   row: number;
@@ -727,8 +735,10 @@ export class Garden extends DurableObject<Env> {
           if (!tiles.get(tileKey(nr, nc))!.row) open.push(tileKey(nr, nc));
         }
       }
-      const spot = open.length > 0 ? tiles.get(open[Math.floor(Math.random() * open.length)]!)! : null;
-      if (spot) {
+      // Up to SEEDLINGS different empty neighbours, picked at random, each get a garden-owned seedling.
+      for (let n = 0; n < CG.SEEDLINGS && open.length > 0; n++) {
+        const [key] = open.splice(Math.floor(Math.random() * open.length), 1);
+        const spot = tiles.get(key!)!;
         spot.row = plantTile(plant.id, at, spot.soil);
         spot.planterId = null;
         spot.planterName = "the garden";
@@ -754,13 +764,17 @@ export class Garden extends DurableObject<Env> {
         for (const t of grid) if (t.row && !t.row.dead) species.add(t.row.plant);
         const diverse = species.size >= CG.SOIL.DIVERSITY_SPECIES;
         for (const t of grid) {
-          const plant = t.row ? PLANT_BY_ID.get(t.row.plant) : undefined;
+          const plant = t.row ? COMMUNITY_PLANTS.get(t.row.plant) : undefined;
           if (!t.row || !plant) {
             t.soil = soilAfter(t.soil, days, "bare", false);
             continue;
           }
           const cover = t.row.dead ? "mulch" : isPerennialOrCover(plant) ? "perennial_or_cover" : "living";
-          t.row = advanceTile({ ...t.row, updatedAt: a }, plant, b, lat, soilGrowthScale(t.soil));
+          // A plant due to go to seed inside this piece stops there, so going to seed is judged at its own moment and a thirsty
+          // plant that would die later in the same piece still seeds first (see the seeding pass below).
+          const seedAt = t.row.dead ? null : goesToSeedAt(t.row, t.garden);
+          const until = seedAt !== null && seedAt < b ? Math.max(a, seedAt) : b;
+          t.row = advanceTile({ ...t.row, updatedAt: a }, plant, until, lat, soilGrowthScale(t.soil));
           t.soil = soilAfter(t.soil, days, cover, diverse);
           // Established plants become the garden's, but never while their planter's first-dibs window is open: a plant that
           // ripened late keeps its grace (and its planter's chop-and-drop protection) until the window closes.
@@ -772,10 +786,13 @@ export class Garden extends DurableObject<Env> {
         for (let row = 0; row < size; row++) {
           for (let col = 0; col < size; col++) {
             const t = tiles.get(tileKey(row, col))!;
-            const plant = t.row ? PLANT_BY_ID.get(t.row.plant) : undefined;
+            const plant = t.row ? COMMUNITY_PLANTS.get(t.row.plant) : undefined;
             if (!t.row || !plant || t.row.dead) continue;
             const seedAt = goesToSeedAt(t.row, t.garden);
-            if (seedAt !== null && b >= seedAt) goToSeed(row, col, t, plant, b);
+            if (seedAt === null || b < seedAt) continue;
+            goToSeed(row, col, t, plant, Math.min(b, Math.max(a, seedAt)));
+            // A regrowing plant lives on: bring it the rest of the way through the piece.
+            if (t.row && !t.row.dead && t.row.updatedAt < b) t.row = advanceTile(t.row, plant, b, lat, soilGrowthScale(t.soil));
           }
         }
       }
@@ -897,7 +914,7 @@ export class Garden extends DurableObject<Env> {
 
   // A tile's derived state (null when empty or its plant is unknown).
   private stateOf(s: Settled, t: CTile): { plant: PlantType; view: ReturnType<typeof tileView> } | null {
-    const plant = t.row ? PLANT_BY_ID.get(t.row.plant) : undefined;
+    const plant = t.row ? COMMUNITY_PLANTS.get(t.row.plant) : undefined;
     return t.row && plant ? { plant, view: tileView(t.row, plant, s.now, s.lat) } : null;
   }
 
@@ -955,7 +972,7 @@ export class Garden extends DurableObject<Env> {
         if (view.state === "dead") counts.dead++;
         else living++;
         if (view.state === "thirsty") counts.thirsty++;
-        if (view.state === "ripe") counts.ripe++;
+        if (ripeToPick(t.row, view.state)) counts.ripe++;
         if (view.state === "wilted") counts.wilting++;
         if (t.planterId === userId && !t.garden && !t.row.dead) myPlants++;
         tiles.push({
@@ -974,7 +991,7 @@ export class Garden extends DurableObject<Env> {
           garden: t.garden,
           graceEndsAt: t.garden ? null : graceEndsAt(t.row),
           establishedAt: establishedAt(t.row.plantedAt, plant),
-          canHarvest: view.state === "ripe" && mayHarvest(t.row, t.planterId, t.garden, userId, s.now),
+          canHarvest: ripeToPick(t.row, view.state) && mayHarvest(t.row, t.planterId, t.garden, userId, s.now),
           canPull: mayPull(view.state, t.planterId, userId),
           canPlantOver: view.state !== "dead" && mayPlantOver(t.row, view.state, plant, s.now, t.garden),
         });
@@ -1086,7 +1103,7 @@ export class Garden extends DurableObject<Env> {
         const t = this.tileAt(s, input.row, input.col);
         const info = t ? this.stateOf(s, t) : null;
         if (!t || !t.row || !info) return { ok: false, reason: "EMPTY" };
-        if (info.view.state !== "ripe") return { ok: false, reason: "NOT_RIPE" };
+        if (!ripeToPick(t.row, info.view.state)) return { ok: false, reason: "NOT_RIPE" };
         if (!mayHarvest(t.row, t.planterId, t.garden, input.userId, s.now)) {
           return { ok: false, reason: "FIRST_DIBS", planterName: t.planterName ?? "the garden", until: graceEndsAt(t.row) ?? s.now };
         }
@@ -1095,7 +1112,7 @@ export class Garden extends DurableObject<Env> {
         const ranked: { row: number; col: number; t: CTile; plant: PlantType; rank: number; ripeAt: number }[] = [];
         for (const { row, col, t } of this.visibleTiles(s)) {
           const info = this.stateOf(s, t);
-          if (!info || !t.row || info.view.state !== "ripe" || !mayHarvest(t.row, t.planterId, t.garden, input.userId, s.now)) continue;
+          if (!info || !t.row || !ripeToPick(t.row, info.view.state) || !mayHarvest(t.row, t.planterId, t.garden, input.userId, s.now)) continue;
           ranked.push({ row, col, t, plant: info.plant, rank: t.planterId === input.userId ? 0 : t.garden ? 1 : 2, ripeAt: t.row.ripeAt ?? 0 });
         }
         ranked.sort((a, b) => a.rank - b.rank || a.ripeAt - b.ripeAt);
@@ -1166,18 +1183,20 @@ export class Garden extends DurableObject<Env> {
     firstName: string;
     row: number;
     col: number;
-    produceId: number;
+    produceId: number | null; // null: something rotten from outside the garden (a fish), already taken and checked by the caller
     rotten: boolean;
   }): Promise<{ ok: true } | { ok: false; reason: "OFF_PLOT" | "NOT_YOURS" | "GONE" | "NOT_ROTTEN" }> {
     return this.communityRun((s) => {
       const sql = this.ctx.storage.sql;
       const t = this.tileAt(s, input.row, input.col);
       if (!t) return { ok: false, reason: "OFF_PLOT" } as const;
-      const found = sql.exec<{ user_id: number; status: string }>(`SELECT user_id, status FROM produce WHERE id = ?`, input.produceId).toArray()[0];
-      if (!found || found.user_id !== input.userId) return { ok: false, reason: "NOT_YOURS" } as const;
-      if (found.status !== "held") return { ok: false, reason: "GONE" } as const;
+      if (input.produceId !== null) {
+        const found = sql.exec<{ user_id: number; status: string }>(`SELECT user_id, status FROM produce WHERE id = ?`, input.produceId).toArray()[0];
+        if (!found || found.user_id !== input.userId) return { ok: false, reason: "NOT_YOURS" } as const;
+        if (found.status !== "held") return { ok: false, reason: "GONE" } as const;
+      }
       if (!input.rotten) return { ok: false, reason: "NOT_ROTTEN" } as const;
-      sql.exec(`UPDATE produce SET status = 'composted' WHERE id = ?`, input.produceId);
+      if (input.produceId !== null) sql.exec(`UPDATE produce SET status = 'composted' WHERE id = ?`, input.produceId);
       this.logSoil(input.userId, input.firstName, "compost", this.applySoilEvent(t, "compost"), s.now);
       return { ok: true } as const;
     });
