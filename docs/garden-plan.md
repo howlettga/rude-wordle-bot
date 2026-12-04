@@ -1,8 +1,199 @@
 # Gardening: design plan
 
-A personal garden for every player. Buy seeds at the store, plant them in a small plot in the store page, water them over days and weeks, and harvest produce to sell, feed the pets, donate to the museum, or keep growing. A garden can be shared to the chat as an emoji picture. A collaborative chat plot and a garden explorer come later.
+**Our Community Garden:** one shared plot per chat that everyone plants, waters and harvests together, in the chat and in the store page. Whoever takes care of the land makes it grow, and neglect makes it shrink. It's warm and kind where the rest of the bot is rude.
 
-This is a **design** plan: the systems, the data model, the first catalog, and the decisions still open. Once those are settled, it gets split into execution packages like the earlier plans.
+This plan has two parts:
+1. **The community garden (12-03), the one we're building.** See "Our Community Garden" below and `docs/community-garden-execution.md`.
+2. **Personal plots, built and switched off.** Everything from "What changed since the first draft" down is the v1 personal-plot design, built on this branch (`docs/garden-execution.md`) and kept behind a switch for later. Most of its parts (the catalog, the growth math, seasons, produce, spoilage, the pantry, the seed shop, the museum hooks) are reused as they are by the community garden.
+
+## Why the pivot (12-03)
+
+Personal plots were tried on dev and work, but they feel like a lonely farm game: nothing happens in the chat, and nobody else is involved. What makes this bot fun is the chat doing things together (the pet, the store card, crime). So the garden starts as one shared plot: some chaos, some kindness, and a card in the chat everyone works on.
+
+## Our Community Garden: decisions
+
+From 12-03, revised the same day:
+
+1. **The garden lives in the chat and the store page.** A live 🌻 garden card in the chat shows the plot and has buttons for the shared work. The store page's 🌱 Garden place has the detailed work: choosing tiles, planting, pulling, composting, the seed shop and the pantry.
+2. **A ripe crop has a grace window.** Its planter has first dibs for a day; after that anyone can pick it, and whoever picks it keeps the produce.
+3. **Plants are protected, with time limits.** Nobody can pull someone else's healthy plant. Anyone can pull a wilted or dead one, and the planter can always pull their own. Once a plant has been in the ground long enough (see "Chop-and-drop"), anyone can plant over it.
+4. **Watering is per tile, and the watering can is shared by the whole chat.** It holds 3 waterings, and each one comes back 30 minutes after it's used. The card's 💧 button uses what's in the can on the thirstiest plants; in the page you pick the tiles.
+5. **Limits:** each person can have at most 3 of their own plants growing at once. Harvesting isn't limited.
+6. **The land grows with stewardship, judged weekly.** Every tile has its own **soil**, which regenerative practices build and extractive ones deplete. **Every Sunday at sunrise** the average soil is judged: above 50 the plot grows a size, below 50 it shrinks, exactly 50 it stays. It runs from 4×4 to 8×8, starting at 6×6.
+7. **Personal plots unlock at 8×8.** While the garden is at its biggest, personal plots are open. A Sunday that shrinks it closes them again; their plants rest, never lost.
+8. **No numbers in public.** Health and soil are never shown as numbers. The page shows soil as **colour**, and the card shows soil as coloured squares on empty tiles plus a few words about the land's mood.
+9. **Plants drift toward the garden after a while.** A plant that has been in the ground long enough, and every self-sown seedling, belongs to "the garden": anyone can harvest it as soon as it's ripe, and it no longer counts toward its planter's 3-plant limit.
+10. **Positive by default, negative only for over-harvesting.** Ordinary play (planting, keeping things growing, harvesting now and then) should leave the soil slightly better. The way to hurt the land is farming it for money: harvesting fast crops the moment they ripen, over and over, and ripping plants out.
+11. **The chat hears about it frugally:** the card updates in place, and only a few moments post on their own (the Sunday judgement, personal plots opening or closing, the garden badly thirsty, a big crop picked by a neighbour), with a small daily cap.
+12. **No crime in the garden.**
+13. **Personal plots stay built** behind their own feature switch, and share almost all the infrastructure. A few things are personal-only (🍂 Brown Thumb, sharing a plot, the plot ladder).
+14. **The rest carries over:** the pantry, selling, feeding pets, spoilage, seasons and holiday plants, the Harvest Basket collection, 🧑‍🌾 Top Gardener (most harvests), and the new 🦝 Garden Raccoon (most picked from neighbours).
+15. **"Our Community Garden," in a kind voice:** gentle and community-minded, the opposite of the bot's usual rudeness, all in one lines file.
+
+## Commercial vs regenerative
+
+The idea behind the soil: **beans come from extracting, and soil comes from restraint.** Selling and buying never touch the soil directly. Only practices do.
+
+| Practice | Real-world idea | In the garden | Soil |
+|---|---|---|---|
+| **Roots in the ground** | Living roots feed soil life | A tile with a living plant gains soil a little each day | + |
+| **Perennials and cover crops** | Plants that stay put protect and build soil | Regrowing plants (herbs, rose, strawberry, peas, tomato, pepper, apple) and decorative plants gain soil faster | ++ |
+| **Chop-and-drop (no-till)** | Cut the old plant and leave it as mulch instead of digging it up | Planting over an established plant chops it in place | ++ |
+| **Going to seed** | Let some crops finish their life and reseed | A ripe crop left unpicked goes to seed: it enriches its tile and self-sows a seedling next door | ++ |
+| **Compost** | Turn waste back into soil | Rotten produce can be composted onto a tile instead of sold for 🫘1 | ++ |
+| **Mulch** | Dead plant matter left on the surface | A dead plant left in place gains a little soil until it's cleared | + |
+| **Diversity** | Polycultures beat monocultures | Many different plants growing at once gives every planted tile a small daily bonus | + |
+| **Bare soil** | Exposed soil erodes | An empty tile loses soil a little each day | − |
+| **Tilling** | Digging up the soil breaks its structure | Pulling a living plant | −− |
+| **Stripping** | Harvesting and removing the whole crop takes nutrients out | Harvesting a one-harvest plant (the tile clears) costs its tile; a regrowing plant's harvest costs a little | − to −− |
+
+How it adds up:
+- **Fast annuals farmed for money lose soil.** Lettuce and carrots replanted and picked the moment they ripen spend more soil than their few days of roots give back.
+- **Slow annuals roughly break even.** Garlic, pumpkin and watermelon have many days of roots per harvest.
+- **Perennials, cover crops, going to seed and chop-and-drop build soil.**
+
+So a chat that plants a mix, keeps things growing and lets some crops finish ends the week above 50. A chat that strips the garden for beans ends it below.
+
+**Soil pays back.** Rich soil grows plants faster (up to about +25%) and gives bigger harvests (+1 at the top). Poor soil grows slower (down to about −20%) and gives smaller ones (−1, never below 1). That makes regenerative play the better long game: commercial play earns more this week, and it drains the plot.
+
+## How it works
+
+### The plot
+
+- **One per chat,** stored by row and column, so resizing never moves a plant.
+- **Sizes run from 4×4 to 8×8, starting at 6×6** (36 tiles). New tiles from a grow start at neutral soil.
+- **Every tile remembers its planter.** The page shows it on tap ("Ann's tomato · ripe · Ann has first dibs until 3:00pm").
+- **When the land shrinks,** the last row and column go **fallow**: their plants and soil are kept, paused and hidden, and come back when the land grows. Nobody loses a plant to shrinking.
+
+### Soil
+
+- **Each tile has soil from 0 to 100,** starting at 50 (neutral). It's computed lazily, like growth.
+- **Daily, per tile:** a living plant +1; a perennial or decorative plant +2 instead; a dead plant (mulch) +0.5; an empty tile −1. With 6 or more different plants growing in the garden, every planted tile gets +0.5 more.
+- **Events, on the tile:** chop-and-drop +8, going to seed +5, compost +6, pulling a living plant −8, a one-harvest plant harvested −6, a regrowing plant harvested −2.
+- **Drift:** every day, soil moves 2% of the way back toward 50, so a rich garden needs ongoing care and a poor one slowly heals when left alone.
+- **Effects:** growth speed and harvest size scale with the tile's soil as above.
+- **The weekly judgement** is the average soil over the visible tiles.
+- **All numbers are in `GARDEN_CONFIG.COMMUNITY.SOIL`,** to be tuned with the sim.
+  - **Sim targets:** a mixed, cared-for garden ends weeks above 50. Fast annuals stripped for beans end below. A garden left alone with a few plants drifts down slowly through bare soil. A garden fully neglected for two weeks shrinks.
+
+### Showing soil (no numbers)
+
+- **In the page, the soil colour is soil richness:**
+  - rich soil is dark, almost black loam
+  - neutral is mid brown
+  - tired soil is pale tan
+  - depleted soil is grey and sandy
+
+  It's sent to the page as one of five bands, never as a number.
+- **Moisture moves off the soil colour,** since soil now has its own. It shows as the water bar along the bottom of each tile, a cracked overlay when thirsty, and the 💧 badge.
+- **In the card,** empty tiles show their soil as a coloured square: 🟫 rich or good, 🟧 tired, 🟨 depleted. A line about the land's mood (thriving, healthy, needs some love, struggling) comes from the average soil.
+
+### Growing, watering, ripening
+
+- **Thirst, wilting and death** work as for personal plots (7 / 10 / 14 days for a typical plant; decorative plants are hardier). Growth speed is scaled by the tile's soil.
+- **The grace window:** when a plant ripens, its planter has first dibs for 24 hours. Garden-owned plants (see below) have no grace window.
+- **Going to seed:** a ripe crop nobody picks for 3 days after its grace window goes to seed.
+  - The tile gains soil, and a garden-owned seedling of the same plant appears on a random empty neighbouring tile, if there is one.
+  - A one-harvest plant is then spent and left as mulch.
+  - A regrowing plant drops that crop and starts its next round.
+  - This replaces "overripe crops harm the land": not harvesting is now a regenerative choice, not a mistake.
+
+### Chop-and-drop and garden ownership
+
+- **A plant is established** once it's been in the ground for its grow time plus a few days: `growDays + ESTABLISH_EXTRA_DAYS` (4), and at least 7 days.
+  - Lettuce: 7 days.
+  - Carrot: 7.
+  - Garlic: 12.
+  - Pumpkin: 18.
+  - Rose: 14.
+  - Tree: 25.
+
+  These are starting numbers to tune.
+- **Anyone can plant over an established plant** (chop-and-drop), except while its grace window is open. The old plant becomes mulch (+8 soil), and any crop on it goes back into the soil.
+- **An established plant belongs to the garden.** Anyone can harvest it as soon as it's ripe, and it stops counting toward its planter's 3-plant limit. The page still shows who planted it ("Planted by Ann · now the garden's").
+- **Self-sown seedlings belong to the garden** from the start.
+
+### The shared watering can
+
+- **One can for the chat,** holding 3 waterings. Each watering comes back 30 minutes after it's used. The page shows how many are in it and when the next one is back.
+- **Watering a thirsty or wilted plant** revives it. Watering a moist plant isn't allowed (it would waste the can), so the card's button and the page skip moist plants.
+- **Watering is care for the plants, not the soil.** It keeps them alive and yielding, and it counts for 🤝 Good Neighbor.
+
+### Limits
+
+- **Your own plants:** at most 3 growing at once. Garden-owned plants, spent plants and dead plants don't count.
+- **Seeds cost beans** in the Garden's seed shop.
+- **Harvesting isn't limited.**
+
+### The weekly judgement (Sunday at sunrise)
+
+- **It happens lazily,** on the first touch after Sunday's sunrise (a quiet chat catches up all the Sundays it missed, one at a time).
+- **Average soil above 50:** grow one size (up to 8×8). **Below 50:** shrink one size (down to 4×4). **Exactly 50:** stay.
+- **The post:** "🌳 Our garden grew to 7×7 this week! Thank you, everyone." or "🌱 Our garden is resting at 5×5 this week. A little care will bring it back."
+- **At 8×8,** personal plots open, with a post when they do. A shrink below 8×8 closes them, with a gentle post.
+
+### The garden card
+
+- **`/garden`** posts it, and it's edited in place after every garden action, from the chat or the page.
+
+  ```
+  🌻 Our Community Garden
+  🟫🥕🥕🌷🟫🟧
+  🌱🍅🍅🟫🥦🟫
+  🟫🌿🥀🟫🟫🌲
+  🟫🟫🟨🟫🎄🟫
+  🟫🌼🟫🥔🟫🟫
+  🟫🟫🟫🟫🟫🟫
+  💧 4 thirsty · ✨ 2 ripe · 🥀 1 wilting · 🪣 2 in the can
+  🌱 The land is thriving
+  Ann watered the garden. Thank you! 💧
+  ```
+
+- **Buttons:** 💧 Water (what's in the can, on the thirstiest), 🧺 Harvest (one ripe plant you may pick), and 🌱 Open the garden (the page, on the Garden place).
+
+### Posts (frugal)
+
+At most 2 garden posts a fishing day per chat (the Sunday judgement doesn't count toward the cap), only for:
+- the Sunday judgement
+- personal plots opening or closing
+- the garden badly thirsty (a third or more of its plants wilting), at most once a day
+- a crop worth 🫘40 or more picked by someone other than its planter
+
+### The page
+
+- **The 🌱 Garden place** opens on 🌻 **Our Garden**:
+  - Tap a tile for its plant, planter, ownership, state and soil (in words).
+  - **Modes:** 🌱 Plant (also plants over an established plant), 💧 Water, 🧺 Harvest, 🧹 Pull, 🍂 Compost (put a rotten piece of produce from your pantry onto a tile).
+- 🛒 **Seeds** and 🧺 **Pantry** are as built. The pantry's rotten produce gets a "Compost" action that takes you to a tile.
+- **🏡 My plot** shows only while personal plots are open (8×8 and the switch on).
+
+### Museum and awards
+
+- **Shared:** the 🧺 Harvest Basket collection, 🌱 Green Thumb, 🧺 Bumper Crop, 🎄 Deck the Halls, and 🧑‍🌾 Top Gardener (most harvests this month).
+- **Community-only:**
+  - 🤝 **Good Neighbor:** water 50 thirsty plants someone else planted.
+  - 🌳 **Steward:** build 100 soil through your own actions (chop-and-drop, compost, going to seed on your plants, planting perennials and cover crops).
+  - 🦝 **Garden Raccoon** title: the most harvests from other people's plants this month.
+  - 🧑‍🌾 **Gardener of the Month:** the most soil built in a month.
+- **Personal-only:** 🍂 Brown Thumb and sharing a plot.
+
+### Feature switches
+
+- **`garden`** (on by default, needs the store): the community garden, its card, the Garden place, seeds and the pantry.
+- **`garden_plots`** (on by default, needs `garden`): lets personal plots open while the community garden is at 8×8. Turning it off keeps them closed whatever the size.
+
+### Phases
+
+1. **Community v1:** everything above.
+2. **Later:**
+   - More things that harm or help the land (weeds, pests, rain days that water everything, a compost bin).
+   - 🐝 Bees and companion planting.
+   - Rotation memory per tile.
+   - Giant produce on the record wall.
+
+---
+
+# Personal plots (built, switched off)
 
 ## What changed since the first draft (11-28)
 
