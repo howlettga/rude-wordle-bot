@@ -535,15 +535,17 @@ export function speciesOfTheDay(uniform: number): { species: string; emoji: stri
 }
 
 // Everything that can be reeled in, once each, for the museum (see collections.ts): every species with the weight range
-// it turns up in (the goldfish's spans two bands, the megalodon's three), then every piece of junk. Built from
-// SPECIES_BANDS and TRASH, so a new species or junk item shows up in the museum's field guide and joins its collections
-// on its own. id is what the museum stores: the species name, or the junk item as the catch reply says it.
+// it turns up in (the goldfish's spans two bands, the megalodon's three), then every piece of junk, then every harvestable
+// garden crop. Built from SPECIES_BANDS and TRASH, so a new species or junk item shows up in the museum's field guide and
+// joins its collections on its own. id is what the museum stores: the species name, or the junk item as the catch reply
+// says it, or the plant id for produce. Produce is not fished, so it is in CATALOGUE only: the field guide, the record wall
+// and the every-species trophies all read SPECIES_CATALOGUE.
 export interface CatalogueEntry {
   id: string;
   emoji: string;
-  kind: "fish" | "junk";
-  tier: FishTier | "junk";
-  minLb: number; // 0 for junk
+  kind: "fish" | "junk" | "produce";
+  tier: FishTier | "junk" | "produce";
+  minLb: number; // 0 for junk and produce
   maxLb: number; // Infinity for the top band
 }
 
@@ -566,7 +568,17 @@ export const SPECIES_CATALOGUE: CatalogueEntry[] = (() => {
 
 export const JUNK_CATALOGUE: CatalogueEntry[] = TRASH.map(([item, emoji]) => ({ id: item, emoji, kind: "junk", tier: "junk", minLb: 0, maxLb: 0 }));
 
-export const CATALOGUE: CatalogueEntry[] = [...SPECIES_CATALOGUE, ...JUNK_CATALOGUE];
+// One case per harvestable plant: [plant id, produce emoji], in garden-plants.ts order. Copied rather than imported so this
+// file keeps no runtime imports; scripts/test-museum.mjs checks it against PLANTS. Plant ids are stored, so never rename one.
+const PRODUCE: [plant: string, emoji: string][] = [
+  ["lettuce", "🥬"], ["carrot", "🥕"], ["potato", "🥔"], ["onion", "🧅"], ["garlic", "🧄"], ["herbs", "🌿"], ["tulip", "🌷"],
+  ["rose", "🌹"], ["broccoli", "🥦"], ["strawberry", "🍓"], ["peas", "🫛"], ["tomato", "🍅"], ["corn", "🌽"], ["pepper", "🌶️"],
+  ["watermelon", "🍉"], ["sunflower", "🌻"], ["pumpkin", "🎃"], ["apple", "🍎"],
+];
+
+export const PRODUCE_CATALOGUE: CatalogueEntry[] = PRODUCE.map(([plant, emoji]) => ({ id: plant, emoji, kind: "produce", tier: "produce", minLb: 0, maxLb: 0 }));
+
+export const CATALOGUE: CatalogueEntry[] = [...SPECIES_CATALOGUE, ...JUNK_CATALOGUE, ...PRODUCE_CATALOGUE];
 
 // A species' weight range as the field guide shows it before anyone's caught one: "under 1 lb", "5-15 lb", "300+ lb".
 export function weightRangeLabel(entry: CatalogueEntry): string {

@@ -115,7 +115,7 @@ export type DonateResult =
 
 export interface MuseumCase {
   item: string;
-  kind: "fish" | "junk";
+  kind: "fish" | "junk" | "produce";
   weight: number | null;
   caughtByName: string | null;
   donorName: string;
@@ -452,13 +452,14 @@ export class Museum extends DurableObject<Env> {
   }
 
   // A donation, already taken from the donor's bucket or junk drawer (the caller puts it back unless this says ok). A
-  // fish fills an empty case or replaces a lighter one; junk only fills an empty case. Checks whether that finished a
+  // fish fills an empty case or replaces a lighter one; junk and produce only fill an empty case (for produce, catchId is the
+  // Garden DO's produce id). Checks whether that finished a
   // collection, and if so gives every donor its badge and the top donor the keys.
   async donate(input: {
     userId: number;
     firstName: string;
     item: string;
-    kind: "fish" | "junk";
+    kind: "fish" | "junk" | "produce";
     weight: number | null;
     catchId: number;
     caughtByName: string;
@@ -476,7 +477,7 @@ export class Museum extends DurableObject<Env> {
       )
       .toArray()[0];
     if (existing) {
-      if (input.kind === "junk" || input.weight === null) {
+      if (input.kind !== "fish" || input.weight === null) {
         return { ok: false, reason: "HAVE_ONE" };
       }
       if (input.weight <= (existing.weight ?? 0)) {
@@ -830,7 +831,7 @@ export class Museum extends DurableObject<Env> {
       .toArray()
       .map((row) => ({
         item: row.item,
-        kind: row.kind === "junk" ? "junk" : "fish",
+        kind: row.kind === "junk" ? "junk" : row.kind === "produce" ? "produce" : "fish",
         weight: row.weight,
         caughtByName: row.caught_by_name,
         donorName: row.donor_name,
@@ -901,7 +902,7 @@ export class Museum extends DurableObject<Env> {
 
   // Who holds each title right now (see TITLES): 👑 Most Decorated for the most awards (trophies, ribbons, and badges,
   // but nothing lawless: 👑 is public), 🏛️ Head Curator for the most cases credited, 🐾 Pet's Favorite for the most feeds
-  // this Eastern month. Each needs at least one, and ties go to whoever got there first (or whose name sorts first), so a
+  // this Eastern month, 🧑‍🌾 Top Gardener for the most harvests this month, 🦝 Garden Raccoon for the most harvests from others' plants this month. Each needs at least one, and ties go to whoever got there first (or whose name sorts first), so a
   // title doesn't flicker. Then the live titles another DO worked out (see LiveTitle), as given.
   private titles(live: LiveTitle[]): MuseumTitle[] {
     const titles: MuseumTitle[] = [];
@@ -933,15 +934,25 @@ export class Museum extends DurableObject<Env> {
     if (curator) {
       add("title:head_curator", curator.donor_id, curator.donor_name);
     }
-    const favorite = this.ctx.storage.sql
-      .exec<{ user_id: number; first_name: string; value: number }>(
-        `SELECT s.user_id, p.first_name, s.value FROM stats s JOIN people p ON p.user_id = s.user_id
-         WHERE s.key = ? AND s.value > 0 ORDER BY s.value DESC, p.first_name LIMIT 1`,
-        `feeds:${monthOf(nowSec())}`
-      )
-      .toArray()[0];
+    const monthLeader = (key: string) =>
+      this.ctx.storage.sql
+        .exec<{ user_id: number; first_name: string; value: number }>(
+          `SELECT s.user_id, p.first_name, s.value FROM stats s JOIN people p ON p.user_id = s.user_id
+           WHERE s.key = ? AND s.value > 0 ORDER BY s.value DESC, p.first_name LIMIT 1`,
+          `${key}:${monthOf(nowSec())}`
+        )
+        .toArray()[0];
+    const favorite = monthLeader("feeds");
     if (favorite) {
       add("title:pets_favorite", favorite.user_id, favorite.first_name);
+    }
+    const gardener = monthLeader("harvests");
+    if (gardener) {
+      add("title:top_gardener", gardener.user_id, gardener.first_name);
+    }
+    const raccoon = monthLeader("harvests_others");
+    if (raccoon) {
+      add("title:garden_raccoon", raccoon.user_id, raccoon.first_name);
     }
     for (const title of live) {
       add(title.id, title.userId, title.name);

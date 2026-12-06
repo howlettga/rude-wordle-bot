@@ -1183,3 +1183,293 @@ button.tile:focus-visible {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+
+/* The Garden: a grid of square tiles. The soil behind each emoji is its moisture meter (--soil, set from the page): dark
+   brown just watered, lighter as it dries, pale cracked tan when thirsty, grey when wilted. A thin water bar along the bottom
+   drains with the moisture. */
+.chips.garden-modes {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.tray .chip {
+  flex-direction: row;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.tray-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--hint);
+}
+
+.plot {
+  --size: 3;
+  display: grid;
+  grid-template-columns: repeat(var(--size), minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px;
+  background: var(--card);
+  border-radius: var(--radius);
+}
+
+.plot-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: var(--soil, hsl(28 24% 38%));
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.plot-tile:focus-visible {
+  outline: 2px solid var(--button);
+  outline-offset: 1px;
+}
+
+.plot-tile.selected {
+  box-shadow: inset 0 0 0 3px var(--button);
+}
+
+.plot-emoji {
+  font-size: calc(min(100vw - 32px, 528px) / var(--size) * 0.4);
+  line-height: 1;
+}
+
+.plot-tile.empty .plot-emoji {
+  opacity: 0.35;
+}
+
+.plot-tile.dead .plot-emoji,
+.plot-tile.wilted .plot-emoji {
+  opacity: 0.8;
+}
+
+.plot-tile.dormant .plot-emoji {
+  opacity: 0.6;
+}
+
+/* Cracked, dry soil. */
+.plot-tile.thirsty {
+  background-image: linear-gradient(135deg, transparent 47%, rgba(90, 60, 30, 0.38) 48% 50%, transparent 51%),
+    linear-gradient(25deg, transparent 62%, rgba(90, 60, 30, 0.32) 63% 64%, transparent 65%);
+}
+
+.plot-badge {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.plot-water {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 4px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* The track runs to WATER_MAX (one and a half bars); the notch (u) marks full. Past it the fill turns swampy: waterlogged. The
+   ghost (b) is what one more watering would add, shown only on a picked tile in water mode, swampy when it would overflow. */
+.plot-water i,
+.plot-water b {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: #5ab4f0;
+}
+
+.plot-water i.over {
+  background: #9cab2f;
+}
+
+.plot-water b {
+  display: none;
+  background: rgba(90, 180, 240, 0.45);
+}
+
+.plot-water b.over {
+  background: rgba(156, 171, 47, 0.6);
+}
+
+.plot.mode-water .plot-tile[aria-pressed="true"] .plot-water b {
+  display: block;
+}
+
+.plot-water u {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: calc(100% / 1.5);
+  width: 1px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+/* Water mode: the plants that need water pulse. */
+.plot.mode-water .plot-tile.thirsty,
+.plot.mode-water .plot-tile.wilted {
+  animation: plot-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes plot-pulse {
+  50% {
+    box-shadow: inset 0 0 0 3px rgba(90, 180, 240, 0.85);
+  }
+}
+
+/* After watering: the soil fades from its old colour to the new one while a drop falls. */
+.plot-tile.splash {
+  animation: soil-wet 0.5s ease-out both;
+}
+
+.plot-tile.splash::after {
+  content: "💧";
+  position: absolute;
+  left: 50%;
+  top: 14%;
+  margin-left: -0.5em;
+  font-size: 20px;
+  pointer-events: none;
+  animation: drop-fall 0.7s ease-in both;
+}
+
+@keyframes soil-wet {
+  from {
+    background-color: var(--soil-from);
+  }
+  to {
+    background-color: var(--soil);
+  }
+}
+
+@keyframes drop-fall {
+  0% {
+    transform: translateY(-80%);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  70% {
+    transform: translateY(60%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(90%) scale(1.8);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plot.mode-water .plot-tile.thirsty,
+  .plot.mode-water .plot-tile.wilted,
+  .plot-tile.splash,
+  .plot-tile.splash::after {
+    animation: none;
+  }
+}
+
+/* Our Garden (the chat's shared plot). Here the soil colour is how rich the soil is (--soil, from its band: near-black loam
+   down to grey sand), so moisture shows only as the water bar, the cracks on a thirsty tile, and the 💧 badge. */
+.chips.garden-modes.five {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.garden-modes.five .chip-label {
+  font-size: 12px;
+}
+
+.garden-head {
+  margin: 2px 2px 0;
+}
+
+.garden-head p {
+  margin: 0;
+}
+
+.garden-mood {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.garden-status {
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.garden-meta {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--hint);
+}
+
+.garden-meta span + span::before {
+  content: " · ";
+}
+
+/* The tapped tile's line: who planted it, how it is, how the soil is. */
+.garden-detail {
+  font-style: normal;
+  min-height: 1.3em;
+}
+
+.plot.community .plot-tile.thirsty,
+.plot.community .plot-tile.wilted {
+  background-image: linear-gradient(135deg, transparent 47%, rgba(255, 240, 215, 0.4) 48% 50%, transparent 51%),
+    linear-gradient(25deg, transparent 62%, rgba(255, 240, 215, 0.34) 63% 64%, transparent 65%),
+    linear-gradient(135deg, transparent 49%, rgba(40, 24, 10, 0.4) 50% 52%, transparent 53%);
+}
+
+.plot-tile.dead .plot-emoji {
+  opacity: 0.85;
+}
+
+/* A little 🌍 on a plant that belongs to the garden. */
+.plot-badge.own {
+  right: auto;
+  left: 3px;
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+/* A tile you can't use in this mode is dimmed. */
+.plot.community .plot-tile.off {
+  opacity: 0.55;
+}
+
+.plot.community.mode-water .plot-tile.thirsty,
+.plot.community.mode-water .plot-tile.wilted {
+  animation: plot-pulse 1.3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plot.community.mode-water .plot-tile.thirsty,
+  .plot.community.mode-water .plot-tile.wilted {
+    animation: none;
+  }
+}
+
+.more[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--button);
+}
