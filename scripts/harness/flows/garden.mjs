@@ -30,6 +30,10 @@ export async function run(w) {
     w.setNow(ms);
   };
 
+  log("== 0. at 8x8 everyone may have 4 plants of their own ==");
+  const big = await get(ANN);
+  check(big.json.community.size === 8 && big.json.community.maxPlants === 4, `4 plants each at 8x8: ${big.json.community.maxPlants}`);
+
   log("== 1. the page sees a garden, and its shop prices ==");
   const st = await api(ANN, "GET", "/app/api/state");
   check(st.status === 200 && st.json.garden && typeof st.json.garden === "object", `the state carries garden: ${JSON.stringify(st.json.garden)}`);
@@ -81,12 +85,20 @@ export async function run(w) {
   check(unripe.status === 409 && unripe.json.error === "NOT_RIPE", "a seedling isn't ripe");
   const empty = await post(ANN, "harvest", { idx: 5 });
   check(empty.status === 409 && empty.json.error === "EMPTY", "nothing on tile 5");
+  // A day in, the bar is still near full, so a watering (half a bar) overflows it: waterlogged, the carrots stop growing until it
+  // drains back (2.5 days at a 7-day thirst), then grow the last two days. Ripe at day 5.5 instead of 3.
   await setNow(start + 1 * DAY);
   const watered = await post(ANN, "water", { idxs: [0, 1, 5] });
   check(watered.status === 200 && /Watered 2/.test(watered.json.text), `only the two planted tiles count: ${watered.json.text}`);
+  check(tileAt(watered.json.garden, 0)?.moisture > 1.3 && tileAt(watered.json.garden, 0)?.waterlogged === true, `watering a near-full bar overflows it: ${tileAt(watered.json.garden, 0)?.moisture}`);
+  const soaked = await post(ANN, "water", { idxs: [0, 1] });
+  check(soaked.status === 200 && /Nothing there could take more water/.test(soaked.json.text), `a waterlogged bar takes no more: ${soaked.json.text}`);
   await setNow(start + 3 * DAY + 1000);
+  check(tileAt((await get(ANN)).json, 0)?.state === "growing", "waterlogged, it isn't ripe at three days");
+  const pickedAt = start + 5.6 * DAY;
+  await setNow(pickedAt);
   const ripe = await get(ANN);
-  check(tileAt(ripe.json, 0)?.state === "ripe", `the carrot is ripe after three days: ${tileAt(ripe.json, 0)?.state}`);
+  check(tileAt(ripe.json, 0)?.state === "ripe", `the carrot is ripe once it drained and grew: ${tileAt(ripe.json, 0)?.state}`);
   setRand(() => 0.99);
   const harvested = await post(ANN, "harvest", { idx: 0 });
   check(harvested.status === 200 && harvested.json.garden.pantry.length === 2, `two carrots picked: ${harvested.json.text}`);
@@ -133,14 +145,14 @@ export async function run(w) {
 
   log("== 8. a lettuce left alone for 14 days dies, reported once ==");
   await post(ANN, "plant", { idx: 2, plant: "lettuce" });
-  await setNow(start + 3 * DAY + 1000 + 10 * DAY);
+  await setNow(pickedAt + 10 * DAY);
   const ripeSale = await get(ANN);
   const carrotNow = ripeSale.json.pantry.find((x) => x.id === c4);
   check(carrotNow?.band === "ripe" && carrotNow.price === 2, `the last carrot is ripe now, worth 2: ${JSON.stringify(carrotNow)}`);
   const b1 = await balance(ANN);
   const sold2 = await post(ANN, "sell", { produceId: c4 });
   check(sold2.status === 200 && sold2.json.garden.balance === b1 + 2, "the ripe carrot sells for less (2)");
-  await setNow(start + 3 * DAY + 1000 + 14 * DAY + 1000);
+  await setNow(pickedAt + 14 * DAY + 1000);
   const dead = await get(ANN);
   check(tileAt(dead.json, 2)?.state === "dead", `the lettuce is dead: ${tileAt(dead.json, 2)?.state}`);
   check((dead.json.trophies ?? []).some((t) => /Brown Thumb/.test(t.name)), `Brown Thumb on the first read: ${JSON.stringify(dead.json.trophies)}`);

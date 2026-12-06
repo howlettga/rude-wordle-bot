@@ -56,7 +56,7 @@ export function renderGardenCard(view: CommunityView, openUrl: string | null): {
   const parts = [
     lines.CARD_TITLE,
     rows.join("\n"),
-    lines.statusLine({ thirsty: view.counts.thirsty, ripe: view.counts.ripe, wilting: view.counts.wilting, can: view.can.available }),
+    lines.statusLine(view.counts) + "\n" + lines.barrelLine(view.can.available),
     lines.landLine(view.mood),
   ];
   if (view.lastLine) parts.push(escapeHtml(view.lastLine));
@@ -248,7 +248,7 @@ export class GardenComposer extends Composer<MyContext> {
     const fromOther = !result.garden && result.planterId !== null && result.planterId !== ctx.from.id;
     const news = await this.museum(ctx, chatId, { kind: "harvest", plant: result.plant, count: result.count, fromOther, garden: "community" });
     const big =
-      fromOther && plant !== undefined && result.count * plant.value >= GARDEN_CONFIG.COMMUNITY.BIG_CROP_VALUE
+      fromOther && plant !== undefined && result.count * plant.value * GARDEN_CONFIG.COMMUNITY.VALUE_MULTIPLIER >= GARDEN_CONFIG.COMMUNITY.BIG_CROP_VALUE
         ? { picker: ctx.from.first_name, planter: result.planterName ?? "a neighbour", emoji, plant: plant.name.toLowerCase() }
         : undefined;
     await this.finish(

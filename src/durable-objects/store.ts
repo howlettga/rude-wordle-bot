@@ -586,11 +586,12 @@ export class Store extends DurableObject<Env> {
 
   // What each piece of produce is worth now, for the pantry and for feeding. Spoil age is the same as a fish's (the owner's
   // cooler counts), run through the plant's own keep days. An unknown plant id quotes as rotten and worthless to feed.
-  async produceQuotes(userId: number, items: { plant: string; pickedAt: number }[]): Promise<ProduceQuote[]> {
+  // Community produce sells for COMMUNITY.VALUE_MULTIPLIER times the plant's value; the pet food is the same either way.
+  async produceQuotes(userId: number, items: { plant: string; pickedAt: number; community: boolean }[]): Promise<ProduceQuote[]> {
     return this.quoteProduce(userId, items);
   }
 
-  private quoteProduce(userId: number, items: { plant: string; pickedAt: number }[]): ProduceQuote[] {
+  private quoteProduce(userId: number, items: { plant: string; pickedAt: number; community: boolean }[]): ProduceQuote[] {
     const history = items.length > 0 ? this.coolerLogOf(userId) : [];
     const since = items.length > 0 ? this.spoilingSince() : 0;
     const now = nowSec();
@@ -600,7 +601,7 @@ export class Store extends DurableObject<Env> {
       const freshness = freshnessOf(age, plant ? { freshDays: plant.keepDays[0], rottenDays: plant.keepDays[1] } : undefined);
       return {
         freshness,
-        price: plant ? freshPrice(plant.value, freshness) : SPOILAGE.ROTTEN_PRICE,
+        price: plant ? freshPrice(plant.value * (item.community ? GARDEN_CONFIG.COMMUNITY.VALUE_MULTIPLIER : 1), freshness) : SPOILAGE.ROTTEN_PRICE,
         food: plant ? freshFood(plant.petFood, freshness) : 0,
       };
     });
@@ -608,7 +609,7 @@ export class Store extends DurableObject<Env> {
 
   // Pays for a piece of produce the Garden DO has already marked sold: a ledger 'sale' row with source 'produce' and the produce id
   // as item_id, and the payout, in one transaction. A retry of the same piece pays nothing more and reports the first amount.
-  async sellProduce(input: { userId: number; firstName: string; produceId: number; plant: string; pickedAt: number }): Promise<ProduceSaleResult> {
+  async sellProduce(input: { userId: number; firstName: string; produceId: number; plant: string; pickedAt: number; community: boolean }): Promise<ProduceSaleResult> {
     this.settleRoyalties();
     return this.ctx.storage.transactionSync(() => {
       const previous = this.ctx.storage.sql
@@ -617,7 +618,7 @@ export class Store extends DurableObject<Env> {
       if (previous) {
         return { ok: true as const, amount: previous.delta, balance: this.balance(input.userId) };
       }
-      const [quote] = this.quoteProduce(input.userId, [{ plant: input.plant, pickedAt: input.pickedAt }]);
+      const [quote] = this.quoteProduce(input.userId, [{ plant: input.plant, pickedAt: input.pickedAt, community: input.community }]);
       const amount = quote!.price;
       this.ctx.storage.sql.exec(
         `INSERT INTO ledger (user_id, first_name, delta, reason, source, item_id, label) VALUES (?, ?, ?, 'sale', 'produce', ?, ?)`,

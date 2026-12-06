@@ -7,6 +7,10 @@ export const GARDEN_CONFIG = {
   WILT_AFTER_DRY_DAYS: 3, // after thirstDays without water
   DEATH_AFTER_DRY_DAYS: 7, // after thirstDays without water
   WILT_SETBACK: 0.25, // share of growth lost when a wilted plant is watered
+  // A watering adds this share of the bar (from empty, for a thirsty or wilted plant). The bar holds up to WATER_MAX; past full
+  // (1) the plant is waterlogged: it banks no growth and takes no water until it drains back to full, at the usual rate.
+  WATER_STEP: 0.5,
+  WATER_MAX: 1.5,
   PLOTS: [
     // tier index -> side length and price; tier 0 is free
     { size: 3, price: 0 },
@@ -28,7 +32,12 @@ export const GARDEN_CONFIG = {
     ESTABLISH_MIN_DAYS: 7,
     CAN_SIZE: 3, // the chat's shared can: each watering returns CAN_REFILL_MINUTES after use
     CAN_REFILL_MINUTES: 30,
-    PLANTS_PER_PERSON: 3, // your own, non-garden-owned, living plants at once
+    // Your own, non-garden-owned, living plants at once, by the land's size: each entry holds from its size up, so a bigger land
+    // (MAX_SIZE raised later) only needs another entry. A shrink below an entry keeps what's planted; you just can't add more.
+    PLANTS_BY_SIZE: [
+      { fromSize: 0, plants: 3 },
+      { fromSize: 8, plants: 4 },
+    ],
     // Many hands, so the shared garden drinks faster than a personal plot and the can is worth sharing (see communityPace).
     THIRST: {
       CROP_DAYS: 2, // every harvestable plant
@@ -63,7 +72,8 @@ export const GARDEN_CONFIG = {
       YIELD_BONUS_AT: 80, // +1 harvest count at this soil or above
       YIELD_PENALTY_BELOW: 20, // -1 (never below 1) under this
     },
-    BIG_CROP_VALUE: 40,
+    VALUE_MULTIPLIER: 3, // community produce sells for this times the plant's value (personal-plot produce sells at value)
+    BIG_CROP_VALUE: 120, // a pick worth this much (at the community price), picked from a neighbour, posts to the chat
     TROUBLE_SHARE: 1 / 3,
     POSTS_PER_DAY: 2,
   },
@@ -76,7 +86,7 @@ export interface TileRow {
   plant: string;
   plantedAt: number;
   growth: number; // moist, in-season days banked
-  dry: number; // in-season days since the last watering
+  dry: number; // in-season days of water used up: thirstDays * (1 - the bar), so negative while waterlogged
   harvests: number;
   dead: boolean; // sticky once true
   updatedAt: number;
@@ -200,9 +210,10 @@ export function plantTile(plantId: string, nowSec: number, soil: number = GARDEN
 }
 
 // Brings a tile from row.updatedAt to nowSec: splits the span at season (and holiday window) boundaries so each piece is wholly
-// in or out of season. In season, dry advances by the piece's days, and growth advances only for the part of the piece before dry
-// reaches thirstDays; the row is dead once dry >= thirstDays + DEATH_AFTER_DRY_DAYS (sticky). Growth caps at growDays. Out of
-// season nothing advances (dormant). Returns a new row (updatedAt = nowSec). Pure.
+// in or out of season. In season, dry advances by the piece's days, and growth advances only for the part of the piece while dry
+// is in [0, thirstDays) (below 0 it is waterlogged, from thirstDays it is thirsty); the row is dead once dry >= thirstDays +
+// DEATH_AFTER_DRY_DAYS (sticky). Growth caps at growDays. Out of season nothing advances (dormant). Returns a new row
+// (updatedAt = nowSec). Pure.
 // growthScale (default 1) multiplies the growth a moist piece banks, so rich soil ripens a plant sooner; thirst is unaffected. When
 // growth reaches growDays on a harvestable plant, ripeAt is the exact instant it did so. A caller advancing soil too passes the
 // soil at the start of each piece (split at day boundaries; this never loops per hour).
@@ -217,11 +228,12 @@ export function advanceTile(row: TileRow, plant: PlantType, nowSec: number, lat:
     const to = cuts[i + 1]!;
     if (!inSeason(plant, from, lat)) continue;
     const days = (to - from) / DAY;
-    const moistDays = Math.max(0, Math.min(days, plant.thirstDays - next.dry));
+    const soggyDays = Math.min(days, Math.max(0, -next.dry)); // the start of the piece spent draining back to full
+    const moistDays = Math.max(0, Math.min(next.dry + days, plant.thirstDays) - Math.max(next.dry, 0));
     const before = next.growth;
     next.growth = Math.min(plant.growDays, before + moistDays * growthScale);
     if (plant.harvest && next.ripeAt === null && before < plant.growDays - EPSILON && next.growth >= plant.growDays - EPSILON) {
-      next.ripeAt = Math.min(to, Math.round(from + ((plant.growDays - before) / growthScale) * DAY));
+      next.ripeAt = Math.min(to, Math.round(from + (soggyDays + (plant.growDays - before) / growthScale) * DAY));
     }
     next.dry += days;
     if (next.dry >= deathAt - EPSILON) {
@@ -243,14 +255,16 @@ export function tileView(
   state: TileState; // dead > dormant > wilted > thirsty > ripe > growing (first match wins)
   emoji: string; // 🍂 when dead, 🥀 when wilted, else the stage emoji
   stage: number; // 0..stages-1; the last only when ripe/mature
-  moisture: number; // 1 just watered, falling to 0 at thirstDays; 0 after
+  moisture: number; // the bar: 1 full, up to WATER_MAX when waterlogged, falling to 0 at thirstDays; 0 after
+  waterlogged: boolean; // the bar is past full (a living plant only)
   progress: number; // growth / growDays, 0..1
 } {
   const progress = Math.min(1, Math.max(0, row.growth / plant.growDays));
   const mature = row.growth >= plant.growDays - EPSILON;
   const last = plant.stages.length - 1;
   const stage = mature ? last : Math.min(last - 1, Math.floor(progress * last));
-  const moisture = Math.max(0, 1 - row.dry / plant.thirstDays);
+  const moisture = Math.min(GARDEN_CONFIG.WATER_MAX, Math.max(0, 1 - row.dry / plant.thirstDays));
+  const waterlogged = !row.dead && row.dry < -EPSILON;
   const live = inSeason(plant, nowSec, lat);
   let state: TileState;
   if (row.dead) state = "dead";
@@ -260,11 +274,24 @@ export function tileView(
   else if (mature && plant.harvest !== null) state = "ripe";
   else state = "growing";
   const emoji = state === "dead" ? "🍂" : state === "wilted" ? "🥀" : plant.stages[stage]!;
-  return { state, emoji, stage, moisture, progress };
+  return { state, emoji, stage, moisture, waterlogged, progress };
 }
 
-// Watering an up-to-date row: dry = 0; a wilted (not dead) plant loses WILT_SETBACK of its growth. Dead stays dead. Wilting is
-// judged on dry alone, so a plant that went dormant while wilted still pays the setback.
+// Whether an up-to-date row can take more water: living, and not waterlogged (a waterlogged plant takes none until it drains back
+// to full, so one watering past full, to at most WATER_MAX, is all the harm a single can can do).
+export function canWater(row: TileRow, plant: PlantType): boolean {
+  void plant;
+  return !row.dead && row.dry >= -EPSILON;
+}
+
+// Whether a watering now would leave the bar past full (the "water the thirstiest" picks never do this).
+export function wouldWaterlog(row: TileRow, plant: PlantType): boolean {
+  return Math.min(row.dry, plant.thirstDays) - GARDEN_CONFIG.WATER_STEP * plant.thirstDays < -EPSILON;
+}
+
+// Watering an up-to-date row adds WATER_STEP of the bar, counted from empty for a thirsty or wilted plant, and never past
+// WATER_MAX. A wilted (not dead) plant loses WILT_SETBACK of its growth. Dead stays dead. Wilting is judged on dry alone, so a
+// plant that went dormant while wilted still pays the setback.
 export function waterTile(row: TileRow, plant: PlantType, nowSec: number, lat: number): TileRow {
   void lat;
   if (row.dead) return row;
@@ -272,7 +299,9 @@ export function waterTile(row: TileRow, plant: PlantType, nowSec: number, lat: n
   const growth = wilted ? row.growth * (1 - GARDEN_CONFIG.WILT_SETBACK) : row.growth;
   // A wilted plant that loses growth is no longer ripe; it ripens again when it regrows.
   const ripeAt = growth >= plant.growDays - EPSILON ? (row.ripeAt ?? null) : null;
-  return { ...row, growth, dry: 0, updatedAt: nowSec, ripeAt };
+  const floor = -(GARDEN_CONFIG.WATER_MAX - 1) * plant.thirstDays;
+  const dry = Math.max(floor, Math.min(row.dry, plant.thirstDays) - GARDEN_CONFIG.WATER_STEP * plant.thirstDays);
+  return { ...row, growth, dry, updatedAt: nowSec, ripeAt };
 }
 
 // Harvest an up-to-date ripe row: the count rolled from random() in [0,1), and the row after (null when the tile clears:
@@ -416,6 +445,13 @@ export function mayPlantOver(row: TileRow | null, state: TileState | null, plant
   if (garden) return true;
   const grace = graceEndsAt(row);
   return grace === null || nowSec >= grace;
+}
+
+// How many plants of your own you may have growing at once on a land this size (PLANTS_BY_SIZE).
+export function plantsPerPerson(size: number): number {
+  let plants: number = CG.PLANTS_BY_SIZE[0].plants;
+  for (const step of CG.PLANTS_BY_SIZE) if (size >= step.fromSize) plants = step.plants;
+  return plants;
 }
 
 // The land after `judgements` Sunday judgements in a row, each deciding on the same average (the caller re-averages between them

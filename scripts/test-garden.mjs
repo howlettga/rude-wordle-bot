@@ -32,6 +32,9 @@ import {
   seasonAt,
   tileView,
   waterTile,
+  canWater,
+  wouldWaterlog,
+  plantsPerPerson,
 } from "../src/garden-math.ts";
 import * as L from "../src/garden-lines.ts";
 import { SPOILAGE, freshFood, freshPrice, freshnessOf } from "../src/spoilage.ts";
@@ -80,7 +83,7 @@ check(stateAt(14).v.state === "dead" && stateAt(14).v.emoji === "🍂", "day 14 
 check(stateAt(100).r.dead && advanceTile(stateAt(100).r, carrot, t0 + 200 * DAY, NORTH).dead, "dead is sticky");
 const wilt = stateAt(12).r;
 const revived = waterTile(wilt, carrot, t0 + 12 * DAY, NORTH);
-check(near(revived.growth, wilt.growth * 0.75) && revived.dry === 0, "watering on day 12 revives it at a 25% setback");
+check(near(revived.growth, wilt.growth * 0.75) && near(revived.dry, 3.5), "watering on day 12 revives it at a 25% setback, with half a bar");
 check(tileView(revived, carrot, t0 + 12 * DAY, NORTH).state !== "wilted", "revived is no longer wilted");
 const thirstyRow = stateAt(8).r;
 check(near(waterTile(thirstyRow, carrot, t0 + 8 * DAY, NORTH).growth, thirstyRow.growth), "watering a merely thirsty plant costs nothing");
@@ -88,11 +91,12 @@ check(waterTile(stateAt(20).r, carrot, t0 + 20 * DAY, NORTH).dead, "watering can
 check(near(stateAt(7).r.growth, 3) && near(stateAt(10).r.growth, 3), "growth pauses once thirsty (caps at growDays 3 here)");
 const tomato = { ...PLANT_BY_ID.get("watermelon"), seasons: "all" };
 let wm = plantTile("watermelon", t0);
-for (let d = 7; d <= 28; d += 7) {
+for (let d = 3.5; d <= 28; d += 3.5) {
   wm = advanceTile(wm, tomato, t0 + d * DAY, NORTH);
   wm = waterTile(wm, tomato, t0 + d * DAY, NORTH);
 }
-check(near(wm.growth, 14), `weekly watering never pauses growth (14 days of growth in 28: ${wm.growth})`);
+check(near(wm.growth, 14), `watering at half a bar never pauses growth (14 days of growth in 28: ${wm.growth})`);
+check(!tileView(wm, tomato, t0 + 28 * DAY, NORTH).waterlogged, "and never waterlogs it");
 let lazy = plantTile("watermelon", t0);
 lazy = advanceTile(lazy, tomato, t0 + 7 * DAY, NORTH);
 lazy = advanceTile(lazy, tomato, t0 + 10 * DAY, NORTH);
@@ -105,6 +109,25 @@ check(near(advanceTile(plantTile("carrot", t0), carrot, t0 + 1.5 * DAY, NORTH).g
 const crossing = advanceTile({ ...plantTile("watermelon", t0), dry: 6 }, tomato, t0 + 3 * DAY, NORTH);
 check(near(crossing.growth, 1) && near(crossing.dry, 9), "a piece crossing the thirst point grows only up to it");
 check(plantTile("carrot", t0).dry === 0 && plantTile("carrot", t0).growth === 0, "planting counts as watered");
+
+console.log("\nThe water bar (half a bar a watering, up to one and a half)");
+const fresh = plantTile("carrot", t0);
+const soaked = waterTile(fresh, carrot, t0, NORTH);
+const soakedView = tileView(soaked, carrot, t0, NORTH);
+check(near(soakedView.moisture, 1.5) && soakedView.waterlogged && soakedView.state === "growing", "watering a full plant takes it to one and a half: waterlogged, still growing");
+check(!canWater(soaked, carrot) && near(waterTile(soaked, carrot, t0, NORTH).dry, soaked.dry), "a bar at one and a half takes no more");
+check(!canWater(advanceTile(soaked, carrot, t0 + 3 * DAY, NORTH), carrot) && canWater(advanceTile(soaked, carrot, t0 + 3.5 * DAY, NORTH), carrot), "nor does any waterlogged bar, until it drains back to full");
+check(canWater(fresh, carrot) && wouldWaterlog(fresh, carrot), "a full bar can take water, but it would waterlog");
+const halfway = advanceTile(fresh, carrot, t0 + 3.5 * DAY, NORTH);
+check(!wouldWaterlog(halfway, carrot) && near(tileView(waterTile(halfway, carrot, t0 + 3.5 * DAY, NORTH), carrot, t0 + 3.5 * DAY, NORTH).moisture, 1), "at half a bar a watering fills it exactly");
+check(wouldWaterlog(advanceTile(fresh, carrot, t0 + 3 * DAY, NORTH), carrot), "a little above half, a watering would overflow");
+const drained = advanceTile(soaked, carrot, t0 + 3.5 * DAY, NORTH);
+check(near(drained.growth, 0) && near(drained.dry, 0) && !tileView(drained, carrot, t0 + 3.5 * DAY, NORTH).waterlogged, "waterlogged at one and a half: no growth for half the thirst, then back to full");
+check(near(advanceTile(soaked, carrot, t0 + 5 * DAY, NORTH).growth, 1.5), "then it grows as usual");
+const late = advanceTile(soaked, carrot, t0 + 10 * DAY, NORTH);
+check(late.ripeAt === t0 + 6.5 * DAY, `ripening waits out the soggy start (ripeAt day ${((late.ripeAt - t0) / DAY).toFixed(2)})`);
+const longDry = advanceTile(fresh, carrot, t0 + 9 * DAY, NORTH);
+check(near(waterTile(longDry, carrot, t0 + 9 * DAY, NORTH).dry, 3.5), "a thirsty plant gets half a bar from empty, however long it went dry");
 const cactus = PLANT_BY_ID.get("cactus");
 const cWet = advanceTile(plantTile("cactus", t0), cactus, t0 + 20 * DAY, NORTH);
 check(tileView(cWet, cactus, t0 + 20 * DAY, NORTH).state === "growing", "a cactus is fine at 20 days (thirst 28)");
@@ -196,7 +219,7 @@ const dv = tileView({ ...plantTile("daisy", t0), growth: 4 }, daisy, t0, NORTH);
 check(dv.state === "growing" && dv.stage === 2, "a mature decorative plant reaches its last stage but never ripens");
 check(tileView(plantTile("carrot", t0), carrot, t0, NORTH).moisture === 1 && near(tileView(advanceTile(plantTile("carrot", t0), carrot, t0 + 3.5 * DAY, NORTH), carrot, t0 + 3.5 * DAY, NORTH).moisture, 0.5), "moisture 1 when watered, falls to 0.5 at half the thirst");
 
-console.log("\nEconomy (weekly watering, harvest the moment it's ripe, one-harvest plants replanted)");
+console.log("\nEconomy (watered at half a bar, harvest the moment it's ripe, one-harvest plants replanted)");
 // Each plant is simulated as year-round (the season only decides when you can start). Beans per tile per day, net of the seed.
 function economy(plant) {
   const open = { ...plant, seasons: "all" };
@@ -215,7 +238,7 @@ function economy(plant) {
   while (now < horizon) {
     now += step;
     row = advanceTile(row, open, now, NORTH);
-    if (now - lastWater >= 7 * DAY) {
+    if (now - lastWater >= open.thirstDays * GARDEN_CONFIG.WATER_STEP * DAY) {
       row = waterTile(row, open, now, NORTH);
       lastWater = now;
     }
@@ -325,6 +348,7 @@ check(!mayPlantOver(carrotRow, "wilted", carrot, estT - 1) && mayPlantOver(carro
 console.log("\nThe Sunday judgement");
 check(judgeLand(6, 55.1, 1).size === 7 && judgeLand(6, 55.1, 1).results.join() === "grew", "above 55 grows");
 check(judgeLand(6, 49.9, 1).size === 5 && [50, 52, 55].every((avg) => judgeLand(6, avg, 1).size === 6 && judgeLand(6, avg, 1).results.join() === "stayed"), "below 50 shrinks, 50 to 55 holds");
+check([4, 5, 6, 7].every((n) => plantsPerPerson(n) === 3) && plantsPerPerson(8) === 4 && plantsPerPerson(12) === 4, "3 plants each, 4 from 8x8 (and on up until another entry)");
 check(judgeLand(8, 90, 3).size === 8 && judgeLand(8, 90, 3).results.join() === "stayed,stayed,stayed", "clamped at 8");
 check(judgeLand(4, 10, 2).size === 4 && judgeLand(4, 10, 2).results.join() === "stayed,stayed", "clamped at 4");
 check(judgeLand(6, 60, 3).size === 8 && judgeLand(6, 60, 3).results.join() === "grew,grew,stayed", "several judgements in a row, in order");
@@ -373,9 +397,10 @@ const allLines = [
 check(allLines.every((l) => typeof l === "string" && l.length > 0 && l.length <= 200), "every line is non-empty and fits in 200 characters");
 check(allLines.every((l) => !/\{\w+\}/.test(l)), "no unfilled placeholder");
 check(allLines.every((l) => !/\bsoil \d|\d+\s*(soil|health)/i.test(l)), "no soil or health number in any line");
-check(L.statusLine({ thirsty: 4, ripe: 2, wilting: 1, can: 2 }) === "💧 4 thirsty · ✨ 2 ripe · 🥀 1 wilting · 🪣 2 in the can", "status line matches the card example");
+check(L.statusLine({ thirsty: 4, ripe: 2, wilting: 1 }) === "💧 4 thirsty · ✨ 2 ripe · 🥀 1 wilting", "status line matches the card example");
+check(L.barrelLine(2) === "🌧️ Rain barrel: 2 waterings ready" && L.barrelLine(1) === "🌧️ Rain barrel: 1 watering ready", "the rain barrel's line");
 check(L.statusLine({ thirsty: 0, ripe: 1, wilting: 0, can: 0 }) === "✨ 1 ripe" && L.statusLine({ thirsty: 0, ripe: 0, wilting: 0, can: 3 }) === "🌼 All is well", "zero counts are left out; nothing to do is all well");
-check(L.canResting(12) === "The watering can is resting. The next watering is back in 12 minutes. 💧" && L.canResting(0.2).includes("1 minute."), "canResting rounds up");
+check(L.canResting(12) === "The rain barrel is empty. The next watering is ready in 12 minutes. 💧" && L.canResting(0.2).includes("1 minute."), "canResting rounds up");
 check(L.weekly("grew", 7) === "🌳 Our garden grew to 7×7 this week! Thank you, everyone." && L.weekly("shrank", 5).startsWith("🌱 Our garden is resting at 5×5"), "weekly posts");
 check(L.soilWords("rich") === "rich soil" && L.soilWords("depleted") === "worn-out soil" && L.soilWords("neutral") === "ordinary soil", "soil in words");
 check(L.watered(1, rnd(0)) !== L.watered(1, rnd(0.99)) && L.activityHarvested("A", 1, "x", rnd(0)) !== L.activityHarvested("A", 1, "x", rnd(0.99)), "variants rotate with the injected random");
@@ -459,22 +484,25 @@ function simulate({ weeks, policyFor, seedBase = 1, size = 6 }) {
   }
   return weekly;
 }
+// "Water the thirstiest": plants at half a bar or less (a watering can't waterlog them), thirstiest first, up to the day's budget.
+// A watering is half a bar, so a crop at the garden's 2-day pace takes about one a day.
 const waterThirsty = (w, budget) => {
   const thirsty = w.tiles
-    .filter((t) => t.row && !t.row.dead && ["thirsty", "wilted"].includes(tileView(t.row, COMMUNITY.get(t.row.plant), w.now, NORTH).state))
+    .filter((t) => t.row && canWater(t.row, COMMUNITY.get(t.row.plant)) && !wouldWaterlog(t.row, COMMUNITY.get(t.row.plant)))
+    .filter((t) => tileView(t.row, COMMUNITY.get(t.row.plant), w.now, NORTH).state !== "dormant")
     .map((t) => ({ t, row: t.row, plant: COMMUNITY.get(t.row.plant) }));
   for (const x of thirstiest(thirsty, budget)) x.t.row = waterTile(x.t.row, x.plant, w.now, NORTH);
 };
 const MIX = ["herbs", "carrot", "rose", "tomato", "daisy", "potato", "strawberry", "garlic", "tulip", "tree", "pepper", "sunflower", "lettuce", "corn"];
 const MIX_OK = MIX.filter((id) => ["all", ...[]].includes(COMMUNITY.get(id).seasons) || COMMUNITY.get(id).seasons.includes("summer") || COMMUNITY.get(id).seasons === "all");
 const mixed = (w) => {
-  waterThirsty(w, 6);
+  waterThirsty(w, 12);
   for (const u of w.people) {
     // Harvest some of what is ripe and pickable; the rest is left to go to seed.
     const ripe = w.tiles.filter((t) => t.row && mayHarvest(t.row, t.planter, t.garden, u, w.now) && tileView(t.row, COMMUNITY.get(t.row.plant), w.now, NORTH).state === "ripe");
     if (ripe.length && w.random() < 0.4) w.harvest(ripe[Math.floor(w.random() * ripe.length)], u);
     // Plant: an empty or dead tile, a mix of plants, up to your own three.
-    while (w.ownCount(u) < C.PLANTS_PER_PERSON) {
+    while (w.ownCount(u) < plantsPerPerson(w.size)) {
       const open = w.tiles.filter((t) => !t.row || t.row.dead);
       if (!open.length) break;
       const t = open[Math.floor(w.random() * open.length)];
@@ -482,7 +510,7 @@ const mixed = (w) => {
       w.plantOn(t, MIX_OK[Math.floor(w.random() * MIX_OK.length)], u);
     }
     // Chop and drop now and then over an established plant.
-    if (w.random() < 0.05 && w.ownCount(u) < C.PLANTS_PER_PERSON) {
+    if (w.random() < 0.05 && w.ownCount(u) < plantsPerPerson(w.size)) {
       const over = w.tiles.filter((t) => t.row && !t.row.dead && mayPlantOver(t.row, tileView(t.row, COMMUNITY.get(t.row.plant), w.now, NORTH).state, COMMUNITY.get(t.row.plant), w.now, t.garden));
       if (over.length) {
         const t = over[Math.floor(w.random() * over.length)];
@@ -495,14 +523,14 @@ const mixed = (w) => {
 };
 // Fast annuals replanted and picked the moment they ripen: the commercial way to farm it. Each person keeps their three going.
 const stripMine = (w) => {
-  waterThirsty(w, 6);
+  waterThirsty(w, 12);
   for (const u of w.people) {
     for (const t of w.tiles) {
       if (t.row && t.planter === u && tileView(t.row, COMMUNITY.get(t.row.plant), w.now, NORTH).state === "ripe") {
         w.harvest(t, u);
       }
     }
-    while (w.ownCount(u) < C.PLANTS_PER_PERSON) {
+    while (w.ownCount(u) < plantsPerPerson(w.size)) {
       const open = w.tiles.filter((t) => !t.row || t.row.dead);
       if (!open.length) break;
       const t = open[Math.floor(w.random() * open.length)];

@@ -7,7 +7,7 @@
     <title>The Lake</title>
     <!-- Telegram's Mini App script: sets window.Telegram.WebApp and the --tg-theme-* CSS variables. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="app.css?v=2d02bc4cdb" />
+    <link rel="stylesheet" href="app.css?v=67ec04e790" />
   </head>
   <body>
     <main id="app" class="app">
@@ -296,11 +296,12 @@
         <div id="garden-tab-community">
           <section class="section" aria-labelledby="c-heading">
             <h2 class="section-title" id="c-heading">🌻 Our Garden <span class="count" id="c-thirst"></span></h2>
-            <!-- The land's mood, what needs doing, how many plants you have going, and the shared watering can (all server words). -->
+            <!-- The land's mood, what needs doing, the shared rain barrel under it, and how many plants you have going. -->
             <div class="garden-head">
               <p class="garden-mood" id="c-mood"></p>
               <p class="garden-status" id="c-status"></p>
-              <p class="garden-meta"><span id="c-plants"></span><span id="c-can"></span></p>
+              <p class="garden-status" id="c-can"></p>
+              <p class="garden-meta"><span id="c-plants"></span></p>
             </div>
             <div class="chips garden-modes five" id="c-modes" role="group" aria-label="What to do">
               <button type="button" class="chip" data-cmode="plant" aria-pressed="false"><span class="chip-emoji">🌱</span><span class="chip-label">Plant</span></button>
@@ -403,6 +404,6 @@
       <button type="button" class="mock-main" id="mock-main"></button>
     </div>
 
-    <script src="app.js?v=fdf5d01c68"></script>
+    <script src="app.js?v=8e2c7f1b3a"></script>
   </body>
 </html>

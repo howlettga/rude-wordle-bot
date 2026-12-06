@@ -782,11 +782,11 @@ export class StorageService {
     return this.storeStub(chatId).gardenPrices(chatId);
   }
 
-  getProduceQuotes(chatId: number, userId: number, items: { plant: string; pickedAt: number }[]) {
+  getProduceQuotes(chatId: number, userId: number, items: { plant: string; pickedAt: number; community: boolean }[]) {
     return this.storeStub(chatId).produceQuotes(userId, items);
   }
 
-  sellProduce(chatId: number, input: { userId: number; firstName: string; produceId: number; plant: string; pickedAt: number }) {
+  sellProduce(chatId: number, input: { userId: number; firstName: string; produceId: number; plant: string; pickedAt: number; community: boolean }) {
     return this.storeStub(chatId).sellProduce(input);
   }
 

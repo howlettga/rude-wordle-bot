@@ -1288,11 +1288,42 @@ button.tile:focus-visible {
   background: rgba(255, 255, 255, 0.25);
 }
 
-.plot-water i {
-  display: block;
+/* The track runs to WATER_MAX (one and a half bars); the notch (u) marks full. Past it the fill turns swampy: waterlogged. The
+   ghost (b) is what one more watering would add, shown only on a picked tile in water mode, swampy when it would overflow. */
+.plot-water i,
+.plot-water b {
+  position: absolute;
+  top: 0;
+  left: 0;
   height: 100%;
   border-radius: 2px;
   background: #5ab4f0;
+}
+
+.plot-water i.over {
+  background: #9cab2f;
+}
+
+.plot-water b {
+  display: none;
+  background: rgba(90, 180, 240, 0.45);
+}
+
+.plot-water b.over {
+  background: rgba(156, 171, 47, 0.6);
+}
+
+.plot.mode-water .plot-tile[aria-pressed="true"] .plot-water b {
+  display: block;
+}
+
+.plot-water u {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: calc(100% / 1.5);
+  width: 1px;
+  background: rgba(255, 255, 255, 0.85);
 }
 
 /* Water mode: the plants that need water pulse. */

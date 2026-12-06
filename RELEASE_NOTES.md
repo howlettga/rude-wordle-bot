@@ -3,7 +3,7 @@
 ## Unreleased - Our Community Garden
 
 - **🌻 Our Community Garden.** One shared garden for the whole chat. Send `/garden` for its card: see the plot, water it and harvest it right in the chat, or open it in the store page to plant, pull and compost.
-- **🌱 Grow it together.** Anyone can plant (up to 3 plants each at a time) and anyone can water, with one watering can the whole chat shares (3 waterings, each back after 30 minutes).
+- **🌱 Grow it together.** Anyone can plant (up to 3 plants each at a time) and anyone can water, with one rain barrel the whole chat shares (3 waterings, each ready again after 30 minutes).
 - **🧺 First dibs, then sharing.** When something ripens, whoever planted it gets first dibs for a day. After that, anyone can pick it.
 - **🪱 Look after the soil.** Every patch of soil gets richer or poorer depending on how it's treated. Letting crops go to seed, planting over old plants instead of digging them up, composting rotten produce or fish, and growing perennials and flowers all build it up. Ripping plants out and harvesting quick crops for beans wears it down. Rich soil grows things faster and bigger.
 - **🌳 The garden grows with you.** Every Sunday morning, a well-cared-for garden grows a size, and a worn-out one shrinks.

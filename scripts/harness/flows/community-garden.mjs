@@ -101,14 +101,24 @@ export async function run(w) {
   check(bobWater.status === 200 && bobWater.json.garden.community.can.available === 0, `Bob waters the thirstiest two: ${bobWater.json.text}`);
   check(tile(bobWater.json.garden, 2, 1).state !== "thirsty" && tile(bobWater.json.garden, 2, 2).state !== "thirsty" && tile(bobWater.json.garden, 2, 3).state === "thirsty", "the driest two (B, C) were watered, D was left");
   const resting = await act(BOB, "water", {});
-  check(resting.status === 409 && resting.json.error === "CAN_RESTING" && /resting/.test(resting.json.message) && /minute/.test(resting.json.message), `CAN_RESTING: ${resting.json.message}`);
+  check(resting.status === 409 && resting.json.error === "CAN_RESTING" && /rain barrel is empty/.test(resting.json.message) && /minute/.test(resting.json.message), `CAN_RESTING: ${resting.json.message}`);
   w.setNow(t0 + 31 * MIN);
   const back = await get(BOB);
   check(back.json.community.can.available === 1 && back.json.community.can.nextAt === Math.floor(t0 / 1000) + 40 * 60, `30 minutes later one watering is back: ${JSON.stringify(back.json.community.can)}`);
   const annD = await act(ANN, "water", { tiles: [{ row: 2, col: 3 }] });
   check(annD.status === 200, "Ann waters the last thirsty one");
+  const dMoist = tile(annD.json.garden, 2, 3).moisture;
+  check(dMoist > 0.45 && dMoist <= 0.5 && tile(annD.json.garden, 2, 3).state === "growing", `a watering on an empty bar is half a bar: ${dMoist}`);
+  // Full bars all round and a full can: "water the thirstiest" finds nothing at half a bar or less.
+  g.db.prepare(`UPDATE community_tiles SET dry = 0 WHERE row = 2`).run();
+  w.setNow(t0 + 70 * MIN);
   const none = await act(BOB, "water", {});
   check(none.status === 409 && none.json.error === "NOTHING_THIRSTY" && /Nothing is thirsty/.test(none.json.message), `NOTHING_THIRSTY: ${none.json.message}`);
+  // Asked for by name, a full plant takes the water anyway: one and a half bars, waterlogged. Waterlogged, it takes no more.
+  const soak = await act(ANN, "water", { tiles: [{ row: 2, col: 0 }] });
+  check(soak.status === 200 && tile(soak.json.garden, 2, 0).moisture > 1.45, `overwatering a full plant: ${tile(soak.json.garden, 2, 0).moisture}`);
+  const full = await act(ANN, "water", { tiles: [{ row: 2, col: 0 }] });
+  check(full.status === 409 && full.json.error === "FULL" && /can't hold any more/.test(full.json.message), `FULL: ${full.json.message}`);
   // Tidy up for the next sections.
   g.db.prepare(`DELETE FROM community_tiles WHERE row = 2`).run();
 
@@ -124,6 +134,9 @@ export async function run(w) {
   const annPick = await act(ANN, "harvest", { row: 0, col: 0 });
   check(annPick.status === 200 && annPick.json.garden.pantry.length >= 1 && /🥬/.test(annPick.json.text), `Ann picks her own: ${annPick.json.text}`);
   check(tile(annPick.json.garden, 0, 0).state === "empty" && soilOf(0, 0) < before, "the tile clears and a one-harvest pick costs it some soil");
+  const pantryLettuce = annPick.json.garden.pantry.find((x) => x.plant === "lettuce");
+  check(pantryLettuce?.price === 12, `community produce sells for three times the plant's value (lettuce 4 -> 12): ${pantryLettuce?.price}`);
+  check(q(g.db, `SELECT community FROM produce WHERE id = ?`, pantryLettuce?.id)[0]?.community === 1, "and the pantry row says it came from Our Community Garden");
   check(q(g.db, `SELECT from_id, garden FROM harvest_log WHERE user_id = ?`, ANN.id)[0]?.from_id === null, "her own pick has no from_id");
   const unripe = await act(ANN, "plant", { row: 3, col: 3, plant: "lettuce" });
   const notRipe = await act(ANN, "harvest", { row: 3, col: 3 });

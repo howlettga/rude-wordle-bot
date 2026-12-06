@@ -110,7 +110,7 @@ import { verifyStoreLink, type StoreOrigin } from "./store-link.js";
 //                        PLOTS_CLOSED while it is null. Seeds, selling, feeding and donating produce need only the garden.
 //   POST /app/api/garden/community/plant    { row, col, plant } (409 OFF_PLOT, OCCUPIED, NOT_ESTABLISHED, IN_GRACE, NO_SEED,
 //                        OUT_OF_SEASON, TOO_MANY_PLANTS)
-//   POST /app/api/garden/community/water    { tiles?: [{ row, col }] } (at most the can's size; 409 CAN_RESTING, NOTHING_THIRSTY)
+//   POST /app/api/garden/community/water    { tiles?: [{ row, col }] } (at most the can's size; 409 CAN_RESTING, NOTHING_THIRSTY, FULL)
 //   POST /app/api/garden/community/harvest  { row, col } (409 NOT_RIPE, EMPTY, FIRST_DIBS)
 //   POST /app/api/garden/community/pull     { row, col } (409 EMPTY, NOT_ALLOWED)
 //   POST /app/api/garden/community/compost  { row, col, produceId } or { row, col, fishId } (a rotten bucket fish; needs fishing)
@@ -1955,12 +1955,12 @@ async function gardenBody(session: Session, known?: CommunityView) {
       size: community.size,
       mood: community.mood,
       moodLine: gardenLines.landLine(community.mood),
-      statusLine: gardenLines.statusLine({ ...community.counts, can: community.can.available }),
+      statusLine: gardenLines.statusLine(community.counts),
       tiles: community.tiles,
       counts: community.counts,
       can: { available: community.can.available, size: GARDEN_CONFIG.COMMUNITY.CAN_SIZE, nextAt: community.can.nextAt },
       myPlants: community.myPlants,
-      maxPlants: GARDEN_CONFIG.COMMUNITY.PLANTS_PER_PERSON,
+      maxPlants: community.maxPlants,
       lastLine: community.lastLine,
     },
     // The personal plot, only while the garden is at its biggest and personal plots are switched on.
@@ -2188,7 +2188,7 @@ async function gardenWater(session: Session, request: Request): Promise<Response
   }
   const { storage, chatId, user } = session;
   const { watered } = await storage.gardenWater(chatId, { userId: user.id, idxs });
-  return gardenReply(session, watered > 0 ? `💧 Watered ${watered} plant${watered === 1 ? "" : "s"}.` : "Nothing there needed watering.");
+  return gardenReply(session, watered > 0 ? `💧 Watered ${watered} plant${watered === 1 ? "" : "s"}.` : "Nothing there could take more water.");
 }
 
 async function gardenHarvest(session: Session, request: Request): Promise<Response> {
@@ -2257,7 +2257,7 @@ async function gardenSell(session: Session, request: Request): Promise<Response>
   const { produce } = taken;
   let sale;
   try {
-    sale = await storage.sellProduce(chatId, { userId: user.id, firstName: user.first_name, produceId, plant: produce.plant, pickedAt: produce.pickedAt });
+    sale = await storage.sellProduce(chatId, { userId: user.id, firstName: user.first_name, produceId, plant: produce.plant, pickedAt: produce.pickedAt, community: produce.community });
   } catch (err) {
     // Only give it back if it wasn't paid for; when the lookup itself fails, leave it taken rather than risk paying twice.
     const paid = await storage.paidForProduce(chatId, [produceId]).catch(() => [produceId]);
@@ -2343,7 +2343,7 @@ async function communityPlant(session: Session, request: Request): Promise<Respo
       case "OUT_OF_SEASON":
         return fail(409, "OUT_OF_SEASON", gardenLines.outOfSeason);
       case "TOO_MANY_PLANTS":
-        return fail(409, "TOO_MANY_PLANTS", gardenLines.tooManyPlants(GARDEN_CONFIG.COMMUNITY.PLANTS_PER_PERSON));
+        return fail(409, "TOO_MANY_PLANTS", gardenLines.tooManyPlants(result.max));
       default:
         return fail(400, "BAD_REQUEST", "Pick a seed and a tile.");
     }
@@ -2383,7 +2383,9 @@ async function communityWater(session: Session, request: Request): Promise<Respo
   if (!result.ok) {
     return result.reason === "CAN_RESTING"
       ? fail(409, "CAN_RESTING", gardenLines.canResting(Math.max(0, result.nextAt - nowSec()) / 60))
-      : fail(409, "NOTHING_THIRSTY", gardenLines.nothingThirsty);
+      : result.reason === "FULL"
+        ? fail(409, "FULL", gardenLines.tooWet)
+        : fail(409, "NOTHING_THIRSTY", gardenLines.nothingThirsty);
   }
   const earned = await reportToMuseum(session, { kind: "garden_water", tiles: result.watered, others: result.others });
   return communityReply(session, {
@@ -2417,7 +2419,7 @@ async function communityHarvest(session: Session, request: Request): Promise<Res
   // A big crop picked from a neighbour: worth the configured amount fresh. Only that one is a news post (capped a day).
   let extra: Parameters<typeof gardenNewsFor>[1];
   if (fromOther) {
-    const quotes = await storage.getProduceQuotes(chatId, user.id, [{ plant: result.plant, pickedAt: nowSec() }]).catch(() => []);
+    const quotes = await storage.getProduceQuotes(chatId, user.id, [{ plant: result.plant, pickedAt: nowSec(), community: true }]).catch(() => []);
     if ((quotes[0]?.price ?? 0) * result.count >= GARDEN_CONFIG.COMMUNITY.BIG_CROP_VALUE) {
       extra = { bigCrop: { picker: user.first_name, planter: result.planterName ?? "a neighbour", emoji, plant: plant.name } };
     }

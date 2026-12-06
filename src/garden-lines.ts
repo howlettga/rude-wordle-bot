@@ -44,16 +44,20 @@ export function moodNote(mood: LandMood): string {
   return MOOD_NOTES[mood];
 }
 
-// "💧 4 thirsty · ✨ 2 ripe · 🥀 1 wilting · 🪣 2 in the can". Zero counts are left out; when nothing needs doing it is 🌼 All is well.
-// The can only shows when something does need doing and it has water in it (an empty can is its own line).
-export function statusLine(counts: { thirsty: number; ripe: number; wilting: number; can: number }): string {
+// "💧 4 thirsty · ✨ 2 ripe · 🥀 1 wilting". Zero counts are left out; when nothing needs doing it is 🌼 All is well.
+export function statusLine(counts: { thirsty: number; ripe: number; wilting: number }): string {
   const parts: string[] = [];
   if (counts.thirsty > 0) parts.push(`💧 ${counts.thirsty} thirsty`);
   if (counts.ripe > 0) parts.push(`✨ ${counts.ripe} ripe`);
   if (counts.wilting > 0) parts.push(`🥀 ${counts.wilting} wilting`);
   if (parts.length === 0) return "🌼 All is well";
-  if (counts.can > 0) parts.push(`🪣 ${counts.can} in the can`);
   return parts.join(" · ");
+}
+
+// The chat's shared rain barrel (the watering can in the code), on its own line under the status: "🌧️ Rain barrel: 2 waterings
+// ready".
+export function barrelLine(available: number): string {
+  return `🌧️ Rain barrel: ${available} watering${available === 1 ? "" : "s"} ready`;
 }
 
 const SOIL_WORDS: Record<SoilBand, string> = {
@@ -122,9 +126,10 @@ export function harvested(count: number, emoji: string, random: () => number): s
 
 export function canResting(minutes: number): string {
   const m = Math.max(1, Math.ceil(minutes));
-  return `The watering can is resting. The next watering is back in ${m} minute${m === 1 ? "" : "s"}. 💧`;
+  return `The rain barrel is empty. The next watering is ready in ${m} minute${m === 1 ? "" : "s"}. 💧`;
 }
 export const nothingThirsty = "Nothing is thirsty right now. Our garden is well looked after. 🌼";
+export const tooWet = "That one can't hold any more water. 💧";
 export const nothingToHarvest = "Nothing is ready to pick just yet. Good things take time. 🌱";
 export function firstDibs(planter: string, until: string): string {
   return `${planter} has first dibs on this one until ${until}. 🌱`;

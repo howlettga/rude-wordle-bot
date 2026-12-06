@@ -10,6 +10,7 @@ import {
   advanceTile,
   canPlant,
   canState,
+  canWater,
   communityPace,
   establishedAt,
   graceEndsAt,
@@ -24,6 +25,7 @@ import {
   mayPull,
   nextPlot,
   plantTile,
+  plantsPerPerson,
   plotSize,
   seasonAt,
   soilAfter,
@@ -34,6 +36,7 @@ import {
   thirstiest,
   tileView,
   waterTile,
+  wouldWaterlog,
   type LandMood,
   type SoilBand,
   type SoilEventKind,
@@ -89,6 +92,7 @@ export interface CommunityView {
   counts: { thirsty: number; ripe: number; wilting: number; dead: number };
   can: { available: number; nextAt: number | null };
   myPlants: number;
+  maxPlants: number; // plantsPerPerson at this size
   plotsOpen: boolean;
   lastLine: string | null;
   events: CommunityEvents; // what settling did since the last view (reported once, then cleared)
@@ -96,12 +100,13 @@ export interface CommunityView {
 
 type CommunityPlantResult =
   | { ok: true; choppedAndDropped: boolean }
-  | { ok: false; reason: "OFF_PLOT" | "OCCUPIED" | "NOT_ESTABLISHED" | "IN_GRACE" | "NO_SEED" | "OUT_OF_SEASON" | "TOO_MANY_PLANTS" | "UNKNOWN"; until?: number };
+  | { ok: false; reason: "OFF_PLOT" | "OCCUPIED" | "NOT_ESTABLISHED" | "IN_GRACE" | "NO_SEED" | "OUT_OF_SEASON" | "UNKNOWN"; until?: number }
+  | { ok: false; reason: "TOO_MANY_PLANTS"; max: number };
 
 type CommunityWaterResult =
   | { ok: true; watered: number; others: number; can: { available: number; nextAt: number | null } }
   | { ok: false; reason: "CAN_RESTING"; nextAt: number }
-  | { ok: false; reason: "NOTHING_THIRSTY" };
+  | { ok: false; reason: "NOTHING_THIRSTY" | "FULL" };
 
 type CommunityHarvestResult =
   | { ok: true; plant: string; count: number; produceIds: number[]; planterId: number | null; planterName: string | null; garden: boolean }
@@ -145,7 +150,7 @@ export interface GardenView {
   size: number;
   tiles: GardenTileView[]; // planted tiles only; empty soil is any idx in [0, size*size) not listed
   seeds: { plant: string; count: number }[]; // count > 0 only
-  produce: { id: number; plant: string; pickedAt: number }[]; // status 'held', oldest first
+  produce: { id: number; plant: string; pickedAt: number; community: boolean }[]; // status 'held', oldest first
   season: Season;
   canShare: boolean;
   newlyDead: number; // tiles that died since last reported (then marked reported)
@@ -315,6 +320,13 @@ export class Garden extends DurableObject<Env> {
       sql.exec(CREATE_CARDS_TABLE_SQL);
       sql.exec(`INSERT INTO _schema_migrations (id) VALUES (2)`);
     }
+
+    if (version < 3) {
+      // produce.community: 1 for a piece picked in Our Community Garden, which sells for COMMUNITY.VALUE_MULTIPLIER times the
+      // plant's value. Everything picked before this came from a personal plot.
+      sql.exec(`ALTER TABLE produce ADD COLUMN community INTEGER NOT NULL DEFAULT 0`);
+      sql.exec(`INSERT INTO _schema_migrations (id) VALUES (3)`);
+    }
   }
 
   // The owner's /setlocation (see the Store DO's, which it mirrors). null goes back to the default.
@@ -393,12 +405,12 @@ export class Garden extends DurableObject<Env> {
         .exec<{ plant: string; count: number }>(`SELECT plant, count FROM seeds WHERE user_id = ? AND count > 0 ORDER BY plant`, userId)
         .toArray();
       const produce = sql
-        .exec<{ id: number; plant: string; picked_at: number }>(
-          `SELECT id, plant, picked_at FROM produce WHERE user_id = ? AND status = 'held' ORDER BY picked_at ASC, id ASC`,
+        .exec<{ id: number; plant: string; picked_at: number; community: number }>(
+          `SELECT id, plant, picked_at, community FROM produce WHERE user_id = ? AND status = 'held' ORDER BY picked_at ASC, id ASC`,
           userId
         )
         .toArray()
-        .map((p) => ({ id: p.id, plant: p.plant, pickedAt: p.picked_at }));
+        .map((p) => ({ id: p.id, plant: p.plant, pickedAt: p.picked_at, community: p.community === 1 }));
       return {
         tier,
         size: plotSize(tier),
@@ -507,7 +519,8 @@ export class Garden extends DurableObject<Env> {
     });
   }
 
-  // Waters the living planted tiles among idxs (each counted once). Dead tiles and empty soil don't count.
+  // Waters the living planted tiles among idxs (each counted once). Dead tiles, empty soil, resting plants and waterlogged ones
+  // don't count.
   async water(input: { userId: number; idxs: number[] }): Promise<{ watered: number }> {
     return this.ctx.storage.transactionSync(() => {
       const now = nowSec();
@@ -515,7 +528,7 @@ export class Garden extends DurableObject<Env> {
       const want = new Set(input.idxs);
       let watered = 0;
       for (const tile of this.currentTiles(input.userId, now, lat)) {
-        if (!want.has(tile.idx) || tile.row.dead) continue;
+        if (!want.has(tile.idx) || !canWater(tile.row, tile.plant) || tileView(tile.row, tile.plant, now, lat).state === "dormant") continue;
         this.writeTile(input.userId, tile.idx, waterTile(tile.row, tile.plant, now, lat));
         watered++;
       }
@@ -570,16 +583,16 @@ export class Garden extends DurableObject<Env> {
     userId: number;
     produceId: number;
     use: ProduceUse;
-  }): Promise<{ ok: true; produce: { id: number; plant: string; pickedAt: number } } | { ok: false; reason: "NOT_YOURS" | "GONE" }> {
+  }): Promise<{ ok: true; produce: { id: number; plant: string; pickedAt: number; community: boolean } } | { ok: false; reason: "NOT_YOURS" | "GONE" }> {
     return this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
       const found = sql
-        .exec<{ id: number; user_id: number; plant: string; picked_at: number; status: string }>(`SELECT * FROM produce WHERE id = ?`, input.produceId)
+        .exec<{ id: number; user_id: number; plant: string; picked_at: number; status: string; community: number }>(`SELECT * FROM produce WHERE id = ?`, input.produceId)
         .toArray()[0];
       if (!found || found.user_id !== input.userId) return { ok: false, reason: "NOT_YOURS" } as const;
       if (found.status !== "held") return { ok: false, reason: "GONE" } as const;
       sql.exec(`UPDATE produce SET status = ? WHERE id = ?`, input.use, input.produceId);
-      return { ok: true, produce: { id: found.id, plant: found.plant, pickedAt: found.picked_at } } as const;
+      return { ok: true, produce: { id: found.id, plant: found.plant, pickedAt: found.picked_at, community: found.community === 1 } } as const;
     });
   }
 
@@ -1008,6 +1021,7 @@ export class Garden extends DurableObject<Env> {
         counts,
         can: canState(this.canUses(), s.now),
         myPlants,
+        maxPlants: plantsPerPerson(s.size),
         plotsOpen: c.plots_open === 1,
         lastLine: c.last_line,
         events: {
@@ -1051,7 +1065,8 @@ export class Garden extends DurableObject<Env> {
         if (v.t === t || !v.t.row || v.t.row.dead || v.t.garden || v.t.planterId !== input.userId) continue;
         mine++;
       }
-      if (mine >= CG.PLANTS_PER_PERSON) return { ok: false, reason: "TOO_MANY_PLANTS" };
+      const max = plantsPerPerson(s.size);
+      if (mine >= max) return { ok: false, reason: "TOO_MANY_PLANTS", max };
       sql.exec(`UPDATE seeds SET count = count - 1 WHERE user_id = ? AND plant = ?`, input.userId, plant.id);
       if (chopped) this.logSoil(input.userId, input.firstName, "chop_drop", this.applySoilEvent(t, "chop_drop"), s.now);
       t.row = plantTile(plant.id, s.now, t.soil);
@@ -1063,19 +1078,22 @@ export class Garden extends DurableObject<Env> {
     });
   }
 
-  // Waters thirsty or wilted living tiles from the shared can: the requested ones, or the thirstiest. Each uses a watering.
+  // Waters living, in-season tiles from the shared can. Asked-for tiles may be any that can take more (past full is the asker's
+  // lookout); with none asked for, the thirstiest of those a watering wouldn't waterlog. Each uses a watering.
   async communityWater(input: { userId: number; firstName: string; tiles?: { row: number; col: number }[] }): Promise<CommunityWaterResult> {
     return this.communityRun((s): CommunityWaterResult => {
       const sql = this.ctx.storage.sql;
       let candidates: { row: TileRow; at: { row: number; col: number }; t: CTile; plant: PlantType }[] = [];
       for (const { row, col, t } of this.visibleTiles(s)) {
         const info = this.stateOf(s, t);
-        if (!info || !t.row || (info.view.state !== "thirsty" && info.view.state !== "wilted")) continue;
+        if (!info || !t.row || info.view.state === "dormant" || !canWater(t.row, info.plant)) continue;
+        if (!input.tiles && wouldWaterlog(t.row, info.plant)) continue;
         candidates.push({ row: t.row, at: { row, col }, t, plant: info.plant });
       }
       if (input.tiles) {
         const want = new Set(input.tiles.map((x) => tileKey(x.row, x.col)));
         candidates = candidates.filter((x) => want.has(tileKey(x.at.row, x.at.col)));
+        if (candidates.length === 0) return { ok: false, reason: "FULL" };
       }
       if (candidates.length === 0) return { ok: false, reason: "NOTHING_THIRSTY" };
       const can = canState(this.canUses(), s.now);
@@ -1137,7 +1155,7 @@ export class Garden extends DurableObject<Env> {
       const produceIds: number[] = [];
       for (let i = 0; i < count; i++) {
         produceIds.push(
-          sql.exec<{ id: number }>(`INSERT INTO produce (user_id, plant, picked_at) VALUES (?, ?, ?) RETURNING id`, input.userId, plant.id, s.now).one().id
+          sql.exec<{ id: number }>(`INSERT INTO produce (user_id, plant, picked_at, community) VALUES (?, ?, ?, 1) RETURNING id`, input.userId, plant.id, s.now).one().id
         );
       }
       const fromId = !garden && planterId !== null && planterId !== input.userId ? planterId : null;

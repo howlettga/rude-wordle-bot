@@ -2315,7 +2315,7 @@
   const COMMUNITY_MODES = {
     look: "Tap any tile to see what's growing there. Pick a job above to lend a hand, and tap it again to go back to looking.",
     plant: "Pick a seed, then tap an empty tile. An established plant can be chopped and dropped to feed the soil.",
-    water: "Tap the thirsty plants (up to what's in the can), then press the button.",
+    water: "Tap plants to water (up to what's in the rain barrel), then press the button.",
     harvest: "Tap a ripe ✨ plant you can pick, then press the button.",
     pull: "Tap a plant to pull. Your own, or any that has wilted.",
     compost: "Pick something rotten from your pantry or bucket, then tap a tile to feed.",
@@ -2357,6 +2357,27 @@
   const tileAt = (idx) => (gardenData && gardenData.personal ? gardenData.personal.tiles.find((t) => t.idx === idx) || null : null);
   const cTileAt = (key) => (gardenData ? gardenData.community.tiles.find((t) => t.key === key) || null : null);
   const needsWater = (t) => t.state === "thirsty" || t.state === "wilted";
+  // The water bar (GARDEN_CONFIG.WATER_STEP / WATER_MAX on the server): a watering adds half a bar, from empty for a thirsty plant,
+  // and the bar holds up to one and a half. Past full the plant is waterlogged and takes no more until it drains back.
+  const WATER_STEP = 0.5;
+  const WATER_MAX = 1.5;
+  const waterlogged = (t) => t.state !== "empty" && t.state !== "dead" && t.moisture > 1 + 1e-6;
+  const waterable = (t) => t.state !== "empty" && t.state !== "dead" && t.state !== "dormant" && !waterlogged(t);
+
+  // A tile's water bar: the track runs to WATER_MAX with a notch at full, the fill turns the problem colour past it, and a ghost
+  // shows what one more watering would add (seen only on a picked tile in water mode, see the CSS).
+  function waterBar(t) {
+    const bar = el("span", "plot-water");
+    const pct = (m) => (Math.min(WATER_MAX, Math.max(0, m)) / WATER_MAX) * 100;
+    const after = Math.min(WATER_MAX, t.moisture + WATER_STEP);
+    const ghost = el("b", after > 1 + 1e-6 ? "over" : "");
+    ghost.style.left = pct(t.moisture) + "%";
+    ghost.style.width = pct(after) - pct(t.moisture) + "%";
+    const fill = el("i", waterlogged(t) ? "over" : "");
+    fill.style.width = pct(t.moisture) + "%";
+    bar.append(ghost, fill, el("u"));
+    return bar;
+  }
 
   // Fetches the Garden's data (never throws: a failure is gardenLoad "error", shown with a retry).
   async function loadGarden() {
@@ -2385,6 +2406,7 @@
     if (!c || typeof c !== "object" || typeof c.size !== "number") return null;
     const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
     const unit = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+    const water = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.min(WATER_MAX, Math.max(0, value)) : 0);
     const count = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
     const when = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
     const str = (value) => (typeof value === "string" ? value : "");
@@ -2411,7 +2433,7 @@
             name: str(t.name) || plant || "Plant",
             emoji: plant ? str(t.emoji) || "🌱" : "",
             state: plant ? (TILE_STATES.has(t.state) ? t.state : "growing") : "empty",
-            moisture: unit(t.moisture),
+            moisture: water(t.moisture),
             progress: unit(t.progress),
             soil: SOIL_BANDS.has(t.soil) ? t.soil : "neutral",
             planterId: typeof t.planterId === "number" ? t.planterId : null,
@@ -2433,6 +2455,7 @@
     if (!community) return null;
     const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
     const unit = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+    const water = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.min(WATER_MAX, Math.max(0, value)) : 0);
     const text = (value, fallback) => (typeof value === "string" && value ? value : fallback);
     // The personal plot, only while personal plots are open (the server sends null otherwise).
     const mine = data.personal && typeof data.personal === "object" && typeof data.personal.size === "number" ? data.personal : null;
@@ -2455,7 +2478,7 @@
                 emoji: text(t.emoji, "🌱"),
                 state: TILE_STATES.has(t.state) ? t.state : "growing",
                 stage: typeof t.stage === "number" ? t.stage : 0,
-                moisture: unit(t.moisture),
+                moisture: water(t.moisture),
                 progress: unit(t.progress),
               })),
           }
@@ -2617,6 +2640,7 @@
   function cTileWords(t) {
     if (t.state === "empty") return "Empty · " + SOIL_WORDS[t.soil];
     const parts = [capitalize(ownedName(t)), TILE_WORDS[t.state]];
+    if (waterlogged(t)) parts.push("waterlogged");
     if ((t.state === "ripe" || t.state === "thirsty") && t.graceEndsAt && !t.garden && inGrace(t)) {
       parts.push(t.canHarvest ? "you have first dibs until " + clockTime(t.graceEndsAt) : (t.planterName || "the planter") + " has first dibs until " + clockTime(t.graceEndsAt));
     }
@@ -2629,7 +2653,7 @@
   // cProblem when it's tapped).
   function cUsable(t) {
     if (cMode === "plant") return t.state === "empty" || t.state === "dead" || t.canPlantOver;
-    if (cMode === "water") return needsWater(t);
+    if (cMode === "water") return waterable(t);
     if (cMode === "harvest") return t.canHarvest;
     if (cMode === "pull") return t.canPull;
     return true;
@@ -2644,9 +2668,10 @@
     } else if (cMode === "water") {
       if (t.state === "empty") return "Nothing is planted there.";
       if (t.state === "dead") return "That one is past saving. Plant something new there.";
-      if (!cUsable(t)) return "That one isn't thirsty, but thank you for checking. 🌼";
-      if (can.available <= 0) return "The watering can is resting. " + (can.nextAt ? "The next watering is back at " + clockTime(can.nextAt) + "." : "");
-      if (!cPicks.has(t.key) && cPicks.size >= can.available) return "The can has " + plural(can.available, "watering") + " right now.";
+      if (t.state === "dormant") return "That one is resting for the season.";
+      if (!cUsable(t)) return "That one can't hold any more water. 💧";
+      if (can.available <= 0) return "The rain barrel is empty. " + (can.nextAt ? "The next watering is ready at " + clockTime(can.nextAt) + "." : "");
+      if (!cPicks.has(t.key) && cPicks.size >= can.available) return "The rain barrel has " + plural(can.available, "watering") + " ready right now.";
     } else if (cMode === "harvest") {
       if (t.state === "empty") return "There's nothing to pick there.";
       if (t.state === "ripe" && !t.canHarvest) return (t.planterName || "The planter") + " has first dibs" + (t.graceEndsAt ? " until " + clockTime(t.graceEndsAt) : "") + ". 🌻";
@@ -2674,7 +2699,7 @@
     $("c-status").textContent = c.statusLine;
     $("c-status").hidden = !c.statusLine;
     $("c-plants").textContent = "Your plants: " + c.myPlants + " of " + c.maxPlants;
-    $("c-can").textContent = "🪣 ×" + c.can.available + (c.can.nextAt ? " · next back at " + clockTime(c.can.nextAt) : "");
+    $("c-can").textContent = "🌧️ Rain barrel: " + plural(c.can.available, "watering") + " ready";
     const grid = $("c-plot");
     grid.style.setProperty("--size", String(c.size));
     grid.className = "plot community mode-" + (cMode || "look");
@@ -2732,12 +2757,13 @@
     $("c-detail").hidden = !look;
     let hint = COMMUNITY_MODES[cMode || "look"];
     if (cMode === "water" && c.can.available <= 0) {
-      hint = "The watering can is resting." + (c.can.nextAt ? " The next watering is back at " + clockTime(c.can.nextAt) + " (in " + minutesUntil(c.can.nextAt) + " min)." : "");
-    } else if (cMode === "water" && c.counts.thirsty + c.counts.wilting === 0) {
-      hint = "Nothing is thirsty right now. Thank you for looking after it. 🌼";
+      hint = "The rain barrel is empty." + (c.can.nextAt ? " The next watering is ready at " + clockTime(c.can.nextAt) + " (in " + minutesUntil(c.can.nextAt) + " min)." : "");
     }
+    // "Water the thirstiest" only waters plants at half a bar or less (one watering can't waterlog them), like the server.
+    const dry = c.tiles.some((t) => waterable(t) && t.moisture <= 1 - WATER_STEP + 1e-6);
+    if (cMode === "water" && c.can.available > 0 && !dry) hint = "Everything has had a drink. 🌼";
     $("c-hint").textContent = hint;
-    $("c-thirstiest").hidden = !(cMode === "water" && c.can.available > 0 && c.counts.thirsty + c.counts.wilting > 0);
+    $("c-thirstiest").hidden = !(cMode === "water" && c.can.available > 0 && dry);
   }
 
   function communityTile(t) {
@@ -2751,13 +2777,7 @@
     node.append(el("span", "plot-emoji", t.emoji));
     if (TILE_BADGES[t.state]) node.append(el("span", "plot-badge", TILE_BADGES[t.state]));
     if (t.garden && t.state !== "empty" && t.state !== "dead") node.append(el("span", "plot-badge own", "🌍"));
-    if (t.state !== "empty" && t.state !== "dead") {
-      const bar = el("span", "plot-water");
-      const fill = el("i");
-      fill.style.width = Math.round(t.moisture * 100) + "%";
-      bar.append(fill);
-      node.append(bar);
-    }
+    if (t.state !== "empty" && t.state !== "dead") node.append(waterBar(t));
     node.addEventListener("click", () => cTap(t.key));
     return node;
   }
@@ -2838,7 +2858,7 @@
     const base = { clear: true, after: gardenAfter };
     if (!cMode) return null;
     if (cMode === "water") {
-      if (c.can.available <= 0) return { label: "The can is resting", active: false };
+      if (c.can.available <= 0) return { label: "The rain barrel is empty", active: false };
       if (cThirstiest) {
         return {
           ...base,
@@ -2849,9 +2869,9 @@
           done: (result) => done(result, "💧 Thank you for watering!"),
         };
       }
-      const tiles = [...cPicks].map(cTileAt).filter((t) => t && needsWater(t));
+      const tiles = [...cPicks].map(cTileAt).filter((t) => t && waterable(t));
       if (!tiles.length) return null;
-      if (tiles.length > c.can.available) return { label: "The can has " + plural(c.can.available, "watering"), active: false };
+      if (tiles.length > c.can.available) return { label: "The rain barrel has " + plural(c.can.available, "watering"), active: false };
       return {
         ...base,
         label: "Water " + tiles.length,
@@ -2940,7 +2960,7 @@
     node.type = "button";
     node.dataset.idx = String(idx);
     node.setAttribute("aria-pressed", "false");
-    node.setAttribute("aria-label", t ? t.name + ", " + TILE_WORDS[t.state] : "Empty soil");
+    node.setAttribute("aria-label", t ? t.name + ", " + TILE_WORDS[t.state] + (waterlogged(t) ? ", waterlogged" : "") : "Empty soil");
     node.style.setProperty("--soil", soilColor(t));
     if (waterFrom.has(idx)) {
       node.style.setProperty("--soil-from", waterFrom.get(idx));
@@ -2948,13 +2968,7 @@
     }
     node.append(el("span", "plot-emoji", t ? t.emoji : "🟫"));
     if (t && TILE_BADGES[t.state]) node.append(el("span", "plot-badge", TILE_BADGES[t.state]));
-    if (t && t.state !== "dead") {
-      const bar = el("span", "plot-water");
-      const fill = el("i");
-      fill.style.width = Math.round(t.moisture * 100) + "%";
-      bar.append(fill);
-      node.append(bar);
-    }
+    if (t && t.state !== "dead") node.append(waterBar(t));
     node.addEventListener("click", () => gardenTap(idx));
     return node;
   }
@@ -3045,6 +3059,8 @@
       return showNotice(gardenMode === "water" ? "There's nothing planted there." : gardenMode === "harvest" ? "Nothing to harvest there." : "That's already bare soil.", true);
     } else if (gardenMode === "water" && t.state === "dead") {
       return showNotice("That one's past saving. Clear it.", true);
+    } else if (gardenMode === "water" && !waterable(t)) {
+      return showNotice(t.state === "dormant" ? "That one is resting for the season." : "That one can't hold any more water. 💧", true);
     } else if (gardenMode === "harvest" && t.state !== "ripe") {
       return showNotice(t.state === "dead" ? "That one's dead." : "Not ripe yet.", true);
     }
@@ -3122,7 +3138,7 @@
       }
       if (!tiles.length) return null;
       if (gardenMode === "water") {
-        const living = tiles.filter((t) => t.state !== "dead");
+        const living = tiles.filter(waterable);
         if (!living.length) return null;
         const watered = living.map((t) => t.idx);
         return {
@@ -3760,10 +3776,12 @@
     return { idx, plant: plant.id, name: plant.name, emoji, state: tile.state, stage, moisture: tile.moisture, progress: tile.progress };
   }
 
-  // A pantry item's band by age: fresh, ripe or rotten (one flag of the mock row), and what it sells for and feeds.
+  // A pantry item's band by age: fresh, ripe or rotten (one flag of the mock row), and what it sells for and feeds. Community
+  // produce sells for three times the plant's value (COMMUNITY.VALUE_MULTIPLIER), a personal plot's at the value.
   function mockPantryView(item) {
     const plant = mockPlant(item.plant);
-    const price = item.band === "fresh" ? plant.value : item.band === "ripe" ? Math.max(1, Math.floor(plant.value * 0.6)) : 1;
+    const value = plant.value * (item.personal ? 1 : 3);
+    const price = item.band === "fresh" ? value : item.band === "ripe" ? Math.max(1, Math.floor(value * 0.6)) : 1;
     const food = plant.petFood === 0 ? 0 : item.band === "fresh" ? plant.petFood : item.band === "ripe" ? Math.max(1, Math.ceil(plant.petFood * 0.6)) : 1;
     return { id: item.id, plant: plant.id, name: plant.name, emoji: plant.harvest.produce, band: item.band, price, food };
   }
@@ -3817,7 +3835,8 @@
   const MOCK_MY_ID = 1;
   const MOCK_CAN_SIZE = 3;
   const MOCK_CAN_SECONDS = 30 * 60;
-  const MOCK_MAX_PLANTS = 3;
+  // Plants of your own at once, by the land's size (PLANTS_BY_SIZE on the server).
+  const mockMaxPlants = (size) => (size >= 8 ? 4 : 3);
   const MOCK_MOODS = {
     thriving: "🌱 Our garden is thriving",
     healthy: "🌿 Our garden is healthy",
@@ -3852,7 +3871,7 @@
     put("1,1", "daisy", "dead", 0, 0.3, "tired", ann);
     put("1,2", "lettuce", "ripe", 0.5, 1, "rich", ann, { garden: true, established: true });
     put("1,3", "herbs", "growing", 0.9, 0.3, "good", wild, { garden: true, established: true });
-    put("2,0", "broccoli", "growing", 1, 0.15, "neutral", me);
+    put("2,0", "broccoli", "growing", 1.3, 0.15, "neutral", me);
     put("2,1", "tomato", "dormant", 0.5, 0.4, "good", ann);
     put("2,2", "apple", "growing", 0.7, 0.6, "rich", bob, { established: true });
     put("4,1", "carrot", "ripe", 0.4, 1, "tired", bob, { graceEndsAt: now - 2 * hour });
@@ -3922,9 +3941,8 @@
     if (counts.ripe) parts.push("✨ " + counts.ripe + " ripe");
     if (counts.wilting) parts.push("🥀 " + counts.wilting + " wilting");
     if (!parts.length) parts.push("🌼 All is well");
-    if (can.available) parts.push("🪣 " + can.available + " in the can");
     const mine = tiles.filter((t) => t.planterId === MOCK_MY_ID && !t.garden && t.state !== "dead").length;
-    return { size: cm.size, mood, moodLine: MOCK_MOODS[mood], statusLine: parts.join(" · "), tiles, counts, can, myPlants: mine, maxPlants: MOCK_MAX_PLANTS, lastLine: cm.lastLine };
+    return { size: cm.size, mood, moodLine: MOCK_MOODS[mood], statusLine: parts.join(" · "), tiles, counts, can, myPlants: mine, maxPlants: mockMaxPlants(cm.size), lastLine: cm.lastLine };
   }
 
   // GET /app/api/garden, and what each garden POST answers as garden.
@@ -4065,11 +4083,11 @@
       if (!body || !Array.isArray(body.idxs) || body.idxs.length < 1 || body.idxs.length > 36) fail(400, "BAD_REQUEST", "Pick some plants to water.");
       for (const idx of idxs) {
         const tile = g.tiles[idx];
-        if (tile.state === "dormant") continue;
-        // A wilted plant loses a quarter of its growth; a thirsty one just wakes up.
+        if (tile.state === "dormant" || tile.moisture > 1) continue;
+        // A wilted plant loses a quarter of its growth; a thirsty one just wakes up. Half a bar, from empty, up to WATER_MAX.
         if (tile.state === "wilted") tile.progress = Math.round(tile.progress * 75) / 100;
         if (tile.state !== "ripe") tile.state = "growing";
-        tile.moisture = 1;
+        tile.moisture = Math.min(WATER_MAX, tile.moisture + WATER_STEP);
       }
       return mockGardenReply(idxs.length ? "💧 Watered " + plural(idxs.length, "plant") + "." : "💧 Nothing there to water.");
     }
@@ -4081,7 +4099,7 @@
       if (tile.state !== "ripe" || !plant.harvest) fail(409, "NOT_RIPE", "That isn't ripe yet.");
       const h = plant.harvest;
       const count = h.min + Math.floor(Math.random() * (h.max - h.min + 1));
-      for (let n = 0; n < count; n++) g.pantry.push({ id: g.nextId++, plant: plant.id, band: "fresh" });
+      for (let n = 0; n < count; n++) g.pantry.push({ id: g.nextId++, plant: plant.id, band: "fresh", personal: true });
       tile.harvests = (tile.harvests || 0) + 1;
       if (h.regrow && tile.harvests < h.maxHarvests) {
         tile.state = "growing";
@@ -4136,7 +4154,7 @@
     };
     const whose = (cell) => (cell.garden || !cell.planterName ? "the garden's" : cell.planterName + "'s") + " " + mockPlant(cell.plant).name.toLowerCase();
     const me = mock.firstName;
-    const needsWater = (cell) => !!cell.plant && (cell.state === "thirsty" || cell.state === "wilted");
+    const canTake = (cell) => !!cell.plant && cell.state !== "dead" && cell.state !== "dormant" && cell.moisture <= 1;
 
     if (action === "plant") {
       const cell = cellAt(b.row, b.col);
@@ -4157,7 +4175,7 @@
         const [row, col] = key.split(",").map(Number);
         return row < cm.size && col < cm.size && other !== cell && other.plant && other.planterId === MOCK_MY_ID && !other.garden && other.state !== "dead";
       }).length;
-      if (mineNow >= MOCK_MAX_PLANTS) fail(409, "TOO_MANY_PLANTS", "You have " + MOCK_MAX_PLANTS + " plants growing already. Let them settle in, then plant more. 🌱");
+      if (mineNow >= mockMaxPlants(cm.size)) fail(409, "TOO_MANY_PLANTS", "You have " + mockMaxPlants(cm.size) + " plants growing already. Let one settle in, and the garden will help look after it. 🌱");
       g.seeds[plant.id] -= 1;
       if (chopped) cell.soil = mockBump(cell.soil, 1);
       Object.assign(cell, { plant: plant.id, state: "growing", moisture: 1, progress: 0, harvests: 0, planterId: MOCK_MY_ID, planterName: me, garden: false, graceEndsAt: null, established: false });
@@ -4168,29 +4186,35 @@
 
     if (action === "water") {
       const can = mockCanState(cm.usedAt, now);
-      if (can.available <= 0) fail(409, "CAN_RESTING", "The watering can is resting. The next watering is back in " + minutesUntil(can.nextAt) + " minutes. 💧");
+      if (can.available <= 0) fail(409, "CAN_RESTING", "The rain barrel is empty. The next watering is ready in " + minutesUntil(can.nextAt) + " minutes. 💧");
       let targets = [];
       if (Array.isArray(b.tiles) && b.tiles.length) {
-        if (b.tiles.length > MOCK_CAN_SIZE) fail(400, "BAD_REQUEST", "The can holds " + MOCK_CAN_SIZE + " waterings.");
+        if (b.tiles.length > MOCK_CAN_SIZE) fail(400, "BAD_REQUEST", "The rain barrel holds " + MOCK_CAN_SIZE + " waterings.");
         const seen = new Set();
         for (const t of b.tiles) {
           const cell = t ? cellAt(t.row, t.col) : null;
-          if (cell && needsWater(cell) && !seen.has(t.row + "," + t.col)) {
+          if (cell && canTake(cell) && !seen.has(t.row + "," + t.col)) {
             seen.add(t.row + "," + t.col);
             targets.push(cell);
           }
         }
       } else {
-        for (let row = 0; row < cm.size; row++) for (let col = 0; col < cm.size; col++) if (needsWater(cm.cells[row + "," + col])) targets.push(cm.cells[row + "," + col]);
+        for (let row = 0; row < cm.size; row++) {
+          for (let col = 0; col < cm.size; col++) {
+            const cell = cm.cells[row + "," + col];
+            if (canTake(cell) && cell.moisture <= 1 - WATER_STEP) targets.push(cell);
+          }
+        }
         targets.sort((a, c) => (a.state === "wilted" ? 0 : 1) - (c.state === "wilted" ? 0 : 1) || a.moisture - c.moisture);
+        if (!targets.length) fail(409, "NOTHING_THIRSTY", "Nothing is thirsty right now. Our garden is well looked after. 🌼");
       }
-      if (!targets.length) fail(409, "NOTHING_THIRSTY", "Nothing is thirsty right now. Thank you for looking! 🌼");
+      if (!targets.length) fail(409, "FULL", "That one can't hold any more water. 💧");
       targets = targets.slice(0, can.available);
       for (const cell of targets) {
         // A wilted plant loses a quarter of its growth; a thirsty one just wakes up.
         if (cell.state === "wilted") cell.progress = Math.round(cell.progress * 75) / 100;
-        cell.state = "growing";
-        cell.moisture = 1;
+        if (cell.state !== "ripe") cell.state = "growing";
+        cell.moisture = Math.min(WATER_MAX, cell.moisture + WATER_STEP);
         cm.usedAt.push(now);
       }
       const others = targets.filter((cell) => cell.planterId !== MOCK_MY_ID).length;
