@@ -716,8 +716,8 @@ export class Museum extends DurableObject<Env> {
     );
   }
 
-  // Any titles this person holds right now first (a title is a mystery until you hold it, so the others aren't sent),
-  // then the registry's trophies in order, then any champion ribbons and collection badges they have. Secret ones they
+  // The titles first: the ones this person holds right now, and, in their own case, every other public title too (see
+  // TitleDef.public) as unearned, with its holder's name. Then the registry's trophies in order, then any champion ribbons and collection badges they have. Secret ones they
   // haven't earned keep their name and blurb hidden.
   //
   // The one rule for lawless and private trophies, for every way a case is shown. They're only ever in the holder's own
@@ -742,24 +742,31 @@ export class Museum extends DurableObject<Env> {
         .filter((row) => row.user_id !== userId)
         .map((row) => [row.award_id, row.first_name])
     );
-    const titleEntries: TrophyEntry[] = held
-      .filter((t) => t.userId === userId)
-      .map((t) => {
-        const def = TITLES.find((title) => title.id === t.id)!;
-        return {
-          id: t.id,
-          emoji: def.emoji,
-          name: def.name,
-          blurb: def.blurb,
-          earned: true,
-          earnedAt: null,
-          detail: null,
-          secret: false,
-          takenBy: null,
-          title: true,
-          group: "title",
-        };
+    // Titles in TITLES order. One you hold is earned (and pinnable). In your own case, a public one you don't hold is
+    // still there, unearned, with the name of whoever holds it now (null when nobody does). Titles aren't awards rows, so
+    // none of this touches anyone's Most Decorated count.
+    const titleEntries: TrophyEntry[] = [];
+    for (const def of TITLES) {
+      const holder = held.find((t) => t.id === def.id);
+      const mineNow = holder?.userId === userId;
+      if (!mineNow && !(own && def.public)) {
+        continue;
+      }
+      titleEntries.push({
+        id: def.id,
+        emoji: def.emoji,
+        name: def.name,
+        blurb: def.blurb,
+        earned: mineNow,
+        earnedAt: null,
+        detail: null,
+        secret: false,
+        // An anonymous title never names its holder.
+        takenBy: mineNow ? null : def.anonymous ? (holder ? "Someone" : null) : (holder?.name ?? null),
+        title: true,
+        group: "title",
       });
+    }
     const shown = AWARDS.filter((award) =>
       isLawless(award) || award.private === true ? own && (view.lawless || mine.has(award.id)) : true
     );

@@ -1600,11 +1600,13 @@
     return item;
   }
 
-  // The titles you hold right now (👑 Most Decorated and friends) get their own row; the server sends no others, so the
-  // rest stay a mystery. Hidden when you hold none. Tapping one pins it.
+  // The titles row: every public title is always here (👑 Most Decorated and friends), so you can see what's worth winning.
+  // One you hold is tappable to pin; one you don't is dimmed like an unearned trophy, with who holds it now under it
+  // ("Unclaimed" when nobody does), and tapping it shows how to win it. 🦹 Most Wanted never names its holder: the server
+  // sends "Someone" as the name. Hidden when there are no titles at all.
   function renderTitles() {
     const museum = state.museum;
-    const titles = museum.trophies.filter((t) => t.title && t.earned);
+    const titles = museum.trophies.filter((t) => t.title);
     $("titles-section").hidden = titles.length === 0;
     $("titles").replaceChildren(
       ...titles.map((t) =>
@@ -1612,8 +1614,9 @@
           key: "trophy:" + t.id,
           emoji: t.emoji,
           label: t.name,
-          className: museum.pinned === t.id ? "pinned" : "",
-          aria: t.name + (museum.pinned === t.id ? ", pinned" : ""),
+          note: t.earned ? "" : t.takenBy || "Unclaimed",
+          className: (t.earned ? "" : "locked") + (museum.pinned === t.id ? " pinned" : ""),
+          aria: t.name + (t.earned ? (museum.pinned === t.id ? ", pinned" : "") : ", " + (t.takenBy ? "held by " + t.takenBy : "nobody holds it yet")),
         })
       )
     );
@@ -2408,10 +2411,13 @@
     { species: "sunfish", emoji: "🐠", weight: 0.6, by: "Sam", caught: 5, at: mockNow - 63 * DAY },
   ];
 
-  // A cross-section of src/awards.ts: the one title Galen holds (the server only sends titles you hold), some trophies
-  // earned and some not, a chat-first someone else holds, and two secrets.
+  // A cross-section of src/awards.ts: the one title Galen holds and the other public ones he doesn't (Sam holds one, nobody
+  // the other), some trophies earned and some not, a chat-first someone else holds, and two secrets.
   const MOCK_TROPHIES = [
-    { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", title: true, earned: true },
+    { id: "title:most_decorated", emoji: "👑", name: "Most Decorated", blurb: "Have more trophies than anyone in the chat. Yours only while you lead", title: true, takenBy: "Sam", group: "title" },
+    { id: "title:head_curator", emoji: "🏛️", name: "Head Curator", blurb: "Have the most museum cases credited to you. Yours only while you lead", title: true, group: "title" },
+    { id: "title:pets_favorite", emoji: "🐾", name: "Pet's Favorite", blurb: "Feed the pets the most this month. Yours only while you lead", title: true, earned: true, group: "title" },
+    { id: "title:most_wanted", emoji: "🦹", name: "Most Wanted", blurb: "Have the highest heat in the chat. Yours only while it lasts", title: true, takenBy: "Someone", group: "title" },
     { id: "wet_line", emoji: "🎣", name: "Wet Line", blurb: "Catch your first fish", earned: true, earnedAt: 1757000000 },
     { id: "bucket_list", emoji: "🪣", name: "Bucket List", blurb: "Catch 25 fish", earned: true, earnedAt: 1760000000 },
     { id: "centurion", emoji: "💯", name: "Centurion", blurb: "Catch 100 fish" },
