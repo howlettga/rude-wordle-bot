@@ -79,6 +79,57 @@ export async function run(w) {
     Api.prototype.sendMessage = realSend;
   }
 
+  // Replies and captions. copyMessage and the media sends are stubbed here (the shared setup only stubs sendMessage).
+  const calls = [];
+  const stubbed = ["copyMessage", "sendPhoto", "sendAnimation", "sendVideo", "sendAudio", "sendVoice", "sendDocument"];
+  const saved = Object.fromEntries(stubbed.map((m) => [m, Api.prototype[m]]));
+  for (const m of stubbed) Api.prototype[m] = async function (...args) { calls.push({ m, args }); return { message_id: 1 }; };
+  const DM = { id: OWNER, type: "private", first_name: "Owner" };
+  const inDm = (message) => deliver({ chat: DM, from: owner, ...message });
+  const cmd = (text) => ({ text, entities: [{ type: "bot_command", offset: 0, length: 8 }] });
+  const sticker = { message_id: 300, date: 0, chat: DM, from: owner, sticker: { file_id: "STK", file_unique_id: "s", type: "regular", width: 1, height: 1, is_animated: false, is_video: false } };
+  const photo = { message_id: 301, date: 0, chat: DM, from: owner, photo: [{ file_id: "small", file_unique_id: "a", width: 1, height: 1 }, { file_id: "BIG", file_unique_id: "b", width: 9, height: 9 }], caption: "old" };
+  try {
+    calls.length = 0;
+    let out = await inDm({ ...cmd("/forward -1001:42"), reply_to_message: sticker });
+    check(calls.length === 1 && calls[0].m === "copyMessage" && calls[0].args[0] === -1001 && calls[0].args[1] === OWNER && calls[0].args[2] === 300
+      && calls[0].args[3].message_thread_id === 42 && !("caption" in calls[0].args[3]) && out[0]?.text === "Sent.", "a reply copies the sticker into the topic");
+
+    calls.length = 0;
+    out = await inDm({ ...cmd("/forward -1001 lol"), reply_to_message: sticker });
+    check(calls.length === 0 && out[0]?.text === "A sticker can't take a caption. Nothing sent.", "text on a sticker reply is refused, and says so");
+
+    calls.length = 0;
+    out = await inDm({ ...cmd("/forward -1001 hey"), reply_to_message: { message_id: 302, date: 0, chat: DM, from: owner, text: "pre-written" } });
+    check(calls.length === 0 && out[0]?.text === "A text message can't take a caption. Nothing sent.", "text on a text reply is refused too");
+
+    calls.length = 0;
+    out = await inDm({ text: "/forward -1001 new cap", entities: [{ type: "bot_command", offset: 0, length: 8 }, { type: "italic", offset: 19, length: 3 }], reply_to_message: photo });
+    check(calls[0]?.m === "copyMessage" && calls[0].args[3].caption === "new cap" && JSON.stringify(calls[0].args[3].caption_entities) === '[{"type":"italic","offset":4,"length":3}]' && out[0]?.text === "Sent.", "text on a photo reply replaces its caption, formatting kept");
+
+    calls.length = 0;
+    await inDm({ ...cmd("/forward -1001"), reply_to_message: photo });
+    check(calls[0]?.m === "copyMessage" && !("caption" in calls[0].args[3]), "a bare photo reply keeps its own caption");
+
+    calls.length = 0;
+    out = await inDm({ photo: photo.photo, caption: "/forward -1001:42 look", caption_entities: [{ type: "bot_command", offset: 0, length: 8 }], has_media_spoiler: true });
+    check(calls[0]?.m === "sendPhoto" && calls[0].args[1] === "BIG" && calls[0].args[2].caption === "look" && calls[0].args[2].message_thread_id === 42 && calls[0].args[2].has_spoiler === true && out[0]?.text === "Sent.", "a /forward caption sends the photo (largest size, spoiler kept) with the rest as its caption");
+
+    calls.length = 0;
+    await inDm({ animation: { file_id: "GIF", file_unique_id: "g", width: 1, height: 1, duration: 1 }, document: { file_id: "GIF", file_unique_id: "g" }, caption: "/forward -2002", caption_entities: [{ type: "bot_command", offset: 0, length: 8 }] });
+    check(calls[0]?.m === "sendAnimation" && !("caption" in calls[0].args[2]), "a GIF goes as a GIF, and a bare /forward caption leaves no caption at all");
+
+    calls.length = 0;
+    out = await inDm({ ...cmd("/forward -1001"), reply_to_message: undefined });
+    check(calls.length === 0 && out[0]?.text.startsWith("Usage:"), "a bare /forward that isn't a reply gets the usage line");
+
+    calls.length = 0;
+    out = await deliver({ chat: { id: ANN.id, type: "private", first_name: "Ann" }, from: ANN, ...cmd("/forward -1001"), reply_to_message: sticker });
+    check(calls.length === 0 && out.length === 0, "anyone else's reply /forward gets nothing");
+  } finally {
+    Object.assign(Api.prototype, saved);
+  }
+
   check((await dm(ANN, "/forward -1001 hacked")).length === 0, "anyone else's /forward gets nothing");
   check((await dm(ANN, "/chats")).length === 0, "anyone else's /chats gets nothing");
   check((await deliver({ chat: FORUM, from: owner, text: "/chats", entities: [{ type: "bot_command", offset: 0, length: 6 }] })).length === 0, "the owner's /chats in a group gets nothing");
