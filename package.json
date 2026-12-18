@@ -14,6 +14,7 @@
     "test:poaching": "node scripts/test-poaching.mjs",
     "test:spoilage": "node scripts/test-spoilage.mjs",
     "test:pets": "node scripts/test-pets.mjs",
+    "test:garden": "node scripts/test-garden.mjs",
     "test:flows": "node --no-warnings --experimental-transform-types --import ./scripts/harness/register.mjs scripts/harness/run.mjs"
   },
   "devDependencies": {

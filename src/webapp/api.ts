@@ -17,7 +17,12 @@ import { PET_FUND, donationOptions } from "../pet-config.js";
 import { formatBeans, salePrice, SALE_PERCENT } from "../store-math.js";
 import { buildStoreLinks, renderStoreCard, sellTakenFish, storeUrlFor, type StoreLinks } from "../store.js";
 import { nudgeLine } from "../fishing.js";
-import { crimeOn, type FeatureFlags } from "../features.js";
+import { crimeOn, gardenOn, gardenPlotsOn, type FeatureFlags } from "../features.js";
+import { PLANTS, PLANT_BY_ID, isDecorative, isPlantId, type PlantType } from "../garden-plants.js";
+import { GARDEN_CONFIG, inSeason, isPerennialOrCover, nextPlot } from "../garden-math.js";
+import * as gardenLines from "../garden-lines.js";
+import type { CommunityView } from "../durable-objects/garden.js";
+import { gardenNewsFor, postGardenNews, refreshGardenCard } from "../garden.js";
 import {
   FEED_BANNED_LINE,
   FEED_BAN_LINE,
@@ -36,8 +41,8 @@ import {
 } from "../warden-lines.js";
 import { fenceEager } from "../warden-math.js";
 import { postArrest } from "../warden.js";
-import { cooldownMessage, feedPetFish, giveMedicine, overfedMessage, postPetEulogies, renderPetView } from "../pet.js";
-import { easternMonth, easternMonthRange, formatEasternDate } from "../eastern-time.js";
+import { cooldownMessage, feedPetFish, feedPetProduce, giveMedicine, type FeedResult, overfedMessage, postPetEulogies, renderPetView } from "../pet.js";
+import { easternMonth, easternMonthRange, formatEasternClock, formatEasternDate } from "../eastern-time.js";
 import { nowSec, random } from "../util.js";
 import { validateInitData } from "./init-data.js";
 import { verifyStoreLink, type StoreOrigin } from "./store-link.js";
@@ -69,20 +74,50 @@ import { verifyStoreLink, type StoreOrigin } from "./store-link.js";
 //   POST /app/api/fund   { amount } chips in to the pet fund (see PET_FUND in pet-config.ts); reaching a goal posts a
 //                        celebration in the chat
 //   POST /app/api/chart  (no body) the same as /buy { item: "chart" }, for pages from before the chart was a good
-//   POST /app/api/donate { fishId } or { junkId } gives that fish or piece of junk to the museum (see museum.ts); a new piece of junk pays JUNK_DONATION_BEANS
+//   POST /app/api/donate { fishId }, { junkId } or { produceId } gives that fish, piece of junk or piece of produce to the museum (see museum.ts); a
+//                        new piece of junk pays JUNK_DONATION_BEANS. Produce needs the garden, not fishing (409 ROTTEN for rotten produce)
 //   POST /app/api/flair  { awardId } pins one of the player's trophies next to their name ({ awardId: null } unpins)
 //   POST /app/api/junk   { junkId } sells a piece of junk, once the museum's Junk Drawer is done
 //   POST /app/api/fence  { fishId } fences one Stash fish at the 🕶️ Black Market: one visit, one warden roll
 //   POST /app/api/lace   { fishId } laces a Stash fish with a dose of rat poison (404 unless the Black Market is yours; 409 NO_POISON, ...).
 //                        { item: "rat_poison" } on /buy is the dose itself (409 LIMIT once a week)
 //   POST /app/api/feed   { fishId, petId } feeds a bucket fish or a Stash fish to a pet (the card's own feed; only an overfed
-//                        pet's shout is posted in the chat, and only for a bucket fish)
+//                        pet's shout is posted in the chat, and only for a bucket fish). { produceId, petId } feeds a piece of
+//                        produce from the garden's pantry (409 WONT_EAT for what pets won't touch)
 //   POST /app/api/medicine { petId } gives a sick pet medicine (🫘50; 409 HEALTHY when it doesn't need it). The answer never says what
 //                        was wrong. state.pets[].sick is the only sign of it
 //   POST /app/api/impound { } pays the impound lot's release fee (🫘 from the wallet, no partial payment) and gets all the gear back
 //                        (409 CANT_AFFORD, 409 NOT_IMPOUNDED). While impounded, 409 IMPOUNDED on /buy for any gear line
 //   POST /app/api/tip    { userId } calls the warden with a tip on someone on the leaderboard (one a fishing day; 404 with
 //                        poaching off). The answer is the same whoever it's on, right or wrong (see callInTip)
+//   GET  /app/api/garden the Garden place's whole page: the plot (tiles by index, empty soil unlisted), held seeds, the seed shop
+//                        (every plant in catalog order, in season or not, with today's price), the pantry (produce with its band,
+//                        the store's price and a pet's food) and the balance. 409 GARDEN_OFF with the garden off. The state
+//                        carries only { garden: {} } (the place's pill), so the store loads without it. Every garden POST below
+//                        answers { text, garden: <that same body>, trophies }, so the page re-renders from one response
+//   POST /app/api/garden/buy     { plant, count: 1-5 } buys seeds, or { plot: true } the next plot size (409 CANT_AFFORD, TOO_MANY,
+//                        OUT_OF_SEASON, NOT_NEXT): charged first, refunded if the garden refuses
+//   POST /app/api/garden/plant   { idx, plant } plants a held seed on an empty tile (409 OCCUPIED, NO_SEED, OUT_OF_SEASON, OFF_PLOT)
+//   POST /app/api/garden/water   { idxs } waters those tiles (1-36 of them; only living planted tiles count)
+//   POST /app/api/garden/harvest { idx } picks a ripe plant into the pantry (409 NOT_RIPE, EMPTY)
+//   POST /app/api/garden/clear   { idx } pulls up whatever is on the tile (409 EMPTY)
+//   POST /app/api/garden/sell    { produceId } sells a piece of produce at its freshness: take, then pay, then give it back on a throw
+//   POST /app/api/garden/share   { } posts the plot to the chat as emoji, once a fishing day per person (409 TOO_SOON)
+//   Our Community Garden (one shared plot per chat): GET /app/api/garden also carries `community` (the shared plot, its mood and
+//                        status lines, the can, the viewer's plant count) and `plotsOpen`; `personal` is the old personal-plot
+//                        part (tier, size, nextPlot, canShare, tiles) and is null unless the garden is at its biggest and the
+//                        garden_plots switch is on. The personal plant, water, harvest, clear, share and plot-buy answer 409
+//                        PLOTS_CLOSED while it is null. Seeds, selling, feeding and donating produce need only the garden.
+//   POST /app/api/garden/community/plant    { row, col, plant } (409 OFF_PLOT, OCCUPIED, NOT_ESTABLISHED, IN_GRACE, NO_SEED,
+//                        OUT_OF_SEASON, TOO_MANY_PLANTS)
+//   POST /app/api/garden/community/water    { tiles?: [{ row, col }] } (at most the can's size; 409 CAN_RESTING, NOTHING_THIRSTY, FULL)
+//   POST /app/api/garden/community/harvest  { row, col } (409 NOT_RIPE, EMPTY, FIRST_DIBS)
+//   POST /app/api/garden/community/pull     { row, col } (409 EMPTY, NOT_ALLOWED)
+//   POST /app/api/garden/community/compost  { row, col, produceId } or { row, col, fishId } (a rotten bucket fish; needs fishing)
+//                        (409 NOT_YOURS, GONE, NOT_ROTTEN, OFF_PLOT, FISHING_OFF)
+//                        Each answers { text, garden, trophies } like the rest. No soil or health number is ever sent: soil is a band
+//                        per tile and the land is a mood. After each, the card's last line is set, the card refreshed and the
+//                        garden's news posted (see garden.ts); a read that settled something (a Sunday judgement) does the same.
 // The Black Market (state.blackMarket, fence, feed, and the mustache) is only for a viewer who has unlocked it (their first
 // poach, with poaching on): anyone else gets null in the state and, from its endpoints, the same 404 as an unknown route.
 // A sale, a rod or boat upgrade, a bottle, or a donation also edits the chat's latest /store card (its activity line),
@@ -107,6 +142,19 @@ const ROUTES: Record<string, { method: "GET" | "POST"; handle: (session: Session
   "/app/api/feed": { method: "POST", handle: (session, request) => feedFish(session, request) },
   "/app/api/tip": { method: "POST", handle: (session, request) => callInTip(session, request) },
   "/app/api/impound": { method: "POST", handle: (session, request) => releaseImpound(session, request) },
+  "/app/api/garden": { method: "GET", handle: (session) => getGarden(session) },
+  "/app/api/garden/buy": { method: "POST", handle: (session, request) => gardenBuy(session, request) },
+  "/app/api/garden/plant": { method: "POST", handle: (session, request) => gardenPlant(session, request) },
+  "/app/api/garden/water": { method: "POST", handle: (session, request) => gardenWater(session, request) },
+  "/app/api/garden/harvest": { method: "POST", handle: (session, request) => gardenHarvest(session, request) },
+  "/app/api/garden/clear": { method: "POST", handle: (session, request) => gardenClear(session, request) },
+  "/app/api/garden/sell": { method: "POST", handle: (session, request) => gardenSell(session, request) },
+  "/app/api/garden/share": { method: "POST", handle: (session) => gardenShare(session) },
+  "/app/api/garden/community/plant": { method: "POST", handle: (session, request) => communityPlant(session, request) },
+  "/app/api/garden/community/water": { method: "POST", handle: (session, request) => communityWater(session, request) },
+  "/app/api/garden/community/harvest": { method: "POST", handle: (session, request) => communityHarvest(session, request) },
+  "/app/api/garden/community/pull": { method: "POST", handle: (session, request) => communityPull(session, request) },
+  "/app/api/garden/community/compost": { method: "POST", handle: (session, request) => communityCompost(session, request) },
 };
 
 // Plain text for the player: the page shows message as it is.
@@ -122,6 +170,7 @@ const MESSAGES = {
   NO_PETS: "The group pet is turned off in this chat.",
   PET_STALE: "That pet is no longer with us.",
   MUSEUM_OFF: "The museum is closed in this chat.",
+  GARDEN_OFF: "The garden is closed in this chat.",
   NOT_YOURS: "That's not your fish.",
   GONE: "That fish is already gone.",
   NOT_FOUND: "There's nothing here.",
@@ -139,6 +188,7 @@ interface Session {
   fishing: boolean;
   pet: boolean;
   museum: boolean;
+  garden: boolean; // gardenOn: the Garden place is live in this chat
   crime: boolean; // crimeOn: the warden, the Stash and the black market are live in this chat
   flags: FeatureFlags; // everything above came from these (liveTitles reads them too)
 }
@@ -212,6 +262,7 @@ async function authenticate(request: Request, env: Env, ctx: ExecutionContext): 
     fishing: features.fishing.enabled,
     pet: features.pet.enabled,
     museum: features.museum.enabled,
+    garden: gardenOn(features),
     crime: crimeOn(features),
     flags: features,
   };
@@ -358,7 +409,11 @@ async function getState(session: Session): Promise<Response> {
     // this player has already used every legal cast today. null with fishing off.
     day: angler ? { nextAt: angler.nextDayAt, castToday: angler.castsMine >= casts } : null,
     // Whether there's a Museum place, and whether it takes donations (the "Wanted" marks); the place itself is GET /app/api/museum.
-    museum: museumCases ? { canDonate: fishing } : null,
+    museum: museumCases ? { canDonate: fishing || session.garden } : null,
+    // The Garden place is there (its pill) when the garden is on; the place loads GET /app/api/garden itself.
+    garden: session.garden ? {} : null,
+    // "garden" when the page was opened from the /garden card, so it lands on the Garden place.
+    openOn: session.garden && session.origin === "garden" ? "garden" : null,
     // The warden, for this viewer only, with poaching on (null, [] and null otherwise). Never heat, tiers or odds: only the
     // hot line while they're watched, their one-time notices, and the nudge line they got on /fish today.
     ...wardenJson(session, crime ? wardenView : null, notices, angler),
@@ -593,6 +648,8 @@ const EVIDENCE_ROOM_LIMIT = 50;
 async function museumSources(session: Session, wardenView: Promise<WardenView | null>) {
   const { storage, chatId, user, fishing, crime } = session;
   const [view, live] = await Promise.all([wardenView, liveTitles(storage, chatId, session.flags)]);
+  // The viewer's held produce, for the Harvest Basket's "wanted" marks (rotten produce is never wanted: the curator won't take it).
+  const produce = session.garden ? await pantryOf(session) : [];
   const [state, records, seen, junk, leaderboard, blotter, evidence] = await Promise.all([
     storage.getMuseumState(chatId, user.id, { lawless: view?.unlocked ?? false, live }),
     fishing ? storage.getSpeciesRecords(chatId) : Promise.resolve([]),
@@ -605,7 +662,7 @@ async function museumSources(session: Session, wardenView: Promise<WardenView | 
   ]);
   const flair =
     leaderboard && leaderboard.entries.length > 0 ? await storage.getMuseumFlair(chatId, leaderboard.entries.map((e) => e.userId), live) : {};
-  return { state, records, seen, junk, leaderboard, flair, blotter, evidence };
+  return { state, records, seen, junk, leaderboard, flair, blotter, evidence, produce };
 }
 
 type MuseumSources = Awaited<ReturnType<typeof museumSources>>;
@@ -634,7 +691,7 @@ function wantedFish(held: { id: number; species: string; weight: number }[], cas
 // The page's museum block (see docs/museum-plan.md). Each case says which of the player's own fish or junk would go in
 // it (wanted), so the page can offer the donation. Undiscovered species keep their name and emoji to themselves.
 function museumJson(session: Session, sources: MuseumSources, held: { id: number; species: string; weight: number }[], junkPrice: number | null) {
-  const { state, records, seen, junk, leaderboard, flair, blotter, evidence } = sources;
+  const { state, records, seen, junk, leaderboard, flair, blotter, evidence, produce } = sources;
   const cases = new Map(state.cases.map((c) => [c.item, c]));
   const completed = new Set(state.completed.map((c) => c.id));
   const wanted = wantedFish(held, state.cases);
@@ -645,9 +702,16 @@ function museumJson(session: Session, sources: MuseumSources, held: { id: number
       junkByItem.set(piece.item, piece.id);
     }
   }
+  // Produce works like junk: the first fresh-enough piece of each plant whose case is empty.
+  const produceByPlant = new Map<string, number>();
+  for (const piece of produce) {
+    if (!piece.rotten && !cases.has(piece.plant) && !produceByPlant.has(piece.plant)) {
+      produceByPlant.set(piece.plant, piece.id);
+    }
+  }
   const seenBySpecies = new Map(seen.map((s) => [s.species, s.caught]));
   return {
-    canDonate: session.fishing,
+    canDonate: session.fishing || session.garden,
     // What a new piece of junk pays its donor (the donate button says so).
     junkReward: JUNK_DONATION_BEANS,
     legendRoyalty: MUSEUM_PERKS.LEGEND_ROYALTY,
@@ -692,7 +756,7 @@ function museumJson(session: Session, sources: MuseumSources, held: { id: number
           weight: shown?.weight ?? null,
           caughtBy: shown?.caughtByName ?? null,
           donor: shown?.donorName ?? null,
-          wanted: (entry.kind === "fish" ? wantedBySpecies.get(item) : junkByItem.get(item)) ?? null,
+          wanted: (entry.kind === "fish" ? wantedBySpecies.get(item) : entry.kind === "produce" ? produceByPlant.get(item) : junkByItem.get(item)) ?? null,
         };
       }),
     })),
@@ -1144,12 +1208,17 @@ async function donate(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);
   const fishId = body?.fishId;
   const junkId = body?.junkId;
-  if (!isId(fishId) && !isId(junkId)) {
+  const produceId = body?.produceId;
+  if (!isId(fishId) && !isId(junkId) && !isId(produceId)) {
     return fail(400, "BAD_REQUEST", "Pick something to donate.");
   }
   const { storage, chatId, user } = session;
   if (!session.museum) {
     return fail(409, "MUSEUM_OFF", MESSAGES.MUSEUM_OFF);
+  }
+  // Produce comes from the garden, so it needs the garden rather than fishing.
+  if (isId(produceId) && !isId(fishId) && !isId(junkId)) {
+    return donateProduce(session, produceId);
   }
   if (!session.fishing) {
     return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
@@ -1229,17 +1298,7 @@ async function donate(session: Session, request: Request): Promise<Response> {
       reward = { beans: JUNK_DONATION_BEANS, balance: paid.balance };
     }
   }
-  await recordActivity(session, { kind: "donate", label: taken.kind === "fish" ? `${taken.weight!.toFixed(1)} lb ${taken.item}` : taken.item });
-  refreshLatestStoreCard(session);
-  await storage
-    .syncStoreMuseum(chatId, { perks: result.perks, holders: result.holders })
-    .catch((err) => console.error("syncStoreMuseum failed", chatId, err));
-  if (result.completed) {
-    const { completed } = result;
-    postToChat(session, [
-      `🏛️ The ${completed.name} collection is complete! ${completed.emoji} Thanks to ${joinNames(completed.donors)}. ${completed.reward}.`,
-    ]);
-  }
+  await afterDonation(session, result, taken.kind === "fish" ? `${taken.weight!.toFixed(1)} lb ${taken.item}` : taken.item);
   if (result.takeover && taken.kind === "fish") {
     const me = user.first_name;
     const { from } = result.takeover;
@@ -1258,6 +1317,78 @@ async function donate(session: Session, request: Request): Promise<Response> {
     beans: reward?.beans ?? null,
     balance: reward?.balance ?? null,
     trophies: result.earned.map(({ emoji, name }) => ({ emoji, name })),
+  });
+}
+
+type DonatedOk = Extract<Awaited<ReturnType<StorageService["donateToMuseum"]>>, { ok: true }>;
+
+// What every accepted donation does after the museum has it: the card's activity line, the museum's perks and case holders
+// handed to the store, and a finished collection's plaque in the chat.
+async function afterDonation(session: Session, result: DonatedOk, activityLabel: string) {
+  const { storage, chatId } = session;
+  await recordActivity(session, { kind: "donate", label: activityLabel });
+  refreshLatestStoreCard(session);
+  await storage
+    .syncStoreMuseum(chatId, { perks: result.perks, holders: result.holders })
+    .catch((err) => console.error("syncStoreMuseum failed", chatId, err));
+  if (result.completed) {
+    const { completed } = result;
+    postToChat(session, [
+      `🏛️ The ${completed.name} collection is complete! ${completed.emoji} Thanks to ${joinNames(completed.donors)}. ${completed.reward}.`,
+    ]);
+  }
+}
+
+// Donating a piece of produce: take it from the pantry (marked donated), offer it to the museum, and put it back if the
+// museum already has one (HAVE_ONE), won't take it rotten, or fails. Like junk it only fills an empty case.
+async function donateProduce(session: Session, produceId: number): Promise<Response> {
+  const { storage, chatId, user } = session;
+  if (!session.garden) {
+    return fail(409, "GARDEN_OFF", MESSAGES.GARDEN_OFF);
+  }
+  const taken = await storage.gardenTakeProduce(chatId, { userId: user.id, produceId, use: "donated" });
+  if (!taken.ok) {
+    return taken.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", "That's not your produce.") : fail(409, "GONE", "That's already gone.");
+  }
+  const { produce } = taken;
+  const giveBack = () => storage.gardenReturnProduce(chatId, produceId);
+  const plant = PLANT_BY_ID.get(produce.plant);
+  let result;
+  try {
+    const [quote] = await storage.getProduceQuotes(chatId, user.id, [produce]);
+    if (!plant || quote?.freshness.band === "rotten") {
+      await giveBack();
+      return fail(409, "ROTTEN", "The curator holds their nose.");
+    }
+    result = await storage.donateToMuseum(chatId, {
+      userId: user.id,
+      firstName: user.first_name,
+      item: produce.plant,
+      kind: "produce",
+      weight: null,
+      catchId: produceId,
+      caughtByName: user.first_name,
+    });
+  } catch (err) {
+    await giveBack();
+    throw err;
+  }
+  if (!result.ok) {
+    await giveBack();
+    return result.reason === "HAVE_ONE"
+      ? fail(409, "HAVE_ONE", "The museum already has one of those.")
+      : fail(409, "UNKNOWN", "The museum doesn't know what that is.");
+  }
+  await afterDonation(session, result, plant!.name);
+  const { garden, trophies } = await gardenBody(session);
+  return json(200, {
+    label: `${plantEmoji(plant!)} ${plant!.name}`,
+    replaced: false,
+    completed: result.completed ? result.completed.name : null,
+    beans: null,
+    balance: garden.balance,
+    garden,
+    trophies: [...result.earned.map(({ emoji, name }) => ({ emoji, name })), ...trophies],
   });
 }
 
@@ -1419,20 +1550,72 @@ async function takeOwnFish(
 async function feedFish(session: Session, request: Request): Promise<Response> {
   const body = await readBody(request);
   const fishId = body?.fishId;
+  const produceId = body?.produceId;
   const petId = body?.petId;
-  if (!isId(fishId) || !isId(petId)) {
+  if (!isId(petId) || (!isId(fishId) && !isId(produceId))) {
     return fail(400, "BAD_REQUEST", "Pick a fish and a pet.");
   }
   if (!session.pet) {
     return fail(409, "PET_OFF", MESSAGES.NO_PETS);
   }
-  const { env, ctx, storage, chatId, user } = session;
+  if (!isId(fishId)) {
+    return feedProduce(session, produceId as number, petId);
+  }
+  const { storage, chatId, user } = session;
   const taken = await takeOwnFish(session, fishId, `pet:${petId}`, "eaten");
   if (!taken.ok) {
     return stashRefusal(taken.reason);
   }
   const { fish, poached } = taken;
   const result = await feedPetFish(storage, chatId, { petId, userId: user.id, firstName: user.first_name, fish, card: actionCard(session) });
+  return feedResponse(session, result, { poached });
+}
+
+// Feeding a piece of produce: the same feed as a bucket fish's, once the pet is known to eat it. Pets walk away from what
+// petFood says they won't eat (onions, flowers), and the produce goes back; rotten produce makes the pet sick as a fish does.
+async function feedProduce(session: Session, produceId: number, petId: number): Promise<Response> {
+  const { storage, chatId, user } = session;
+  if (!session.garden) {
+    return fail(409, "GARDEN_OFF", MESSAGES.GARDEN_OFF);
+  }
+  const pet = (await livingPets(session)).find((p) => p.id === petId);
+  if (!pet) {
+    return fail(409, "STALE", MESSAGES.PET_STALE);
+  }
+  const taken = await storage.gardenTakeProduce(chatId, { userId: user.id, produceId, use: "eaten" });
+  if (!taken.ok) {
+    return taken.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", "That's not your produce.") : fail(409, "GONE", "That's already gone.");
+  }
+  const { produce } = taken;
+  let quote;
+  try {
+    [quote] = await storage.getProduceQuotes(chatId, user.id, [produce]);
+  } catch (err) {
+    await storage.gardenReturnProduce(chatId, produceId);
+    throw err;
+  }
+  const petFood = PLANT_BY_ID.get(produce.plant)?.petFood ?? 0;
+  if (petFood === 0 || !quote) {
+    await storage.gardenReturnProduce(chatId, produceId);
+    return fail(409, "WONT_EAT", `${pet.name} sniffs it and walks away.`);
+  }
+  const result = await feedPetProduce(storage, chatId, {
+    petId,
+    userId: user.id,
+    firstName: user.first_name,
+    produceId,
+    freshness: quote.freshness,
+    food: petFood,
+    card: actionCard(session),
+  });
+  return feedResponse(session, result, { poached: false, garden: true });
+}
+
+// The answer to a feed, for a fish and for produce alike: a refusal as its error, or the museum's feed event, the overfed
+// shout, and the pop-up text. garden: also send the garden's page body, so the pantry re-renders from the response.
+async function feedResponse(session: Session, result: FeedResult, how: { poached: boolean; garden?: boolean }): Promise<Response> {
+  const { env, ctx, chatId, user } = session;
+  const { poached } = how;
   switch (result.result) {
     case "COOLDOWN":
       return fail(409, "COOLDOWN", cooldownMessage(result.pet.name, "feed"));
@@ -1463,6 +1646,10 @@ async function feedFish(session: Session, request: Request): Promise<Response> {
       // the card's own), so the page words its own pop-up for both. A poisoned feed reads like any other.
       const name = result.pet.name;
       const text = poached ? fillLine(FEED_LINES, { pet: name }) : result.effect === "sick" ? `🤢 ${name} ate it. It was rotten.` : `🍽️ You fed ${name}!`;
+      if (how.garden) {
+        const garden = await gardenBody(session);
+        return json(200, { text, garden: garden.garden, trophies: [...trophies, ...garden.trophies] });
+      }
       return json(200, { text, trophies });
     }
   }
@@ -1695,4 +1882,648 @@ function storeLinks(env: Env): StoreLinks {
     console.error("BOT_INFO is not valid JSON", err);
   }
   return buildStoreLinks({ token: env.BOT_TOKEN, botUsername, publicUrl: env.PUBLIC_URL });
+}
+
+// ---- The garden (see durable-objects/garden.ts; the Store DO prices and pays) ----
+
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+// The emoji for a plant in a seed row or the pantry: what it gives when it has a harvest, else its mature stage.
+function plantEmoji(plant: PlantType): string {
+  return plant.harvest?.produce ?? plant.stages[plant.stages.length - 1]!;
+}
+
+// "🥕 ×1-2" or "🌿 ×1 every 3 days": what a plant gives, for the seed shop.
+function harvestLabel(plant: PlantType): string | null {
+  const { harvest } = plant;
+  if (!harvest) {
+    return null;
+  }
+  const [min, max] = harvest.count;
+  const count = min === max ? `${min}` : `${min}\u2013${max}`;
+  return `${harvest.produce} ×${count}${harvest.regrowDays !== null ? ` every ${harvest.regrowDays} days` : ""}`;
+}
+
+// { fullPrice } (the price before today's sale) only on a sale day, so the page can strike it through; nothing otherwise.
+function fullPriceOf(onSale: boolean, listPrice: number | undefined): { fullPrice?: number } {
+  return onSale && listPrice !== undefined ? { fullPrice: listPrice } : {};
+}
+
+// The viewer's garden as the Garden DO sees it now, for any caller that needs it. A plant that has died of neglect since the
+// last look is reported to the museum once (🍂 Brown Thumb): the DO marks it reported as it reads, so only this read sees it.
+async function readGarden(session: Session) {
+  const { storage, chatId, user } = session;
+  const view = await storage.gardenView(chatId, user.id, user.first_name);
+  const trophies = view.newlyDead > 0 ? await reportToMuseum(session, { kind: "plant_lost" }) : [];
+  return { view, trophies };
+}
+
+// The viewer's held produce with whether each piece has gone rotten, oldest first.
+async function pantryOf(session: Session) {
+  const { storage, chatId, user } = session;
+  const { view } = await readGarden(session);
+  const quotes = view.produce.length > 0 ? await storage.getProduceQuotes(chatId, user.id, view.produce) : [];
+  return view.produce.map((piece, i) => ({ ...piece, rotten: quotes[i]?.freshness.band === "rotten" }));
+}
+
+// GET /app/api/garden's body, and what every garden POST answers with beside its text: the plot, seeds, the shop, the pantry
+// and the balance, so the page re-renders from one response. trophies: what reading it earned (a plant lost).
+async function gardenBody(session: Session, known?: CommunityView) {
+  const { storage, chatId, user } = session;
+  const { view, trophies } = await readGarden(session);
+  // The community garden as it is now. A caller that just acted passes the view it already announced; a plain read that settled
+  // something (a Sunday judgement, trouble) announces it here, since settling's events come back once.
+  let community = known;
+  if (!community) {
+    community = await storage.community(chatId, user.id, user.first_name);
+    if (hasCommunityEvents(community)) {
+      announceCommunity(session, community);
+    }
+  }
+  const personalOpen = gardenPlotsOn(session.flags) && community.plotsOpen;
+  const [prices, location, wallet, quotes] = await Promise.all([
+    storage.getGardenPrices(chatId),
+    storage.getFishingLocation(chatId),
+    storage.getWallet(chatId, user.id),
+    view.produce.length > 0 ? storage.getProduceQuotes(chatId, user.id, view.produce) : Promise.resolve([]),
+  ]);
+  const now = nowSec();
+  const held = new Map(view.seeds.map((seed) => [seed.plant, seed.count]));
+  const next = nextPlot(view.tier);
+  const garden = {
+    community: {
+      size: community.size,
+      mood: community.mood,
+      moodLine: gardenLines.landLine(community.mood),
+      statusLine: gardenLines.statusLine(community.counts),
+      tiles: community.tiles,
+      counts: community.counts,
+      can: { available: community.can.available, size: GARDEN_CONFIG.COMMUNITY.CAN_SIZE, nextAt: community.can.nextAt },
+      myPlants: community.myPlants,
+      maxPlants: community.maxPlants,
+      lastLine: community.lastLine,
+    },
+    // The personal plot, only while the garden is at its biggest and personal plots are switched on.
+    personal: personalOpen
+      ? {
+          tier: view.tier,
+          size: view.size,
+          // The next plot size and what it costs after today's sale (fullPrice: before it, only on a sale day, for the strikethrough).
+          nextPlot: next ? { size: next.size, price: prices.plots[next.tier] ?? next.price, ...fullPriceOf(prices.onSale, prices.listPlots[next.tier]) } : null,
+          canShare: view.canShare,
+          tiles: view.tiles,
+        }
+      : null,
+    plotsOpen: community.plotsOpen,
+    season: view.season,
+    onSale: prices.onSale,
+    seeds: view.seeds.flatMap((seed) => {
+      const plant = PLANT_BY_ID.get(seed.plant);
+      return plant ? [{ plant: plant.id, name: plant.name, emoji: plantEmoji(plant), count: seed.count }] : [];
+    }),
+    // Every plant in catalog order, in season or not; the page sorts and greys them.
+    shop: PLANTS.map((plant) => ({
+      plant: plant.id,
+      name: plant.name,
+      emoji: plantEmoji(plant),
+      kind: plant.kind,
+      price: prices.seeds[plant.id] ?? plant.seedPrice,
+      ...fullPriceOf(prices.onSale, prices.listSeeds[plant.id]),
+      inSeason: inSeason(plant, now, location.location.lat),
+      decorative: isDecorative(plant),
+      growDays: plant.growDays,
+      thirstDays: plant.thirstDays,
+      seasons: plant.seasons,
+      holiday: plant.holiday ? `${MONTH_NAMES[plant.holiday.month - 1]} ${plant.holiday.fromDay}\u2013${plant.holiday.toDay}` : null,
+      harvest: harvestLabel(plant),
+      held: held.get(plant.id) ?? 0,
+    })),
+    pantry: view.produce.flatMap((piece, i) => {
+      const plant = PLANT_BY_ID.get(piece.plant);
+      const quote = quotes[i];
+      return plant && quote
+        ? [{ id: piece.id, plant: plant.id, name: plant.name, emoji: plantEmoji(plant), band: quote.freshness.band, price: quote.price, food: Math.round(quote.food * 10) / 10 }]
+        : [];
+    }),
+    balance: wallet.balance,
+  };
+  return { garden, trophies };
+}
+
+function hasCommunityEvents(view: CommunityView): boolean {
+  const e = view.events;
+  return e.judged.length > 0 || e.plotsOpened || e.plotsClosed || e.trouble || e.wentToSeed.length > 0;
+}
+
+// After the response: the garden's news (the capped posts claim their slot there) and the card refreshed from the view we
+// already hold (reading it again would spend events that belong to this one).
+function announceCommunity(session: Session, view: CommunityView, extra?: Parameters<typeof gardenNewsFor>[1]) {
+  const { env, ctx, storage, chatId } = session;
+  const announce = async () => {
+    const api = new Api(env.BOT_TOKEN);
+    await postGardenNews(api, storage, chatId, gardenNewsFor(view, extra));
+    await refreshGardenCard(api, storage, chatId, storeLinks(env), view);
+  };
+  ctx.waitUntil(announce().catch((err) => console.error("garden announce failed", chatId, err)));
+}
+
+// "3:00pm" today, "Dec 5, 3:00pm" on another day (Eastern), for the garden lines' `until`.
+function untilWords(sec: number): string {
+  const clock = formatEasternClock(sec).replace(/\s+/g, "").toLowerCase();
+  const date = formatEasternDate(sec);
+  return date === formatEasternDate(nowSec()) ? clock : `${date}, ${clock}`;
+}
+
+// What every garden POST answers: its text, the fresh garden, and any trophies (the action's, then a read's).
+async function gardenReply(session: Session, text: string, earned: { emoji: string; name: string }[] = []): Promise<Response> {
+  const { garden, trophies } = await gardenBody(session);
+  return json(200, { text, garden, trophies: [...earned, ...trophies] });
+}
+
+function gardenOff(session: Session): Response | null {
+  return session.garden ? null : fail(409, "GARDEN_OFF", MESSAGES.GARDEN_OFF);
+}
+
+// Personal plots are open only while the garden is at its biggest and their switch is on; every personal endpoint but the seed
+// shop and the pantry's needs that.
+async function plotsClosed(session: Session): Promise<Response | null> {
+  if (gardenPlotsOn(session.flags) && (await session.storage.getPersonalOpen(session.chatId))) {
+    return null;
+  }
+  return fail(409, "PLOTS_CLOSED", gardenLines.plotsClosed);
+}
+
+const isTileIdx = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < 64;
+
+async function getGarden(session: Session): Promise<Response> {
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { garden, trophies } = await gardenBody(session);
+  // Trophies only ride along when a read earned some (a plant lost since the last look).
+  return json(200, trophies.length > 0 ? { ...garden, trophies } : garden);
+}
+
+// Buying seeds or the next plot size: charge first (the Store and Garden DOs are separate), then the Garden DO, and give the
+// beans back if it refuses (too many held, out of season, not the next size) or throws. The price is today's (the museum's
+// seed discount, then the sale), already applied by the Store DO, so the charge itself takes no further sale.
+async function gardenBuy(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const buyingPlot = body?.plot === true;
+  const plantId = body?.plant;
+  const count = body?.count;
+  if (!buyingPlot && (!isPlantId(plantId) || typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 5)) {
+    return fail(400, "BAD_REQUEST", "Pick a seed and how many (1 to 5).");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const closed = buyingPlot ? await plotsClosed(session) : null;
+  if (closed) {
+    return closed;
+  }
+  const { storage, chatId, user } = session;
+  const prices = await storage.getGardenPrices(chatId);
+
+  let amount: number;
+  let label: string;
+  let source: "seed" | "plot";
+  let next: ReturnType<typeof nextPlot> = null;
+  let plant: PlantType | undefined;
+  if (buyingPlot) {
+    const { view } = await readGarden(session);
+    next = nextPlot(view.tier);
+    if (!next) {
+      return fail(409, "NOT_NEXT", "Your plot is as big as it gets.");
+    }
+    amount = prices.plots[next.tier] ?? next.price;
+    label = `${next.size}x${next.size} plot`;
+    source = "plot";
+  } else {
+    plant = PLANT_BY_ID.get(plantId as string)!;
+    amount = (prices.seeds[plant.id] ?? plant.seedPrice) * (count as number);
+    label = `${count} ${plant.name} seed${count === 1 ? "" : "s"}`;
+    source = "seed";
+  }
+
+  const purchase = { userId: user.id, firstName: user.first_name, amount, source, label };
+  const charged = await storage.chargeWallet(chatId, purchase);
+  if (!charged.ok) {
+    return fail(409, "CANT_AFFORD", `That's ${formatBeans(amount)}. You have ${formatBeans(charged.balance)}. Sell some fish.`);
+  }
+  const giveBack = () => storage.refundWallet(chatId, purchase).catch((err) => console.error("garden refund failed", chatId, user.id, err));
+  let result;
+  try {
+    result = next
+      ? await storage.gardenUpgradePlot(chatId, { userId: user.id, toTier: next.tier })
+      : await storage.gardenAddSeeds(chatId, { userId: user.id, firstName: user.first_name, plant: plant!.id, count: count as number });
+  } catch (err) {
+    await giveBack();
+    throw err;
+  }
+  if (!result.ok) {
+    await giveBack();
+    switch (result.reason) {
+      case "TOO_MANY":
+        return fail(409, "TOO_MANY", `You can only hold ${GARDEN_CONFIG.SEED_MAX_HELD} of those seeds.`);
+      case "OUT_OF_SEASON":
+        return fail(409, "OUT_OF_SEASON", "That one can't be planted this time of year.");
+      case "NOT_NEXT":
+        return fail(409, "NOT_NEXT", "That isn't your next plot size.");
+      default:
+        return fail(400, "BAD_REQUEST", "Pick a seed and how many (1 to 5).");
+    }
+  }
+  return gardenReply(session, next ? `🌱 Your garden is now ${next.size}x${next.size}.` : `🌱 Bought ${label} for ${formatBeans(charged.amount)}.`);
+}
+
+const PLANT_REFUSALS = {
+  OCCUPIED: "Something is already growing there.",
+  NO_SEED: "You don't have a seed for that.",
+  OUT_OF_SEASON: "That one can't be planted this time of year.",
+  OFF_PLOT: "That's outside your plot.",
+  UNKNOWN: "Pick a seed and a tile.",
+} as const;
+
+async function gardenPlant(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const idx = body?.idx;
+  const plantId = body?.plant;
+  if (!isTileIdx(idx) || !isPlantId(plantId)) {
+    return fail(400, "BAD_REQUEST", "Pick a seed and a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const closed = await plotsClosed(session);
+  if (closed) {
+    return closed;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.gardenPlant(chatId, { userId: user.id, firstName: user.first_name, idx, plant: plantId });
+  if (!result.ok) {
+    return fail(result.reason === "UNKNOWN" ? 400 : 409, result.reason, PLANT_REFUSALS[result.reason]);
+  }
+  const plant = PLANT_BY_ID.get(plantId)!;
+  const trophies = await reportToMuseum(session, { kind: "planted", plant: plantId, holiday: plant.holiday !== undefined, garden: "personal" });
+  return gardenReply(session, `🌱 Planted ${plant.name}.`, trophies);
+}
+
+async function gardenWater(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const idxs = body?.idxs;
+  if (!Array.isArray(idxs) || idxs.length < 1 || idxs.length > 36 || !idxs.every(isTileIdx)) {
+    return fail(400, "BAD_REQUEST", "Pick some tiles to water.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const closed = await plotsClosed(session);
+  if (closed) {
+    return closed;
+  }
+  const { storage, chatId, user } = session;
+  const { watered } = await storage.gardenWater(chatId, { userId: user.id, idxs });
+  return gardenReply(session, watered > 0 ? `💧 Watered ${watered} plant${watered === 1 ? "" : "s"}.` : "Nothing there could take more water.");
+}
+
+async function gardenHarvest(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const idx = body?.idx;
+  if (!isTileIdx(idx)) {
+    return fail(400, "BAD_REQUEST", "Pick a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const closed = await plotsClosed(session);
+  if (closed) {
+    return closed;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.gardenHarvest(chatId, { userId: user.id, firstName: user.first_name, idx });
+  if (!result.ok) {
+    return result.reason === "NOT_RIPE" ? fail(409, "NOT_RIPE", "That isn't ripe yet.") : fail(409, "EMPTY", "There's nothing planted there.");
+  }
+  const plant = PLANT_BY_ID.get(result.plant)!;
+  const trophies = await reportToMuseum(session, { kind: "harvest", plant: result.plant, count: result.count, fromOther: false, garden: "personal" });
+  return gardenReply(session, `🧺 Picked ${result.count} ${plant.harvest?.produce ?? ""} ${plant.name}.`, trophies);
+}
+
+async function gardenClear(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const idx = body?.idx;
+  if (!isTileIdx(idx)) {
+    return fail(400, "BAD_REQUEST", "Pick a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const closed = await plotsClosed(session);
+  if (closed) {
+    return closed;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.gardenClear(chatId, { userId: user.id, idx });
+  if (!result.ok) {
+    return fail(409, "EMPTY", "There's nothing planted there.");
+  }
+  return gardenReply(session, `🧹 Cleared the ${PLANT_BY_ID.get(result.plant)?.name ?? "tile"}.`);
+}
+
+// Selling produce: take it from the pantry (marked sold), pay for it at its freshness, and put it back if the payout throws and
+// the sale didn't commit (the sale row says), the same take-then-pay as a fish.
+async function gardenSell(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const produceId = body?.produceId;
+  if (!isId(produceId)) {
+    return fail(400, "BAD_REQUEST", "Pick something to sell.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { storage, chatId, user } = session;
+  const taken = await storage.gardenTakeProduce(chatId, { userId: user.id, produceId, use: "sold" });
+  if (!taken.ok) {
+    return taken.reason === "NOT_YOURS" ? fail(403, "NOT_YOURS", "That's not your produce.") : fail(409, "GONE", "That's already gone.");
+  }
+  const { produce } = taken;
+  let sale;
+  try {
+    sale = await storage.sellProduce(chatId, { userId: user.id, firstName: user.first_name, produceId, plant: produce.plant, pickedAt: produce.pickedAt, community: produce.community });
+  } catch (err) {
+    // Only give it back if it wasn't paid for; when the lookup itself fails, leave it taken rather than risk paying twice.
+    const paid = await storage.paidForProduce(chatId, [produceId]).catch(() => [produceId]);
+    if (paid.length === 0) {
+      await storage.gardenReturnProduce(chatId, produceId).catch((returnErr) => console.error("returnProduce failed", produceId, returnErr));
+    }
+    throw err;
+  }
+  const plant = PLANT_BY_ID.get(produce.plant);
+  return gardenReply(session, `Sold ${plant ? `${plantEmoji(plant)} ${plant.name}` : "it"} for ${formatBeans(sale.amount)}.`);
+}
+
+// Sharing the plot: the Garden DO allows one a fishing day per person, then the bot posts it as plain emoji, one row per
+// line, into the store card's thread (an empty tile is 🟫).
+async function gardenShare(session: Session): Promise<Response> {
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const closed = await plotsClosed(session);
+  if (closed) {
+    return closed;
+  }
+  const { storage, chatId, user } = session;
+  const marked = await storage.gardenMarkShared(chatId, user.id);
+  if (!marked.ok) {
+    return fail(409, "TOO_SOON", "You already shared your garden today. Come back tomorrow.");
+  }
+  const { view } = await readGarden(session);
+  const emoji = new Map(view.tiles.map((tile) => [tile.idx, tile.emoji]));
+  const rows = Array.from({ length: view.size }, (_, row) =>
+    Array.from({ length: view.size }, (_, col) => emoji.get(row * view.size + col) ?? "🟫").join("")
+  );
+  postToChat(session, [`🌻 ${user.first_name}'s garden\n${rows.join("\n")}`]);
+  return gardenReply(session, "📣 Shared your garden with the chat.");
+}
+
+// ---- Our Community Garden: the shared plot (see durable-objects/garden.ts; the card and news are in garden.ts) ----
+
+const isCoord = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < GARDEN_CONFIG.COMMUNITY.MAX_SIZE;
+
+// What a community action answers: the card's last line stored first (so the refreshed card shows it), then the garden read
+// once more for the response and handed to the card and the news, and the garden's page body built from that same view.
+async function communityReply(
+  session: Session,
+  done: { text: string; line: string; earned?: { emoji: string; name: string }[]; extra?: Parameters<typeof gardenNewsFor>[1] }
+): Promise<Response> {
+  const { storage, chatId, user } = session;
+  await storage.setCommunityLine(chatId, done.line);
+  const view = await storage.community(chatId, user.id, user.first_name);
+  announceCommunity(session, view, done.extra);
+  const { garden, trophies } = await gardenBody(session, view);
+  return json(200, { text: done.text, garden, trophies: [...(done.earned ?? []), ...trophies] });
+}
+
+async function communityPlant(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const { row, col, plant: plantId } = body ?? {};
+  if (!isCoord(row) || !isCoord(col) || !isPlantId(plantId)) {
+    return fail(400, "BAD_REQUEST", "Pick a seed and a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.communityPlant(chatId, { userId: user.id, firstName: user.first_name, row, col, plant: plantId });
+  if (!result.ok) {
+    switch (result.reason) {
+      case "OFF_PLOT":
+        return fail(409, "OFF_PLOT", gardenLines.offPlot);
+      case "OCCUPIED":
+        return fail(409, "OCCUPIED", gardenLines.occupied);
+      case "NOT_ESTABLISHED":
+        return fail(409, "NOT_ESTABLISHED", gardenLines.notEstablished(untilWords(result.until ?? nowSec())));
+      case "IN_GRACE": {
+        const view = await storage.community(chatId, user.id, user.first_name);
+        const planter = view.tiles.find((tile) => tile.row === row && tile.col === col)?.planterName ?? "The planter";
+        return fail(409, "IN_GRACE", gardenLines.inGrace(planter, untilWords(result.until ?? nowSec())));
+      }
+      case "NO_SEED":
+        return fail(409, "NO_SEED", gardenLines.noSeed);
+      case "OUT_OF_SEASON":
+        return fail(409, "OUT_OF_SEASON", gardenLines.outOfSeason);
+      case "TOO_MANY_PLANTS":
+        return fail(409, "TOO_MANY_PLANTS", gardenLines.tooManyPlants(result.max));
+      default:
+        return fail(400, "BAD_REQUEST", "Pick a seed and a tile.");
+    }
+  }
+  const plant = PLANT_BY_ID.get(plantId)!;
+  // Soil built by this action, for 🌳 Steward: chop-and-drop and a perennial or cover plant (the DO's own soil_log credits).
+  // The DO doesn't hand the amount back, so this is the configured amount, not the clamped change.
+  const soil = GARDEN_CONFIG.COMMUNITY.SOIL;
+  const built = (result.choppedAndDropped ? soil.CHOP_DROP : 0) + (isPerennialOrCover(plant) ? soil.PERENNIAL_OR_COVER : 0);
+  const earned = await reportToMuseum(session, { kind: "planted", plant: plantId, holiday: plant.holiday !== undefined, garden: "community" });
+  const soilEarned = built > 0 ? await reportToMuseum(session, { kind: "soil_built", amount: built }) : [];
+  return communityReply(session, {
+    text: result.choppedAndDropped ? gardenLines.choppedAndDropped(plant.name) : gardenLines.planted,
+    line: result.choppedAndDropped ? gardenLines.activityChopped(user.first_name, plant.name) : gardenLines.activityPlanted(user.first_name, plant.name),
+    earned: [...earned, ...soilEarned],
+  });
+}
+
+async function communityWater(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const tiles = body?.tiles;
+  const picked =
+    tiles === undefined
+      ? undefined
+      : Array.isArray(tiles) && tiles.length >= 1 && tiles.length <= GARDEN_CONFIG.COMMUNITY.CAN_SIZE && tiles.every((t) => t && isCoord(t.row) && isCoord(t.col))
+        ? (tiles as { row: number; col: number }[]).map((t) => ({ row: t.row, col: t.col }))
+        : null;
+  if (picked === null) {
+    return fail(400, "BAD_REQUEST", "Pick a few tiles to water.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.communityWater(chatId, { userId: user.id, firstName: user.first_name, ...(picked && { tiles: picked }) });
+  if (!result.ok) {
+    return result.reason === "CAN_RESTING"
+      ? fail(409, "CAN_RESTING", gardenLines.canResting(Math.max(0, result.nextAt - nowSec()) / 60))
+      : result.reason === "FULL"
+        ? fail(409, "FULL", gardenLines.tooWet)
+        : fail(409, "NOTHING_THIRSTY", gardenLines.nothingThirsty);
+  }
+  const earned = await reportToMuseum(session, { kind: "garden_water", tiles: result.watered, others: result.others });
+  return communityReply(session, {
+    text: gardenLines.watered(result.watered, Math.random),
+    line: gardenLines.activityWatered(user.first_name, Math.random),
+    earned,
+  });
+}
+
+async function communityHarvest(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const { row, col } = body ?? {};
+  if (!isCoord(row) || !isCoord(col)) {
+    return fail(400, "BAD_REQUEST", "Pick a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.communityHarvest(chatId, { userId: user.id, firstName: user.first_name, row, col });
+  if (!result.ok) {
+    if (result.reason === "FIRST_DIBS") {
+      return fail(409, "FIRST_DIBS", gardenLines.firstDibs(result.planterName, untilWords(result.until)));
+    }
+    return fail(409, result.reason === "EMPTY" ? "EMPTY" : "NOT_RIPE", gardenLines.nothingToHarvest);
+  }
+  const plant = PLANT_BY_ID.get(result.plant)!;
+  const emoji = plant.harvest?.produce ?? "";
+  const fromOther = !result.garden && result.planterId !== null && result.planterId !== user.id;
+  // A big crop picked from a neighbour: worth the configured amount fresh. Only that one is a news post (capped a day).
+  let extra: Parameters<typeof gardenNewsFor>[1];
+  if (fromOther) {
+    const quotes = await storage.getProduceQuotes(chatId, user.id, [{ plant: result.plant, pickedAt: nowSec(), community: true }]).catch(() => []);
+    if ((quotes[0]?.price ?? 0) * result.count >= GARDEN_CONFIG.COMMUNITY.BIG_CROP_VALUE) {
+      extra = { bigCrop: { picker: user.first_name, planter: result.planterName ?? "a neighbour", emoji, plant: plant.name } };
+    }
+  }
+  const earned = await reportToMuseum(session, { kind: "harvest", plant: result.plant, count: result.count, fromOther, garden: "community" });
+  return communityReply(session, {
+    text: gardenLines.harvested(result.count, emoji, Math.random),
+    line: gardenLines.activityHarvested(user.first_name, result.count, emoji, Math.random),
+    earned,
+    extra,
+  });
+}
+
+async function communityPull(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const { row, col } = body ?? {};
+  if (!isCoord(row) || !isCoord(col)) {
+    return fail(400, "BAD_REQUEST", "Pick a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { storage, chatId, user } = session;
+  const result = await storage.communityPull(chatId, { userId: user.id, firstName: user.first_name, row, col });
+  if (!result.ok) {
+    return result.reason === "EMPTY"
+      ? fail(409, "EMPTY", "There's nothing planted there.")
+      : fail(409, "NOT_ALLOWED", gardenLines.notAllowedToPull(result.planterName ?? "The planter"));
+  }
+  const plant = PLANT_BY_ID.get(result.plant)?.name ?? "plant";
+  return communityReply(session, { text: gardenLines.pulled, line: gardenLines.activityPulled(user.first_name, plant) });
+}
+
+// Composting something rotten onto a tile: a piece of produce from the pantry, or a fish from the bucket. Produce: the Store
+// prices it first (the Garden DO can't), and only a rotten one goes in. A fish: taken out of the bucket first (marked
+// composted), checked rotten by the Store, then fed to the tile, and put back if anything says no, the same take-then-give-back
+// shape as donating. A Stash fish works too for a viewer whose Black Market is unlocked (anyone else gets GONE, as with feeding),
+// and nothing about it says it was poached. A laced fish is refused.
+async function communityCompost(session: Session, request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const { row, col, produceId, fishId } = body ?? {};
+  if (!isCoord(row) || !isCoord(col) || isId(produceId) === isId(fishId)) {
+    return fail(400, "BAD_REQUEST", "Pick something rotten and a tile.");
+  }
+  const off = gardenOff(session);
+  if (off) {
+    return off;
+  }
+  const { storage, chatId, user } = session;
+  let rotten: boolean;
+  let giveBack: () => Promise<void> = async () => {};
+  if (isId(fishId)) {
+    if (!session.fishing) {
+      return fail(409, "FISHING_OFF", MESSAGES.FISHING_OFF);
+    }
+    const taken = await takeOwnFish(session, fishId, "compost", "composted");
+    if (!taken.ok) {
+      if (taken.reason === "NOT_YOURS") return fail(403, "NOT_YOURS", MESSAGES.NOT_YOURS);
+      if (taken.reason === "LACED") return fail(409, "LACED", gardenLines.lacedCompost);
+      return fail(409, "GONE", "That's already gone.");
+    }
+    giveBack = () => storage.giveBackFish(chatId, [taken.fish]);
+    try {
+      const [state] = await storage.getFishFreshness(chatId, user.id, [taken.fish.caughtAt]);
+      rotten = state?.band === "rotten";
+    } catch (err) {
+      await giveBack();
+      throw err;
+    }
+  } else {
+    const { view } = await readGarden(session);
+    const piece = view.produce.find((p) => p.id === produceId);
+    // Not in the pantry: the DO says whose it was or that it's gone (rotten is moot then).
+    const quote = piece ? (await storage.getProduceQuotes(chatId, user.id, [piece]))[0] : undefined;
+    rotten = quote?.freshness.band === "rotten";
+  }
+  let result;
+  try {
+    result = await storage.communityCompost(chatId, {
+      userId: user.id,
+      firstName: user.first_name,
+      row,
+      col,
+      produceId: isId(produceId) ? produceId : null,
+      rotten,
+    });
+  } catch (err) {
+    await giveBack();
+    throw err;
+  }
+  if (!result.ok) {
+    await giveBack();
+    switch (result.reason) {
+      case "OFF_PLOT":
+        return fail(409, "OFF_PLOT", gardenLines.offPlot);
+      case "NOT_YOURS":
+        return fail(403, "NOT_YOURS", "That's not your produce.");
+      case "GONE":
+        return fail(409, "GONE", "That's already gone.");
+      default:
+        return fail(409, "NOT_ROTTEN", gardenLines.notRotten);
+    }
+  }
+  const earned = await reportToMuseum(session, { kind: "soil_built", amount: GARDEN_CONFIG.COMMUNITY.SOIL.COMPOST });
+  return communityReply(session, { text: gardenLines.composted, line: gardenLines.activityComposted(user.first_name), earned });
 }

@@ -10,7 +10,7 @@
 // Format, e.g. "n1a2b3c4_t5u6v7_Ab3xK9pQ2mZ7wR4e":
 //   "n" (negative) or "p" (positive) + base36(|chatId|)   group and supergroup ids are negative
 //   "_" + base36(issuedAtSec)
-//   optionally "_" + one letter, the origin: "p" for a link on a pet card, none for the /store card. Signed like the
+//   optionally "_" + one letter, the origin: "p" for a link on a pet card, "g" for the /garden card, none for the /store card. Signed like the
 //   rest, so it can't be swapped without failing the signature. Any other letter (older links carried a place code,
 //   such as "m" for the Museum) reads as the store, so an old link still in a chat opens the store
 //   "_" + the first 16 base64url characters of HMAC_SHA256(key = botToken, message = "store-link:" + the above)
@@ -29,8 +29,9 @@ const PARAM_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const BODY_PATTERN = /^([np])([0-9a-z]+)_([0-9a-z]+)(?:_([a-z]))?$/;
 
 // Which card a link was posted on, and so which card shows what's done in the page (see actionCard in api.ts).
-export type StoreOrigin = "store" | "pet";
+export type StoreOrigin = "store" | "pet" | "garden";
 const PET_ORIGIN_CODE = "p";
+const GARDEN_ORIGIN_CODE = "g";
 
 const encoder = new TextEncoder();
 
@@ -64,7 +65,7 @@ function parseBase36(text: string): number | null {
 export async function signStoreLink(chatId: number, issuedAtSec: number, botToken: string, origin: StoreOrigin = "store"): Promise<string> {
   if (!Number.isSafeInteger(chatId) || chatId === 0) throw new RangeError(`bad chat id for a store link: ${chatId}`);
   if (!Number.isSafeInteger(issuedAtSec) || issuedAtSec < 0) throw new RangeError(`bad issue time for a store link: ${issuedAtSec}`);
-  const body = `${chatId < 0 ? "n" : "p"}${Math.abs(chatId).toString(36)}_${issuedAtSec.toString(36)}${origin === "pet" ? `_${PET_ORIGIN_CODE}` : ""}`;
+  const body = `${chatId < 0 ? "n" : "p"}${Math.abs(chatId).toString(36)}_${issuedAtSec.toString(36)}${origin === "pet" ? `_${PET_ORIGIN_CODE}` : origin === "garden" ? `_${GARDEN_ORIGIN_CODE}` : ""}`;
   return `${body}_${await signBody(body, botToken)}`;
 }
 
@@ -91,7 +92,7 @@ export async function verifyStoreLink(
 
   if (!constantTimeEqual(await signBody(body, botToken), signature)) return { ok: false, reason: "BAD_SIGNATURE" };
   if (nowSec - issuedAt > STORE_LINK_TTL_SECONDS || issuedAt - nowSec > FUTURE_SKEW_SECONDS) return { ok: false, reason: "EXPIRED" };
-  return { ok: true, chatId: sign === "n" ? -magnitude : magnitude, issuedAt, origin: originCode === PET_ORIGIN_CODE ? "pet" : "store" };
+  return { ok: true, chatId: sign === "n" ? -magnitude : magnitude, issuedAt, origin: originCode === PET_ORIGIN_CODE ? "pet" : originCode === GARDEN_ORIGIN_CODE ? "garden" : "store" };
 }
 
 // https://t.me/<botUsername>/<STORE_APP_SHORT_NAME>?startapp=<param>
