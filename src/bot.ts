@@ -13,6 +13,7 @@ import { FishingComposer } from "./fishing.js";
 import { PetComposer } from "./pet.js";
 import { StoreComposer, buildStoreLinks } from "./store.js";
 import { MuseumComposer } from "./museum.js";
+import { GardenComposer } from "./garden.js";
 import { PardonComposer, WardenComposer, wardenHook } from "./warden.js";
 import { InstructionsComposer } from "./instructions.js";
 import { SpicyComposer, EasterEggComposer, RepliesComposer } from "./rude.js";
@@ -67,6 +68,8 @@ export class RudeBot {
     const storeLinks = buildStoreLinks({ token, botUsername: botInfo.username, publicUrl });
     this.gate("pet", new PetComposer(this.storage, ownerChatId, storeLinks), /^pet:/);
     this.gate("store", new StoreComposer(this.storage, storeLinks), /^store:/);
+    // The /garden card (Our Community Garden) and its Water and Harvest buttons; its Open the garden link has origin "garden".
+    this.gate("garden", new GardenComposer(this.storage, storeLinks), /^garden:/);
     // The arrest buttons (Pay up / Run for it), the /fish reply's Steal and Pack up buttons, and /setfishingthread.
     this.gate("crime", new WardenComposer(this.storage, ownerChatId), /^(warden|fish):/);
     this.gate("museum", new MuseumComposer(this.storage));

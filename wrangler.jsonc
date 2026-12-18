@@ -25,7 +25,8 @@
       { "name": "PET", "class_name": "Pet" },
       { "name": "PET_REGISTRY", "class_name": "PetRegistry" },
       { "name": "STORE", "class_name": "Store" },
-      { "name": "MUSEUM", "class_name": "Museum" }
+      { "name": "MUSEUM", "class_name": "Museum" },
+      { "name": "GARDEN", "class_name": "Garden" }
     ]
   },
   "migrations": [
@@ -40,7 +41,8 @@
     { "tag": "v9", "new_sqlite_classes": ["Fishing"] },
     { "tag": "v10", "new_sqlite_classes": ["Pet", "PetRegistry"] },
     { "tag": "v11", "new_sqlite_classes": ["Store"] },
-    { "tag": "v12", "new_sqlite_classes": ["Museum"] }
+    { "tag": "v12", "new_sqlite_classes": ["Museum"] },
+    { "tag": "v13", "new_sqlite_classes": ["Garden"] }
   ],
   // Plain (non-secret) settings. vars aren't inherited by environments, so dev sets its own below.
   "vars": {
@@ -104,7 +106,8 @@
           { "name": "PET", "class_name": "Pet" },
           { "name": "PET_REGISTRY", "class_name": "PetRegistry" },
           { "name": "STORE", "class_name": "Store" },
-          { "name": "MUSEUM", "class_name": "Museum" }
+          { "name": "MUSEUM", "class_name": "Museum" },
+          { "name": "GARDEN", "class_name": "Garden" }
         ]
       },
       "triggers": {

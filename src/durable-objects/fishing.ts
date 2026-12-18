@@ -139,7 +139,7 @@ export interface HeldFish extends FishingCatch {
 
 // What takeFish / takeFishById marks a fish as: eaten by the pet, sold at the store, donated to the museum, or seized
 // by the game warden (see returnFish: a seized fish never comes back).
-export type FishUse = "eaten" | "sold" | "donated" | "seized";
+export type FishUse = "eaten" | "sold" | "donated" | "seized" | "composted";
 
 // Which of an angler's held fish a take or a list is about: the legal ones (the General Store's bucket, the card, pets,
 // the museum), or the poached ones (the Stash and the fence): STASH_SQL (see the version 11 and 15 migrations).
@@ -1175,7 +1175,7 @@ export class Fishing extends DurableObject<Env> {
   // warden keeps those.
   async returnFish(id: number): Promise<void> {
     this.ctx.storage.sql.exec(
-      `UPDATE catches SET status = 'held', used_at = NULL, used_for = NULL WHERE id = ? AND status IN ('eaten', 'sold', 'donated')`,
+      `UPDATE catches SET status = 'held', used_at = NULL, used_for = NULL WHERE id = ? AND status IN ('eaten', 'sold', 'donated', 'composted')`,
       id
     );
   }

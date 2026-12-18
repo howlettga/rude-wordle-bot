@@ -21,7 +21,7 @@ const MOST_WANTED_TITLE = "title:most_wanted";
 // and hands back what to tell people: lines for the reply (a new trophy) and posts for the chat (chat-firsts). The museum
 // counts even while its feature is switched off, so nothing is missed, but then nothing is shown: the news comes back empty.
 //
-// The monthly awards (the champion, the public enemy) are never decided here: the Museum DO's own alarm decides them on the
+// The monthly awards (the champion, the public enemy, the gardener) are never decided here: the Museum DO's own alarm decides them on the
 // 1st at 10:00 ET (or soon, if a month is overdue), and announceMonthly posts the champion as a message of its own.
 //
 // A museum problem never breaks whatever reported to it: every failure is logged and comes back as no news.
@@ -108,7 +108,7 @@ export async function monthlyWinners(storage: StorageService, chatId: number, mo
   return winners;
 }
 
-// The Museum DO alarm's Worker side: posts each monthly announcement (grantMonthly's posts: the champion; the public enemy
+// The Museum DO alarm's Worker side: posts each monthly announcement (grantMonthly's posts: the champion and the gardener; the public enemy
 // is never one) as a fresh message of its own, not a reply, in the chat's fishing thread (/setfishingthread's, else the
 // last /fish's, else the main chat). Nothing while the museum is switched off. Failures are only logged.
 export async function announceMonthly(env: Env, chatId: number, posts: string[]): Promise<void> {
@@ -126,8 +126,8 @@ export async function announceMonthly(env: Env, chatId: number, posts: string[])
   await postMuseumNews(new Api(env.BOT_TOKEN), chatId, threadId, posts);
 }
 
-// Who wins a month for each source of MONTHLY_AWARDS, from the Fishing DO. The biggest catch counts poached fish; a chat
-// with no crimes has no public enemy.
+// Who wins a month for each source of MONTHLY_AWARDS, from the Fishing and Garden DOs. The biggest catch counts poached fish; a
+// chat with no crimes has no public enemy, and one that built no soil has no gardener.
 const MONTHLY_SOURCES: Record<MonthlySource, (storage: StorageService, chatId: number, month: string) => Promise<MonthlyWinner | null>> = {
   async biggest_catch(storage, chatId, month) {
     const { from, to } = easternMonthRange(month);
@@ -145,6 +145,15 @@ const MONTHLY_SOURCES: Record<MonthlySource, (storage: StorageService, chatId: n
     }
     const detail = `${enemy.crimes} ${enemy.crimes === 1 ? "crime" : "crimes"}`;
     return { userId: enemy.userId, firstName: enemy.firstName, detail, phrase: detail };
+  },
+  // No soil number is ever shown: the amount is internal.
+  async most_soil(storage, chatId, month) {
+    const builder = await storage.getTopSoilBuilder(chatId, month);
+    if (!builder) {
+      return null;
+    }
+    const detail = "the most soil built";
+    return { userId: builder.userId, firstName: builder.firstName, detail, phrase: detail };
   },
 };
 
