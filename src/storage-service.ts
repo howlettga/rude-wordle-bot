@@ -114,6 +114,7 @@ import type {
   StockMarketOptionSettlement,
 } from "./durable-objects/stock-market.js";
 import type { StockMarketRegistry } from "./durable-objects/stock-market-registry.js";
+import type { ChatDirectory, DirectoryChat } from "./durable-objects/chat-directory.js";
 
 export class StorageService {
   constructor(
@@ -131,8 +132,26 @@ export class StorageService {
     private petRegistryNs: DurableObjectNamespace<PetRegistry>,
     private storeNs: DurableObjectNamespace<Store>,
     private museumNs: DurableObjectNamespace<Museum>,
-    private gardenNs: DurableObjectNamespace<Garden>
+    private gardenNs: DurableObjectNamespace<Garden>,
+    private chatDirectoryNs: DurableObjectNamespace<ChatDirectory>
   ) {}
+
+  // The owner's /chats and /forward (see forward.ts): every group the bot has seen, and its forum topics.
+  recordDirectoryChat(chat: { chatId: number; title: string; type: string }, topic?: { threadId: number; name: string | null }): Promise<void> {
+    return this.chatDirectoryStub().record(chat, topic);
+  }
+
+  forgetDirectoryChat(chatId: number): Promise<void> {
+    return this.chatDirectoryStub().forget(chatId);
+  }
+
+  listDirectoryChats(): Promise<DirectoryChat[]> {
+    return this.chatDirectoryStub().list();
+  }
+
+  private chatDirectoryStub() {
+    return this.chatDirectoryNs.get(this.chatDirectoryNs.idFromName("global"));
+  }
 
   incrementBeenCounter(name: string, by: number = 1): Promise<number> {
     const stub = this.beenCounterNs.get(this.beenCounterNs.idFromName(name));

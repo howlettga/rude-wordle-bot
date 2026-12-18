@@ -15,6 +15,7 @@ import { PetRegistry } from "./durable-objects/pet-registry.js";
 import { Store } from "./durable-objects/store.js";
 import { Museum } from "./durable-objects/museum.js";
 import { Garden } from "./durable-objects/garden.js";
+import { ChatDirectory } from "./durable-objects/chat-directory.js";
 import { buildStorage } from "./build-storage.js";
 import { handleStoreApi } from "./webapp/api.js";
 import { WordleGolfComposer } from "./wordle-golf.js";
@@ -22,7 +23,7 @@ import { StockMarketComposer } from "./stock-market.js";
 import { PetComposer } from "./pet.js";
 import { easternParts } from "./eastern-time.js";
 
-export { BeenCounter, BeanCounter, SpankChain, WordleGolf, WordleGolfRegistry, StockMarket, StockMarketRegistry, ChatPause, RudeMessages, Fishing, Pet, PetRegistry, Store, Museum, Garden };
+export { BeenCounter, BeanCounter, SpankChain, WordleGolf, WordleGolfRegistry, StockMarket, StockMarketRegistry, ChatPause, RudeMessages, Fishing, Pet, PetRegistry, Store, Museum, Garden, ChatDirectory };
 
 // Cron Triggers are UTC-only, and every job here is scheduled in Eastern time, which shifts an hour
 // against UTC across DST. So wrangler.jsonc runs a single hourly trigger, and scheduled() below works out
@@ -53,6 +54,7 @@ export interface Env {
   STORE: DurableObjectNamespace<Store>;
   MUSEUM: DurableObjectNamespace<Museum>;
   GARDEN: DurableObjectNamespace<Garden>;
+  CHAT_DIRECTORY: DurableObjectNamespace<ChatDirectory>;
   OWNER_CHAT_ID?: string;
   // Seeds fishing tides (see tideFor in fishing-math.ts) and the store's daily fish prices (see
   // Store.fishPriceIndex). Unset means tides stay normal and prices stay flat.

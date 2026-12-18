@@ -19,6 +19,7 @@ export function buildStorage(env: Env): StorageService {
     env.PET_REGISTRY,
     env.STORE,
     env.MUSEUM,
-    env.GARDEN
+    env.GARDEN,
+    env.CHAT_DIRECTORY
   );
 }
