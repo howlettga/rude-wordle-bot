@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased - Our Community Garden
+
+- **🌻 Our Community Garden.** One shared garden for the whole chat. Send `/garden` for its card: see the plot, water it and harvest it right in the chat, or open it in the store page to plant, pull and compost.
+- **🌱 Grow it together.** Anyone can plant (up to 3 plants each at a time) and anyone can water, with one rain barrel the whole chat shares (3 waterings, each ready again after 30 minutes).
+- **🧺 First dibs, then sharing.** When something ripens, whoever planted it gets first dibs for a day. After that, anyone can pick it.
+- **🪱 Look after the soil.** Every patch of soil gets richer or poorer depending on how it's treated. Letting crops go to seed, planting over old plants instead of digging them up, composting rotten produce or fish, and growing perennials and flowers all build it up. Ripping plants out and harvesting quick crops for beans wears it down. Rich soil grows things faster and bigger.
+- **🌳 The garden grows with you.** Every Sunday morning, a well-cared-for garden grows a size, and a worn-out one shrinks.
+- **🛒 Seeds, 🧺 pantry and seasons.** Seeds have their own shop in the Garden. Picked produce can be sold, fed to a pet, donated to the museum or composted. The seed shop only stocks what's in season, and there are holiday plants (🎄 in December, ☘️ in March).
+- **🏛️ Museum.** The 🧺 Harvest Basket collection, new garden trophies (🤝 Good Neighbor, 🌳 Steward and more), the 🧑‍🌾 Top Gardener and 🦝 Garden Raccoon titles, and a monthly 🧑‍🌾 Gardener of the Month for whoever looked after the soil best.
+- **💛 A kinder voice.** The garden is the one place the bot is nice to you.
+
 ## Unreleased - Public titles
 
 - **Titles show for everyone.** 👑 Most Decorated, 🏛️ Head Curator and 🐾 Pet's Favorite are always on your Trophies tab. The ones you don't hold are dimmed with who holds them now (or "Unclaimed"), and tapping one shows how to win it.

@@ -1,4 +1,4 @@
-// Titles are visible to everyone in their own case: the three public ones always show (unearned, with the holder's name or
+// Titles are visible to everyone in their own case: the public ones always show (unearned, with the holder's name or
 // null, until you hold one), held ones are earned and pinnable, 🦹 Most Wanted shows to everyone but only ever as "Someone", an unheld title
 // can't be pinned, and /trophies' public view still shows only held titles. Real Museum DO.
 export const name = "public-titles";
@@ -8,11 +8,11 @@ export async function run(w) {
   const titlesOf = async (u) => (await museumJson(u)).trophies.filter((t) => t.title);
   const awardCount = () => q(m.db, `SELECT COUNT(*) AS n FROM awards`)[0].n;
 
-  log("== 1. Nobody holds anything: the three public titles show unearned and unclaimed ==");
+  log("== 1. Nobody holds anything: the six public titles show unearned and unclaimed ==");
   let t = await titlesOf(CAL);
   check(
-    JSON.stringify(t.map((x) => x.id)) === JSON.stringify(["title:most_decorated", "title:head_curator", "title:pets_favorite", "title:most_wanted"]),
-    `Cal sees the three public titles in order, no Most Wanted: ${t.map((x) => x.id)}`
+    JSON.stringify(t.map((x) => x.id)) === JSON.stringify(["title:most_decorated", "title:head_curator", "title:pets_favorite", "title:top_gardener", "title:garden_raccoon", "title:most_wanted"]),
+    `Cal sees the six public titles in order, Most Wanted last: ${t.map((x) => x.id)}`
   );
   check(t.every((x) => !x.earned && x.takenBy === null && x.title === true && x.blurb), "all unearned, takenBy null, with blurbs");
   const first = (await museumJson(CAL)).trophies[0];
@@ -25,7 +25,7 @@ export async function run(w) {
   t = await titlesOf(ANN);
   const annCrown = t.find((x) => x.id === "title:most_decorated");
   check(annCrown.earned && annCrown.takenBy === null, "Ann holds 👑: earned, takenBy null");
-  check(t.length === 4 && !t.find((x) => x.id === "title:head_curator").earned, "her other three are shown unearned");
+  check(t.length === 6 && !t.find((x) => x.id === "title:head_curator").earned, "her other five are shown unearned");
   t = await titlesOf(CAL);
   const calCrown = t.find((x) => x.id === "title:most_decorated");
   check(!calCrown.earned && calCrown.takenBy === "Ann", `Cal sees 👑 held by Ann: ${calCrown.takenBy}`);

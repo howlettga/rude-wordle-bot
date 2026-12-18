@@ -1,7 +1,7 @@
 // The museum's collections (see docs/museum-plan.md and the Museum DO). Pure data, no runtime imports, so
 // scripts/test-museum.mjs can load it directly under Node; callers pass in the catalogue (CATALOGUE in fishing-math.ts).
 //
-// Every species and every piece of junk has one case in the museum. A collection is a rule over the catalogue rather
+// Every species, every piece of junk and every harvestable crop has one case in the museum. A collection is a rule over the catalogue rather
 // than a list of names, so a species added to SPECIES_BANDS later joins the right one by itself. Completing a collection
 // is permanent: its reward stays even if a new species joins it later (it just shows as wanting a new specimen), and
 // every donor to it gets its badge, a pinnable award with the id "collection:<id>".
@@ -12,7 +12,7 @@
 // collection completes (see Store.syncMuseum), which applies them from then on. Ids are stored, so never rename one.
 import type { CatalogueEntry } from "./fishing-math.js";
 
-export type PerkKey = "pond_life" | "mid_water" | "legend_card" | "junk_buyer" | "rare_boost" | "holder_bonus";
+export type PerkKey = "pond_life" | "mid_water" | "legend_card" | "junk_buyer" | "rare_boost" | "holder_bonus" | "seed_discount";
 
 // What each perk does, applied by the Store DO.
 export const MUSEUM_PERKS = {
@@ -22,6 +22,7 @@ export const MUSEUM_PERKS = {
   RARE_WEIGHT: 1.5, // rare_boost: every rare species' pick weight is multiplied by this (about 1 rare in 10 -> 1 in 7)
   HOLDER_SALE_BONUS: 1.1, // holder_bonus: a Rare Finds case holder's store sales and quotes are multiplied by this
   LEGEND_ROYALTY: 25, // legend_card: beans a fishing day to the Hall of Legends case holder
+  SEED_DISCOUNT: 1, // seed_discount: seeds cost this many beans less (never below 1)
 } as const;
 
 // The collections whose cases' holders get something (see CaseHolder). Stored ids.
@@ -100,6 +101,14 @@ export const COLLECTIONS: CollectionDef[] = [
     reward: "The store buys junk for 🫘5",
     perk: "junk_buyer",
   },
+  {
+    id: "harvest_basket",
+    emoji: "🧺",
+    name: "Harvest Basket",
+    members: (e) => e.kind === "produce",
+    reward: "Seeds cost 🫘1 less",
+    perk: "seed_discount",
+  },
 ];
 
 // The case ids (catalogue ids) in a collection, in catalogue order (lightest band first, junk in TRASH order).
@@ -119,7 +128,7 @@ export function badgeId(collectionId: string): string {
   return `${BADGE_PREFIX}${collectionId}`;
 }
 
-// A case's label: the species name, or the junk item with a capital letter ("An old boot").
+// A case's label: the species name, or the junk item or plant id with a capital letter ("An old boot", "Carrot").
 export function caseLabel(entry: CatalogueEntry): string {
-  return entry.kind === "junk" ? entry.id.charAt(0).toUpperCase() + entry.id.slice(1) : entry.id;
+  return entry.kind !== "fish" ? entry.id.charAt(0).toUpperCase() + entry.id.slice(1) : entry.id;
 }

@@ -29,6 +29,12 @@ export const FEATURES = [
   // One shared pet per chat: /adopt, /pet, /graveyard, begging in /fish replies, plus scheduled dying
   // warnings and deaths
   { key: "pet", label: "Group pet", defaultEnabled: true },
+  // The garden: buy seeds, plant, water and harvest in a personal plot on the store page, sell the produce, feed it to the
+  // pet, donate it to the museum, and share the plot to the chat. Needs the store on too (see gardenOn)
+  { key: "garden", label: "Garden", defaultEnabled: true },
+  // Personal plots, kept for later: they open only while Our Community Garden is at its biggest size (Garden.personalOpen) and
+  // this switch is on. Needs the garden on too (see gardenPlotsOn)
+  { key: "garden_plots", label: "Personal plots", defaultEnabled: true },
   // Counts "been", posts the tally on "bean", reports the bean tally to a question replying to that post
   { key: "beans", label: "Been/bean counter", defaultEnabled: true },
   // Replies when someone names the bot, replies to one of its jokes, or says "galen"
@@ -65,6 +71,17 @@ export function isFeatureKey(key: string): key is FeatureKey {
 // caller (the cast, the warden's hook and alarm, the page) uses this rather than the bare switch.
 export function crimeOn(flags: FeatureFlags): boolean {
   return flags.crime.enabled && flags.fishing.enabled && flags.store.enabled;
+}
+
+// The one place that decides whether the garden is live: its own switch, and the store it lives in (money goes through it).
+export function gardenOn(flags: FeatureFlags): boolean {
+  return flags.garden.enabled && flags.store.enabled;
+}
+
+// Personal plots may open: their own switch, and the garden. The community garden must also be at its biggest size, which the
+// Garden DO decides (personalOpen); callers need both.
+export function gardenPlotsOn(flags: FeatureFlags): boolean {
+  return flags.garden_plots.enabled && gardenOn(flags);
 }
 
 // Overrides for keys that no longer exist (a retired feature) are ignored.
