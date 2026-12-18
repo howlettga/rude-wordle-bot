@@ -11,15 +11,20 @@ import { escapeHtml } from "./util.js";
 //                                          "/forward <target>" line
 //   /forward <chatId>[:<topicId>] text  -> the bot posts `text` there as itself. Formatting (bold, links, ...) carries
 //                                          over. No topic means the chat's main thread (General, in a forum).
+//   /forward <message link> text        -> the same, as a reply to that message. The link is Telegram's Copy Link on a
+//                                          message (t.me/c/<chat>/[<topic>/]<message>, or t.me/<username>/...), and works
+//                                          as the target in every form below too
 //   the same, as a reply                -> the bot posts a copy of the replied-to message (a sticker, photo, voice note,
 //                                          anything); text after the target replaces its caption, and is refused (with
 //                                          a reply saying so) when it can't have one
 //   the same, as a photo's caption      -> the photo (video, GIF, file, audio, voice) goes with the rest as its caption
 // Anyone else gets no response, same as the other owner commands.
 
-const TARGET = /^\/\w+(?:@\w+)?[ \t]+(-?\d+)(?::(\d+))?(?:\s+|$)/;
+// The command, then the target as one token: <chatId>[:<topicId>] or a message link (see parseTarget).
+const COMMAND_AND_TARGET = /^\/\w+(?:@\w+)?[ \t]+(\S+)(?:\s+|$)/;
 const MAX_MESSAGE = 4000;
-const USAGE = "Usage: /forward <chat>[:<topic>] text\nOr reply to anything with /forward <chat>[:<topic>], plus text to replace its caption.\n/chats lists them.";
+const USAGE =
+  "Usage: /forward <chat>[:<topic>] text\nOr reply to anything with /forward <chat>[:<topic>], plus text to replace its caption.\nA message's link as the target replies to it.\n/chats lists them.";
 
 // Every group message feeds the chat directory (see ChatDirectory): the chat's title, and in a forum topic the topic's
 // id and, when the message reveals it, its name. Registered in bot.ts ahead of every gate, so a conversation's waitFor
@@ -89,15 +94,19 @@ export class ForwardComposer extends Composer<MyContext> {
     // The command is the text, or the caption of a photo (video, file, ...) sent with it.
     const inCaption = msg.text === undefined;
     const raw = msg.text ?? msg.caption ?? "";
-    const target = TARGET.exec(raw);
-    if (!target) {
+    const command = COMMAND_AND_TARGET.exec(raw);
+    const target = command ? parseTarget(command[1]!) : null;
+    if (!command || !target) {
       await ctx.reply(USAGE);
       return;
     }
-    const chatId = Number(target[1]);
-    const thread = target[2] !== undefined ? { message_thread_id: Number(target[2]) } : {};
-    const body = raw.slice(target[0].length);
-    const entities = shiftEntities((inCaption ? msg.caption_entities : msg.entities) ?? [], target[0].length);
+    const { chatId } = target;
+    const thread = {
+      ...(target.threadId !== undefined && { message_thread_id: target.threadId }),
+      ...(target.replyTo !== undefined && { reply_parameters: { message_id: target.replyTo } }),
+    };
+    const body = raw.slice(command[0].length);
+    const entities = shiftEntities((inCaption ? msg.caption_entities : msg.entities) ?? [], command[0].length);
     const text = body.trim() !== "" ? { body, entities } : null;
     const reply = msg.reply_to_message;
 
@@ -139,6 +148,45 @@ export class ForwardComposer extends Composer<MyContext> {
   }
 }
 
+type Target = { chatId: number | string; threadId?: number; replyTo?: number };
+
+// A target token: "-1001234:42" (chat, optional topic), or a message's link from Telegram's Copy Link, which also names
+// the message to reply to. A private supergroup's link is t.me/c/<chat>/<message>, where <chat> is the id without its
+// -100, and t.me/c/<chat>/<topic>/<message> in a topic (older clients: ?thread=<topic>). A public one has the username
+// in place of c/<chat>, and the bot can post to "@username" directly. Topic 1 is General, which takes no thread id.
+export function parseTarget(token: string): Target | null {
+  const id = /^(-?\d+)(?::(\d+))?$/.exec(token);
+  if (id) {
+    return { chatId: Number(id[1]), ...(id[2] !== undefined && { threadId: Number(id[2]) }) };
+  }
+  if (!/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\//i.test(token)) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(/^https?:/i.test(token) ? token : `https://${token}`);
+  } catch {
+    return null;
+  }
+  const parts = url.pathname.split("/").filter(Boolean);
+  let chatId: number | string;
+  if (parts[0] === "c" && /^\d+$/.test(parts[1] ?? "")) {
+    chatId = Number(`-100${parts[1]}`);
+    parts.splice(0, 2);
+  } else if (/^[A-Za-z]\w{3,}$/.test(parts[0] ?? "")) {
+    chatId = `@${parts[0]}`;
+    parts.splice(0, 1);
+  } else {
+    return null;
+  }
+  if ((parts.length !== 1 && parts.length !== 2) || !parts.every((p) => /^\d+$/.test(p))) {
+    return null;
+  }
+  const replyTo = Number(parts.at(-1));
+  const thread = parts.length === 2 ? Number(parts[0]) : Number(url.searchParams.get("thread") ?? NaN);
+  return { chatId, replyTo, ...(Number.isInteger(thread) && thread > 1 && { threadId: thread }) };
+}
+
 type Body = { body: string; entities: MessageEntity[] };
 
 function captionOf(text: Body | null) {
@@ -169,9 +217,9 @@ function kindOf(msg: Message): string {
 // message with no media this can send. The spoiler blur comes along.
 function resendMedia(
   ctx: MyContext,
-  chatId: number,
+  chatId: number | string,
   msg: Message,
-  opts: { message_thread_id?: number; caption?: string; caption_entities?: MessageEntity[] }
+  opts: { message_thread_id?: number; reply_parameters?: { message_id: number }; caption?: string; caption_entities?: MessageEntity[] }
 ): (() => Promise<unknown>) | null {
   const spoiler = msg.has_media_spoiler ? { has_spoiler: true } : {};
   if (msg.photo) return () => ctx.api.sendPhoto(chatId, msg.photo!.at(-1)!.file_id, { ...opts, ...spoiler });

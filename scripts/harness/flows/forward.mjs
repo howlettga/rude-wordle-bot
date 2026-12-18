@@ -13,7 +13,7 @@ export async function run(w) {
   const { ANN, OWNER, TOKEN, env, check, flushPosts } = w;
   const { ChatDirectory } = await import(pathToFileURL(`${SRC}/durable-objects/chat-directory.ts`).href);
   const { buildStorage } = await import(pathToFileURL(`${SRC}/build-storage.ts`).href);
-  const { ForwardComposer, directoryHook } = await import(pathToFileURL(`${SRC}/forward.ts`).href);
+  const { ForwardComposer, directoryHook, parseTarget } = await import(pathToFileURL(`${SRC}/forward.ts`).href);
   const { Api, Context } = await import(pathToFileURL(createRequire(`${SRC}/forward.ts`).resolve("grammy")).href);
 
   const db = new DatabaseSync(":memory:");
@@ -126,6 +126,29 @@ export async function run(w) {
     calls.length = 0;
     out = await deliver({ chat: { id: ANN.id, type: "private", first_name: "Ann" }, from: ANN, ...cmd("/forward -1001"), reply_to_message: sticker });
     check(calls.length === 0 && out.length === 0, "anyone else's reply /forward gets nothing");
+    // Message links: Telegram's Copy Link names the chat, the topic and the message to reply to.
+    const parsed = (t) => JSON.stringify(parseTarget(t));
+    check(parsed("https://t.me/c/1234567890/42/5678") === '{"chatId":-1001234567890,"replyTo":5678,"threadId":42}', "a topic link gives the chat, topic and message");
+    check(parsed("https://t.me/c/1234567890/5678") === '{"chatId":-1001234567890,"replyTo":5678}', "a link without a topic replies in the main thread");
+    check(parsed("t.me/c/1234567890/5678?thread=42") === '{"chatId":-1001234567890,"replyTo":5678,"threadId":42}', "the older ?thread= form, and no https://");
+    check(parsed("https://t.me/c/1234567890/1/5678") === '{"chatId":-1001234567890,"replyTo":5678}', "topic 1 (General) takes no thread id");
+    check(parsed("https://t.me/somegroup/5678?single") === '{"chatId":"@somegroup","replyTo":5678}', "a public group's link posts to its @username");
+    check(parsed("-1001:42") === '{"chatId":-1001,"threadId":42}' && parsed("-1001") === '{"chatId":-1001}', "plain ids still work");
+    check(["https://t.me/c/123", "https://t.me/somegroup", "https://example.com/c/1/2", "https://t.me/c/1/2/3/4", "t.me/c/x/5"].every((t) => parseTarget(t) === null), "links that don't name a message are refused");
+
+    out = await dm(owner, "/forward https://t.me/c/1001/42/555 no u");
+    check(out[0]?.text === "no u" && out[0].other.includes('"message_thread_id":42') && out[0].other.includes('"reply_parameters":{"message_id":555}') && !out[0].other.includes("entities") && out[1]?.text === "Sent.", "a link target posts as a reply to that message, the link's own entity dropped");
+
+    calls.length = 0;
+    out = await inDm({ ...cmd("/forward https://t.me/c/1001/556"), reply_to_message: sticker });
+    check(calls[0]?.m === "copyMessage" && calls[0].args[0] === -1001001 && calls[0].args[3].reply_parameters?.message_id === 556 && !("message_thread_id" in calls[0].args[3]), "a reply-to-send copy can reply to a linked message");
+
+    calls.length = 0;
+    out = await inDm({ photo: photo.photo, caption: "/forward https://t.me/c/1001/7/557 look", caption_entities: [{ type: "bot_command", offset: 0, length: 8 }, { type: "url", offset: 9, length: 26 }] });
+    check(calls[0]?.m === "sendPhoto" && calls[0].args[2].caption === "look" && calls[0].args[2].reply_parameters?.message_id === 557 && calls[0].args[2].message_thread_id === 7, "a /forward caption can reply to a linked message");
+
+    out = await dm(owner, "/forward https://t.me/c/1001 hi");
+    check(out[0]?.text.startsWith("Usage:"), "a link with no message gets the usage line");
   } finally {
     Object.assign(Api.prototype, saved);
   }
