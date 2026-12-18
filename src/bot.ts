@@ -15,6 +15,7 @@ import { StoreComposer, buildStoreLinks } from "./store.js";
 import { MuseumComposer } from "./museum.js";
 import { PardonComposer, WardenComposer, wardenHook } from "./warden.js";
 import { InstructionsComposer } from "./instructions.js";
+import { ForwardComposer, directoryHook } from "./forward.js";
 import { SpicyComposer, EasterEggComposer, RepliesComposer } from "./rude.js";
 
 export class RudeBot {
@@ -48,6 +49,10 @@ export class RudeBot {
     // market and pet composers) would swallow a message before anything after it saw it. It checks the poaching switch
     // itself, so with poaching off it never calls the warden, and it always calls next().
     this.bot.use(wardenHook(this.storage, (ctx) => this.features(ctx)));
+    // Same reason: every group message feeds the owner's chat directory (see directoryHook), so it can't sit behind a
+    // waitFor either. /chats and /forward only answer the owner in their private chat with the bot.
+    this.bot.use(directoryHook(this.storage));
+    this.bot.use(new ForwardComposer(this.storage, ownerChatId));
     // The owner's /pardon works with crime on or off, so it is not behind the crime gate.
     this.bot.use(new PardonComposer(this.storage, ownerChatId));
     // /instructions is core too: it lists only the features switched on in this chat, so it reads the switches itself
